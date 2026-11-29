@@ -1060,7 +1060,7 @@ fn environment_section(
             for part in summary["parts"].as_array().into_iter().flatten().take(24) {
                 ui.label(part["body"].as_str().unwrap_or_default());
                 ui.label(format!("{:.4} g", part["dust_g_per_year"].as_f64().unwrap_or(0.0)));
-                ui.label(format!("{:.0} h", part["humid_dust_hours"].as_f64().unwrap_or(0.0)));
+                ui.label(format!("{:.0} h", part["humid_hours"].as_f64().unwrap_or(0.0)));
                 ui.label(format!("{:.0} h", part["condensing_hours"].as_f64().unwrap_or(0.0)));
                 ui.end_row();
             }

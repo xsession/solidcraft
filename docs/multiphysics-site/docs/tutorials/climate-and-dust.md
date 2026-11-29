@@ -167,19 +167,45 @@ square millimetre, seen from above and from the side, light to dark. Where coars
 and pushed from the warm module towards the cold walls) are different places, and so are the
 places where it sits humid.
 
-### Humid dust
+### Humid hours
 
 Dust holds salts, and salts take up water well below saturation: from about 60 % relative
 humidity at their surface, dust turns into a thin conducting film. The relative humidity at a
 surface is the air's water over what the air could hold at the *surface's* temperature, so a
 part warmer than the air is drier than the air around it.
 
-The summary gives, for each part, the hours a year its dust spends at or above that limit
-(*Humid dust*, weighed by the mass of dust), and the hours its coldest point is below the dew
-point, when water condenses on it (*Below dew point*).
+The summary gives, for each part, the hours a year its coldest point is at or above that limit
+(*Humid hours*) and below the dew point, when water condenses on it (*Below dew point*). Dust
+stays where it lands, so all the dust a part holds is damp for its humid hours, whenever it
+settled: dust blown in on a dry afternoon is wet that night.
 
 Compare the two columns with the dust: a part that gathers dust and spends hours humid is where
 deposits can turn conductive; a part below the dew point gets wet whatever dust it holds.
+
+## What the example's year gives
+
+All 16 conditions run (20 s of air each, at a 0.02 s step; in the summer runs the module's
+temperature moves under 0.1 K over the last 7 s), the year adds up to:
+
+| Season | Air °C | U1 max °C | Board's coldest RH at night | Dust in, mg | Settles, mg |
+|---|---|---|---|---|---|
+| Winter | −4 to 3 | 19.9 | 89 % | 44 | 38 |
+| Spring | 4 to 16 | 33.1 | 90 % | 176 | 152 |
+| Summer | 14 to 30 | 47.2 | 90 % | 348 | 302 |
+| Autumn | 6 to 16 | 33.1 | 96 % | 219 | 190 |
+
+- **0.79 g of dust comes into the case in a year; 0.68 g of it settles inside** (87 %). The case's
+  floor and walls take 266 mg, the board 240 mg (about 24 g/m², a film of the order of 16 µm a
+  year), the lid's underside 79 mg, the radio module and each connector under 20 mg.
+- It settles most on the floor of the cable bay and along the walls below the side openings, and
+  hardly at all on the board under the radio module, which shelters it.
+- Summer and autumn afternoons, breezy and dusty, bring most of it; winter little.
+- **No surface falls below the dew point**: the module keeps the board warmer than the air.
+- **But the board's coldest surface is humid for 5 475 hours a year** (62 %): every night, and the
+  mornings and evenings of autumn, winter and spring. All the dust on it is damp for those hours.
+
+The weak point is not condensation but damp dust, and the openings are where it comes in:
+plugging the unused cut-outs, or a filter over them, is what this study argues for.
 
 ## What it leaves out
 

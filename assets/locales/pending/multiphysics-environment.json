@@ -11,7 +11,7 @@
     "multiphysics.model_climate_dust": "Dust a year",
     "multiphysics.model_climate_folder": "Summary folder",
     "multiphysics.model_climate_hint": "A year in four seasons, each a night, morning, afternoon and evening, the warmest at 15:00. Breeze and dust follow the day: calm and clean at night, windy and dusty in the afternoon. Edit the seasons, then Set the year.",
-    "multiphysics.model_climate_humid": "Humid dust",
+    "multiphysics.model_climate_humid": "Humid hours",
     "multiphysics.model_climate_missing": "{condition} has not run yet: the year leaves it out",
     "multiphysics.model_climate_part": "Part",
     "multiphysics.model_climate_set": "Set the year",

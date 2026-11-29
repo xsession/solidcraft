@@ -128,7 +128,7 @@ def summary(work):
     result = cli(os.path.join(work, "design.sc"), [("multiphysics.result.climate", {"id": plan["source"], "runs": runs, "directory": folder})])[0]
     print(f"dust in: {result['dust_in_g_per_year']:.4f} g a year, settled: {result['deposited_g_per_year']:.4f} g")
     for p in result["parts"][:12]:
-        print(f"  {p['body']:<14} {p['dust_g_per_year']:.5f} g/yr  humid dust {p['humid_dust_hours']:5.0f} h  below dew point {p['condensing_hours']:5.0f} h")
+        print(f"  {p['body']:<14} {p['dust_g_per_year']:.5f} g/yr  humid {p['humid_hours']:5.0f} h  below dew point {p['condensing_hours']:5.0f} h")
     draw_maps(folder)
 
 

@@ -362,12 +362,11 @@ pub struct PartSummary {
     pub dust_g_per_year: f64,
     /// Its share of all the dust deposited.
     pub dust_share: f64,
-    /// Hours a year its coldest point is at or above the humid limit, and below the dew point.
+    /// Hours a year its coldest point is at or above the humid limit: dust there is damp then,
+    /// whenever it settled, for dust stays where it lands.
     pub humid_hours: f64,
+    /// Hours a year its coldest point is below the dew point: water condenses on it.
     pub condensing_hours: f64,
-    /// Hours a year with dust on it at or above the humid limit, weighed by how much of its dust
-    /// is: the hours its deposits spend humid.
-    pub humid_dust_hours: f64,
     pub coldest_c: Option<f64>,
     pub warmest_c: Option<f64>,
 }
@@ -384,8 +383,9 @@ pub struct ClimateSummary {
     pub deposited_g_per_year: f64,
     /// Conditions with no run yet: the year above leaves them out.
     pub missing: Vec<String>,
-    /// Each deposit over the year: x, y, z (design mm), the part, its diameter (µm), g a year
-    /// and the hours a year it is humid, as CSV; written to a file, never sent in a reply.
+    /// Each deposit over the year: x, y, z (design mm), the part, its diameter (µm), g a year,
+    /// the hours a year its part is humid and the condition it settled in, as CSV; written to a
+    /// file, never sent in a reply.
     #[serde(skip)]
     pub deposits_csv: String,
 }
@@ -402,14 +402,14 @@ pub fn summarize(runs: &[ConditionRun<'_>], humid_limit_pct: f64) -> Result<Clim
         dust: f64,
         humid: f64,
         condensing: f64,
-        humid_dust: f64,
         coldest: Option<f64>,
         warmest: Option<f64>,
     }
     let mut parts: BTreeMap<String, Part> = BTreeMap::new();
     let mut conditions = Vec::new();
     let mut missing = Vec::new();
-    let mut deposits = String::from("x_mm,y_mm,z_mm,part,diameter_um,g_per_year,humid_hours,condition\n");
+    // Each deposit: place (design mm), part, diameter (µm), g a year, condition.
+    let mut deposit_rows: Vec<([f64; 3], String, f64, f64, String)> = Vec::new();
     let (mut dust_in, mut deposited, mut covered) = (0.0, 0.0, 0.0);
     for r in runs {
         let c = r.condition;
@@ -475,37 +475,27 @@ pub fn summarize(runs: &[ConditionRun<'_>], humid_limit_pct: f64) -> Result<Clim
                 let (Some(d), Some(x), Some(y), Some(z), Some(amount), Some(t)) = (num(d), num(x), num(y), num(z), num(amount), num(t)) else {
                     continue;
                 };
+                let _ = t;
                 let g = grams(amount);
-                let humid = relative_humidity_pct(c.dew_point_c, t - 273.15) >= humid_limit_pct;
-                let part = parts.entry((*target).to_string()).or_default();
-                part.dust += g;
-                if humid {
-                    part.humid_dust += g * c.hours_per_year;
-                }
-                let at = [x, y, z].iter().zip(r.origin_mm).map(|(v, o)| v * 1000.0 + o).collect::<Vec<_>>();
-                deposits.push_str(&format!(
-                    "{:.3},{:.3},{:.3},{target},{:.3},{:.6e},{},{}\n",
-                    at[0],
-                    at[1],
-                    at[2],
-                    d * 1e6,
-                    g,
-                    if humid { c.hours_per_year } else { 0.0 },
-                    c.name
-                ));
+                parts.entry((*target).to_string()).or_default().dust += g;
+                let at = [0, 1, 2].map(|a| [x, y, z][a] * 1000.0 + r.origin_mm[a]);
+                deposit_rows.push((at, (*target).to_string(), d * 1e6, g, c.name.clone()));
             }
         }
         dust_in += summary.dust_in_g_per_year;
         deposited += summary.deposited_g_per_year;
         conditions.push(summary);
     }
+    let mut deposits = String::from("x_mm,y_mm,z_mm,part,diameter_um,g_per_year,humid_hours,condition\n");
+    for (at, part, d, g, condition) in &deposit_rows {
+        let humid = parts.get(part).map_or(0.0, |p| p.humid);
+        deposits.push_str(&format!("{:.3},{:.3},{:.3},{part},{d:.3},{g:.6e},{humid},{condition}\n", at[0], at[1], at[2]));
+    }
     let total: f64 = parts.values().map(|p| p.dust).sum();
     let mut parts: Vec<PartSummary> = parts
         .into_iter()
         .map(|(body, p)| PartSummary {
             dust_share: if total > 0.0 { p.dust / total } else { 0.0 },
-            // Hours its deposits spend humid: weighed by mass.
-            humid_dust_hours: if p.dust > 0.0 { p.humid_dust / p.dust } else { 0.0 },
             dust_g_per_year: p.dust,
             humid_hours: p.humid,
             condensing_hours: p.condensing,
@@ -529,17 +519,16 @@ pub fn summarize(runs: &[ConditionRun<'_>], humid_limit_pct: f64) -> Result<Clim
 
 /// The summary's parts as CSV.
 pub fn parts_csv(summary: &ClimateSummary) -> String {
-    let mut out = String::from("part,dust_g_per_year,dust_share,humid_hours,condensing_hours,humid_dust_hours,coldest_c,warmest_c\n");
+    let mut out = String::from("part,dust_g_per_year,dust_share,humid_hours,condensing_hours,coldest_c,warmest_c\n");
     let opt = |v: Option<f64>| v.map_or(String::new(), |v| format!("{v:.2}"));
     for p in &summary.parts {
         out.push_str(&format!(
-            "{},{:.6e},{:.4},{:.0},{:.0},{:.0},{},{}\n",
+            "{},{:.6e},{:.4},{:.0},{:.0},{},{}\n",
             p.body,
             p.dust_g_per_year,
             p.dust_share,
             p.humid_hours,
             p.condensing_hours,
-            p.humid_dust_hours,
             opt(p.coldest_c),
             opt(p.warmest_c)
         ));
@@ -661,8 +650,10 @@ mod tests {
         let deposits = |t_k: f64| {
             format!("class,diameter_m,x_m,y_m,z_m,target,amount,surface_temperature_k,time_s\n0,1e-5,0.01,0.02,0.03,Board,1e-12,{t_k},5\n")
         };
-        let thermal =
-            |min_k: f64| json!({"components": [{"name": "Case", "min_temperature_k": min_k, "max_temperature_k": min_k + 1.0}]}).to_string();
+        let thermal = |min_k: f64| {
+            let part = |name: &str| json!({"name": name, "min_temperature_k": min_k, "max_temperature_k": min_k + 1.0});
+            json!({"components": [part("Case"), part("Board")]}).to_string()
+        };
         let files = |t: f64, entering: f64| {
             vec![
                 crate::Artifact { name: "dust_deposition.json".into(), text: report(entering) },
@@ -689,9 +680,12 @@ mod tests {
         assert!((s.dust_in_g_per_year - (g(3000.0) * 2.0 + g(5000.0) * 4.0)).abs() < 1e-15);
         let board = s.parts.iter().find(|p| p.body == "Board").unwrap();
         assert!((board.dust_g_per_year - g(8000.0)).abs() < 1e-15);
-        // Humid only in the damp condition (93 %); dry in the warm one (27 %): by mass, the
-        // board's dust is humid for 5/8 of its mass times 5 000 h.
-        assert!((board.humid_dust_hours - 5000.0 * 5.0 / 8.0).abs() < 1e-6, "{}", board.humid_dust_hours);
+        // Humid in the damp condition (93 %), dry in the warm one (27 %): 5 000 h a year. Dust
+        // stays where it lands, so all of the board's dust is damp for those hours, the deposit
+        // from the warm condition too.
+        assert_eq!(board.humid_hours, 5000.0);
+        let humid: Vec<&str> = s.deposits_csv.lines().skip(1).map(|l| l.split(',').nth(6).unwrap_or_default()).collect();
+        assert_eq!(humid, ["5000", "5000"], "{}", s.deposits_csv);
         let case = s.parts.iter().find(|p| p.body == "Case").unwrap();
         assert_eq!((case.humid_hours, case.condensing_hours), (5000.0, 0.0));
         assert_eq!(s.deposits_csv.lines().count(), 3);
