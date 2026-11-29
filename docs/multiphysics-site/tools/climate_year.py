@@ -8,11 +8,12 @@ the solver companion; it reads nothing but their outputs:
     python3 climate_year.py prepare design.sc "Study name" work/
         makes one study per condition (multiphysics.model.climate_studies), saves the design as
         work/design.sc and writes each condition's case to work/cases/<n>.json
-    python3 climate_year.py run work/ --jobs 4 [--dt 0.02 --end-time 30]
+    python3 climate_year.py run work/ --jobs 4 [--dt 0.02 --end-time 30] [--only 9-12]
         runs every case with cfd-solve into work/runs/<n>/ (skips those already run). In the
         app a run is kept short (at most 50 million cell steps, a cautious time step); outside
         it --dt and --end-time set the time step and the air's time instead, and the run still
         stops once its goals settle. Check the result against a finer step before trusting it.
+        --only runs those conditions (numbers as `prepare` wrote them: 9-12, or 1,5,9,13).
     python3 climate_year.py summary work/
         adds the year up (multiphysics.result.climate) into work/summary/ and draws
         work/summary/deposits-top.png and deposits-side.png
@@ -74,7 +75,7 @@ def prepare(design, name, work):
     print(f"{len(exports)} condition studies; cases in {os.path.join(work, 'cases')}")
 
 
-def run(work, jobs, dt=None, end_time=None):
+def run(work, jobs, dt=None, end_time=None, only=None):
     with open(os.path.join(work, "conditions.json")) as f:
         plan = json.load(f)
     os.makedirs(os.path.join(work, "runs"), exist_ok=True)
@@ -105,8 +106,9 @@ def run(work, jobs, dt=None, end_time=None):
             code = subprocess.run([SOLVER, "run", case, "--out", out], stdout=log, stderr=subprocess.STDOUT).returncode
         return f"{n:02d} {plan['conditions'][n - 1]}: {'done' if code == 0 else 'FAILED, see ' + out + '.log'}"
 
+    wanted = [n for n in range(1, len(plan["studies"]) + 1) if only is None or n in only]
     with ThreadPoolExecutor(max_workers=jobs) as pool:
-        for line in pool.map(one, range(1, len(plan["studies"]) + 1)):
+        for line in pool.map(one, wanted):
             print(line, flush=True)
 
 
@@ -196,7 +198,14 @@ def main(argv):
         prepare(argv[1], argv[2], argv[3])
     elif len(argv) >= 2 and argv[0] == "run":
         option = lambda name, kind: kind(argv[argv.index(name) + 1]) if name in argv else None
-        run(argv[1], option("--jobs", int) or 2, option("--dt", float), option("--end-time", float))
+        def numbers(text):
+            out = set()
+            for part in text.split(","):
+                a, _, b = part.partition("-")
+                out.update(range(int(a), int(b or a) + 1))
+            return out
+
+        run(argv[1], option("--jobs", int) or 2, option("--dt", float), option("--end-time", float), option("--only", numbers))
     elif len(argv) >= 2 and argv[0] == "summary":
         summary(argv[1])
     else:
