@@ -9,7 +9,9 @@ v2.0, an open-hardware weather station (hardware under CERN-OHL-P-2.0): a 100 ×
 with a radio module, RJ12 jacks and screw terminals, in a 3D-printed PETG case with cut-outs for
 its connectors and cables.
 
-![The board in its case, the case drawn see-through](../images/climate-design.png)
+!!! tip "Watch it first"
+    A two-minute recording of steps 1 to 13, made by the script below in a running SolidCraft,
+    is described in [Making this site](../reference/making-this-site.md#the-climate-tutorials-video).
 
 !!! tip "The script"
     [`tools/climate_example.py`](https://github.com/tangency-labs/solidcraft/blob/main/docs/multiphysics-site/tools/climate_example.py)
@@ -69,7 +71,7 @@ filled with the wall's solid; the run's mesh report lists each one.
 
 ## Surroundings
 
-In the **Environment** section, set a **breeze** of 0.1 m/s and keep **Floor under the model**.
+Press **Settings** on the ribbon: its **Environment** section holds the study's surroundings, dust and year. Set a **breeze** of 0.1 m/s and keep **Floor under the model**.
 The breeze comes in at −X and leaves at +X, the sides along it slip, the top is open: a shelf in
 an open shed. The climate below changes the breeze through the day.
 
@@ -100,7 +102,7 @@ motion, until it lands on a part, leaves through an opening or runs out of time.
 
 ## The year
 
-Under **Climate**, type the four seasons: each season's low and high temperature, its dew point
+Under **Climate** (Settings), type the four seasons: each season's low and high temperature, its dew point
 (the air's water, which changes little through a day) and its dust by day. **Set the year**
 makes 16 conditions: each season's night, morning, afternoon and evening, 6 hours a day for a
 quarter of the year, the warmest at 15:00. The breeze and the dust follow the day: calm and clean
@@ -147,11 +149,23 @@ step; `--dt` and `--end-time` set them outside it, and a run still stops once it
 
 ## The year's summary
 
-**Year summary** (or `summary`) adds every condition up by its hours.
+**Year summary** (Settings, or `summary`) adds every condition up by its hours.
 
-RESULTS-TABLE
+It lists, for every part (and the domain's own floor, `front`), the dust that settles on it in
+grams a year and its share of all of it, the hours a year its coldest point is humid and below the
+dew point, and its warmest and coldest temperature over the year. Above the table: how much dust
+comes into the case in a year and how much of it settles. A condition without a run yet is named,
+and the year leaves it out.
 
-RESULTS-MAPS
+With a folder typed, it also writes `climate-parts.csv` (the table), `climate.json` (everything)
+and `climate-deposits.csv`: every deposit with its place in the design (mm), its part, its size,
+the grams a year it stands for and the hours a year it is humid.
+
+`summary` draws `deposits-top.png` and `deposits-side.png` from that file: the dust a year per
+square millimetre, seen from above and from the side, light to dark. Where coarse dust lands
+(on the board below the openings) and where fine dust lands (walls and lid, carried by the air
+and pushed from the warm module towards the cold walls) are different places, and so are the
+places where it sits humid.
 
 ### Humid dust
 
@@ -164,7 +178,8 @@ The summary gives, for each part, the hours a year its dust spends at or above t
 (*Humid dust*, weighed by the mass of dust), and the hours its coldest point is below the dew
 point, when water condenses on it (*Below dew point*).
 
-RESULTS-HUMID
+Compare the two columns with the dust: a part that gathers dust and spends hours humid is where
+deposits can turn conductive; a part below the dew point gets wet whatever dust it holds.
 
 ## What it leaves out
 

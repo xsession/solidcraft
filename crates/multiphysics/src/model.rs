@@ -1329,6 +1329,8 @@ fn heat_on_faces(
 /// thermal records) and the model as `input` describes it now.
 pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built> {
     link.validate()?;
+    // The digest is of the link as stored; the case is built from it with its condition applied.
+    let stored = link;
     let conditioned = link.conditioned();
     let link = &conditioned;
     if base.get("solver").and_then(Value::as_str) != Some("collocated_flow3d") {
@@ -1762,7 +1764,7 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
     }
     let issues = crate::validate_case(&case).err().map(|e| vec![e.to_string()]).unwrap_or_default();
     Ok(Built {
-        digest: input.digest(link)?,
+        digest: input.digest(stored)?,
         case,
         origin_mm: imported.origin_mm,
         placed,
@@ -1930,6 +1932,9 @@ mod tests {
         let total: f64 = case["dust"]["classes"].as_array().unwrap().iter().map(|c| c["concentration_kg_per_m3"].as_f64().unwrap()).sum();
         assert!((total - 1.2e-6).abs() < 1e-15);
         assert!((case["dust"]["temperature_k"].as_f64().unwrap() - 303.15).abs() < 1e-9);
+        // The build is stamped with the link as stored, condition and all, so a study made for
+        // a condition counts as built from the model as it is.
+        assert_eq!(built.digest, duct().digest(&study).unwrap());
         // Surroundings belong to studies of the air around the model.
         study.analysis = Analysis::Internal;
         assert!(build(&channel(), &study, &duct()).is_err());

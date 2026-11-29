@@ -1992,6 +1992,10 @@ fn feature(
         super::parts_ui::panel(app, state, study, ui);
         return;
     }
+    if study.model.is_some() && node == Node::General {
+        super::model_ui::environment_panel(app, state, study, ui);
+        return;
+    }
     if study.model.is_some() && node == Node::Goals {
         super::model_ui::goals_panel(app, state, study, ui);
         return;

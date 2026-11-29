@@ -114,6 +114,24 @@ fn field(ui: &mut egui::Ui, value: &mut String, hint: &str, handle: &str) {
     crate::scenario::publish_target(handle, response.rect);
 }
 
+/// [`field`] that leaves room after it for a small button on the same row: a field takes all of
+/// the width it is given, and a button after a full-width field widened the panel past its edge.
+fn field_before_button(ui: &mut egui::Ui, value: &mut String, hint: &str, handle: &str) {
+    let t = Tokens::get();
+    let width = (ui.available_width() - 5.0 * t.control_height).max(4.0 * t.control_height);
+    ui.allocate_ui_with_layout(egui::vec2(width, t.control_height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        field(ui, value, hint, handle)
+    });
+}
+
+/// [`field`] a few characters wide, for a grid of numbers.
+fn narrow_field(ui: &mut egui::Ui, value: &mut String, handle: &str) {
+    let t = Tokens::get();
+    ui.allocate_ui_with_layout(egui::vec2(3.0 * t.control_height, t.control_height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        field(ui, value, "", handle)
+    });
+}
+
 /// Kelvin from a typed Celsius value.
 fn kelvin(text: &str) -> Option<f64> {
     text.trim().parse::<f64>().ok().filter(|c| c.is_finite()).map(|c| c + 273.15)
@@ -150,7 +168,7 @@ pub(super) fn heat_panel(app: &mut SolveApp, state: &mut State, study: &Study, u
     }
     let mut apply_inflow = false;
     crate::ui_kit::row(ui, tr("multiphysics.model_inflow_temperature"), |ui| {
-        field(ui, &mut state.model_ui.inflow_c, "20", "multiphysics:model_inflow");
+        field_before_button(ui, &mut state.model_ui.inflow_c, "20", "multiphysics:model_inflow");
         let response = crate::ui_kit::button(ui, tr("multiphysics.model_apply"), crate::ui_kit::Button::Small);
         crate::scenario::publish_target("multiphysics:model_apply_inflow", response.rect);
         apply_inflow = response.clicked();
@@ -848,7 +866,11 @@ pub(super) fn panel(app: &mut SolveApp, state: &mut State, study: &Study, ui: &m
             ui.colored_label(t.form_success, tr("multiphysics.model_leak_sealed"));
         }
     }
-    ui.separator();
+}
+
+/// The General settings of a study of the model: where the model stands and what it breathes.
+pub(super) fn environment_panel(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::Ui) {
+    let Some(link) = study.model.clone() else { return };
     environment_section(app, state, study, &link, ui);
 }
 
@@ -872,7 +894,7 @@ fn environment_section(
         }
         let mut apply = false;
         crate::ui_kit::row(ui, tr("multiphysics.model_breeze"), |ui| {
-            field(ui, &mut state.model_ui.breeze, "0.1", "multiphysics:model_breeze");
+            field_before_button(ui, &mut state.model_ui.breeze, "0.1", "multiphysics:model_breeze");
             let response = crate::ui_kit::button(ui, tr("multiphysics.model_apply"), crate::ui_kit::Button::Small);
             crate::scenario::publish_target("multiphysics:model_apply_breeze", response.rect);
             apply = response.clicked();
@@ -899,7 +921,7 @@ fn environment_section(
     }
     let mut apply_dust = false;
     crate::ui_kit::row(ui, tr("multiphysics.model_dust"), |ui| {
-        field(ui, &mut state.model_ui.dust_mg, "0.5", "multiphysics:model_dust");
+        field_before_button(ui, &mut state.model_ui.dust_mg, "0.5", "multiphysics:model_dust");
         let response = crate::ui_kit::button(ui, tr("multiphysics.model_apply"), crate::ui_kit::Button::Small);
         crate::scenario::publish_target("multiphysics:model_apply_dust", response.rect);
         apply_dust = response.clicked();
@@ -969,7 +991,7 @@ fn environment_section(
         for (row, (name, _)) in state.model_ui.seasons.iter_mut().zip(SEASONS) {
             ui.label(name);
             for (k, value) in row.iter_mut().enumerate() {
-                field(ui, value, "", &format!("multiphysics:model_season:{name}:{k}"));
+                narrow_field(ui, value, &format!("multiphysics:model_season:{name}:{k}"));
             }
             ui.end_row();
         }
@@ -993,15 +1015,6 @@ fn environment_section(
         }
     }
     let Some(climate) = &link.climate else { return };
-    egui::Grid::new(("multiphysics_conditions", &study.id)).num_columns(4).striped(true).show(ui, |ui| {
-        for c in &climate.conditions {
-            ui.label(&c.name);
-            ui.label(format!("{:.0} h", c.hours_per_year));
-            ui.label(format!("{:.1} °C", c.ambient_c));
-            ui.label(format!("{:.0} % RH", c.relative_humidity_pct()));
-            ui.end_row();
-        }
-    });
     if button(ui, "multiphysics.model_climate_studies", "multiphysics:model_climate_studies", true).clicked() {
         command(app, state, "multiphysics.model.climate_studies", json!({"id":study.id}));
         return;
@@ -1053,6 +1066,16 @@ fn environment_section(
             }
         });
     }
+    ui.separator();
+    egui::Grid::new(("multiphysics_conditions", &study.id)).num_columns(4).striped(true).show(ui, |ui| {
+        for c in &climate.conditions {
+            ui.label(&c.name);
+            ui.label(format!("{:.0} h", c.hours_per_year));
+            ui.label(format!("{:.1} °C", c.ambient_c));
+            ui.label(format!("{:.0} % RH", c.relative_humidity_pct()));
+            ui.end_row();
+        }
+    });
 }
 
 /// Draw the computational domain and the conditions over the model in the 3-D view.

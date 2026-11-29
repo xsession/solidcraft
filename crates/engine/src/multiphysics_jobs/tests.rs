@@ -1185,6 +1185,8 @@ fn a_climate_year_is_set_up_split_into_studies_and_added_up() {
     let afternoon = studies[6].clone();
     let study = s.doc.multiphysics.study(&afternoon).unwrap().clone();
     assert_eq!(study.name, "Duct year · summer afternoon");
+    // Built from the model as it is: a condition study can run.
+    assert_eq!(s.execute("multiphysics.model.status", &json!({"id": afternoon})).unwrap()["current"], true);
     assert!((study.case["thermal"]["inflow_temperature_k"].as_f64().unwrap() - 303.15).abs() < 1e-9);
     assert_eq!(study.case["velocity_boundaries"].as_array().unwrap().iter().find(|r| r["patch"] == "left").unwrap()["value"]["x"], 0.25);
     // Making them again replaces them rather than adding more.

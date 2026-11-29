@@ -4809,7 +4809,7 @@ mod tests {
         h.app.run("solid.box", json!({"length":10,"width":10,"height":10,"center":[50,60,20],"operation":"new"})).unwrap();
         h.frames(2);
         assert_eq!(h.app.run("multiphysics.model.status", json!({"id":study.id})).unwrap()["current"], false);
-        h.step(&json!({"click":{"handle":"multiphysics:general"}})).unwrap();
+        h.step(&json!({"click":{"handle":"multiphysics:domain"}})).unwrap();
         h.frames(2);
         h.step(&json!({"click":{"handle":"multiphysics:model_rebuild"}})).unwrap();
         h.frames(2);

@@ -58,3 +58,38 @@ SOLIDCRAFT_CONTROL_TOKEN=$(cat ~/.local/share/solidcraft/control/7979.token) POR
 The cases measured from downloaded geometry read it from `TRAINING_GEOMETRY` (default
 `outdir/../geometry`): extract only the geometry files (STL, STEP) there.
 `stl_parts.py FILE.stl` lists an STL's connected pieces with their boxes and volumes.
+
+## The climate tutorial's video
+
+The video of [tutorial 7](../tutorials/climate-and-dust.md) is a screen recording of
+`tools/climate_demo.py` building the study in a running SolidCraft, with captions the script
+writes as it goes. Nothing of it goes into the repository: the design is an open-hardware
+project's (CERN-OHL-P-2.0), downloaded for the purpose.
+
+```sh
+# 1. SolidCraft with a control port and the solver companion, maximised.
+SOLIDCRAFT_CFD_SOLVE=/path/to/cfd-solve solidcraft --control 7979 &
+# 2. Record the screen (X11 here; any recorder will do).
+ffmpeg -f x11grab -framerate 15 -video_size 1920x1080 -i :0.0 -c:v libx264 -crf 26 raw.mkv &
+date +%s.%N > rec-start
+# 3. The demo: writes captions.srt and captions-clicks.json, times from its own start.
+date +%s.%N > demo-start
+python3 tools/climate_demo.py /path/to/universal-weather-node captions.srt
+# 4. Cut, speed up the waits, mark the clicks and burn the captions in (plan.json: see the script).
+python3 tools/make_demo_video.py plan.json climate-demo.mp4
+```
+
+`tools/control.py` is the control-channel client the scripts share. Three things about driving the
+window from a script:
+
+- **Handles are in screen points**, not pixels: on a display scaled 1.5 times, a 1920 × 1036 window
+  is 1280 × 690 points.
+- **The window draws only on input.** `ui.handles` lists the controls of the last frame drawn, so
+  after a click it can still show the panel from before. `Control.handles` moves the pointer to a
+  corner first, which draws a frame of the window as it is.
+- **A click needs a frame with the pointer over its control.** `Control.click` moves there, moves
+  half a point more and only then presses. Where a click must open something, `Demo.click` takes
+  `expect`, the control that should then show, and tries again until it does.
+
+Settings are changed by their commands, with the agent cursor gliding to each one's button, and
+panels are opened by clicking: a panel then shows each value as it is set.
