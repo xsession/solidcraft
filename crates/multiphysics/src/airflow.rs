@@ -119,6 +119,8 @@ pub const PARTIAL_CELLS: Requirement = Requirement { capability: "partial_cells_
 pub const SCALED_MOMENTUM: Requirement = Requirement { capability: "scaled_momentum_v1", versions: &["0.18.0", "0.19.0"] };
 /// Dust followed through the settled flow to where it deposits (0.19.0).
 pub const DUST: Requirement = Requirement { capability: "dust_deposition_v1", versions: &["0.19.0"] };
+/// Runs that write their results alone, no field files (0.19.0).
+pub const RESULTS_ONLY: Requirement = Requirement { capability: "results_only_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
     capability: "goals_v2",
     versions: &["0.8.0", "0.9.0", "0.10.0", "0.11.0", "0.12.0", "0.13.0", "0.14.0", "0.15.0", "0.16.0", "0.17.0", "0.18.0", "0.19.0"],
@@ -246,6 +248,9 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     }
     if case.get("dust").is_some_and(|dust| !dust.is_null()) {
         out.push(DUST);
+    }
+    if case.get("results_only").and_then(Value::as_bool) == Some(true) {
+        out.push(RESULTS_ONLY);
     }
     if case.pointer("/config/balanced_body_force").and_then(Value::as_bool) == Some(true) {
         out.push(BALANCED_FORCES);

@@ -667,6 +667,12 @@ pub struct ModelClimateInput {
     pub seasons: Option<Vec<ClimateSeason>>,
     #[serde(default)]
     pub humid_limit_pct: Option<f64>,
+    /// The condition studies' time step, s (default 0.02).
+    #[serde(default)]
+    pub time_step_s: Option<f64>,
+    /// The air time each condition study runs for, s (default 20).
+    #[serde(default)]
+    pub air_time_s: Option<f64>,
     #[serde(default)]
     pub remove: bool,
 }

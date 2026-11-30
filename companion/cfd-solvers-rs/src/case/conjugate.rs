@@ -1109,18 +1109,20 @@ impl EnergyState {
         )?;
         m.files.push("thermal_components.csv".into());
         let (_, export) = spec.build()?;
-        super::write_field(
-            out,
-            m,
-            "thermal.vtu",
-            &export,
-            vec![],
-            vec![
-                DataArray::scalar("temperature_k", t.clone()),
-                DataArray::scalar("temperature_c", t.iter().map(|v| v - 273.15).collect()),
-                DataArray::scalar("region_index", region.iter().map(|r| *r as f64).collect()),
-            ],
-        )?;
+        if !case.results_only {
+            super::write_field(
+                out,
+                m,
+                "thermal.vtu",
+                &export,
+                vec![],
+                vec![
+                    DataArray::scalar("temperature_k", t.clone()),
+                    DataArray::scalar("temperature_c", t.iter().map(|v| v - 273.15).collect()),
+                    DataArray::scalar("region_index", region.iter().map(|r| *r as f64).collect()),
+                ],
+            )?;
+        }
         let solid_max = (0..n)
             .filter(|c| region[*c] > 0)
             .map(|c| t[c])

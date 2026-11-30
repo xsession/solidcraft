@@ -63,7 +63,14 @@ pub(crate) struct Jobs {
     entries: Vec<Entry>,
     next_run: u64,
     pub(crate) next_study: u64,
+    /// Each climate condition study's latest finished run in this session: its id and the small
+    /// files a year summary reads, kept when the job history moves on (it holds 8 jobs, a
+    /// climate up to 16).
+    climate: std::collections::BTreeMap<String, (String, Vec<solidcraft_multiphysics::Artifact>)>,
 }
+
+/// The files of a run that a climate year summary reads.
+pub const CLIMATE_FILES: [&str; 4] = ["manifest.json", "thermal_report.json", "dust_deposition.json", "dust_deposits.csv"];
 impl Jobs {
     pub(crate) fn scratch(&self) -> Self {
         Self { host: self.host.clone(), ..Self::default() }
@@ -123,12 +130,21 @@ impl Session {
                         Ok(()) => {
                             entry.snapshot.state = "succeeded".into();
                             entry.snapshot.message = "Execution completed; inspect convergence and model assumptions".into();
+                            if entry.study.model.as_ref().is_some_and(|m| m.condition.is_some()) {
+                                let files = evidence.artifacts.iter().filter(|a| CLIMATE_FILES.contains(&a.name.as_str())).cloned().collect();
+                                self.multiphysics_jobs.climate.insert(entry.study.id.clone(), (evidence.id.clone(), files));
+                            }
                             entry.snapshot.evidence = Some(Arc::new(evidence));
                         }
                     }
                 }
             }
         }
+    }
+    /// Climate condition studies' finished runs in this session (study id → run id and the files
+    /// a year summary reads).
+    pub fn multiphysics_climate_runs(&self) -> &std::collections::BTreeMap<String, (String, Vec<solidcraft_multiphysics::Artifact>)> {
+        &self.multiphysics_jobs.climate
     }
     pub fn multiphysics_jobs(&self) -> Vec<JobSnapshot> {
         self.multiphysics_jobs

@@ -255,6 +255,10 @@ pub struct CollocatedFlowCase {
     /// Dust followed through the settled flow to where it deposits (`dust_deposition_v1`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dust: Option<super::dust::Dust>,
+    /// Write the results alone (reports, goals, dust) and no field files (`*.vtu`, `*.pvd`,
+    /// `thermal.vtu`): a run a fraction of the size (`results_only_v1`).
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub results_only: bool,
 }
 
 /// Values for each background-grid face of one exterior patch, taken from another run
@@ -368,6 +372,7 @@ impl Default for CollocatedFlowCase {
             rotating_regions: vec![],
             internal_fans: vec![],
             dust: None,
+            results_only: false,
         }
     }
 }
@@ -444,6 +449,7 @@ fn series(
         control,
         stem,
         &std::cell::Cell::new(false),
+        true,
     )
 }
 
@@ -457,6 +463,7 @@ fn series_until(
     control: PolyOutput,
     stem: &str,
     stop: &std::cell::Cell<bool>,
+    fields: bool,
 ) -> Result<()> {
     require(
         control.output_interval > 0,
@@ -477,7 +484,7 @@ fn series_until(
         }
         reports.push(serde_json::json!({"step":i,"coordinate":time,"report":report}));
         let stopping = stop.get();
-        if i == 0 || i % control.output_interval == 0 || i == control.steps || stopping {
+        if fields && (i == 0 || i % control.output_interval == 0 || i == control.steps || stopping) {
             let file = format!("{stem}_{i:06}.vtu");
             write_field(out, m, &file, mesh, vec![], data)?;
             frames.push((time, file));
@@ -486,9 +493,11 @@ fn series_until(
             break;
         }
     }
-    let pvd = format!("{stem}.pvd");
-    io::write_pvd(out.join(&pvd), &frames)?;
-    m.files.push(pvd);
+    if fields {
+        let pvd = format!("{stem}.pvd");
+        io::write_pvd(out.join(&pvd), &frames)?;
+        m.files.push(pvd);
+    }
     let file = format!("{stem}_diagnostics.json");
     std::fs::write(out.join(&file), serde_json::to_vec_pretty(&reports)?)?;
     m.files.push(file);
@@ -791,6 +800,7 @@ impl CollocatedFlowCase {
             self.output,
             stem,
             &stop,
+            !self.results_only,
         )?;
         if let Some((r, linear)) = last {
             m.metrics

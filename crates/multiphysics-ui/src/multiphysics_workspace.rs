@@ -1632,9 +1632,10 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
         let mut state = take_state(app);
         poll_export(app, &mut state);
         poll_inspection(app, &mut state);
+        model_ui::climate_tick(app, &mut state);
         put_state(app, state);
     }
-    if peek(app).is_some_and(|state| state.export_busy() || inspection_busy(state))
+    if peek(app).is_some_and(|state| state.export_busy() || inspection_busy(state) || !state.model_ui.climate_queue.is_empty())
         || app.session.multiphysics_jobs().iter().any(|job| matches!(job.state.as_str(), "queued" | "running" | "cancelling"))
     {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));

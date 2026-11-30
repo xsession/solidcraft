@@ -10,6 +10,9 @@
   filled with the solid around them; a disconnected-fluid refusal names each region's size and
   place. The lumped plates' search bins triangles by their shadow, so closing a case of 20 000
   triangles takes seconds instead of minutes (results unchanged).
+- `results_only_v1`, opt-in `results_only` on `collocated_flow3d`: the run writes its results
+  (reports, goals, dust) and no field files (`*.vtu`, `*.pvd`, `thermal.vtu`), a few MiB instead of
+  tens, for runs that are added up rather than looked at, such as a climate's conditions.
 - `solid_max_temperature` and `solid_mean_temperature` goals on a lumped body read the cells its
   volume lies in, as its component-table row does. They read no cells and gave NaN, which failed
   the run when the goals were written (any study with a goal on a part thinner than a cell).

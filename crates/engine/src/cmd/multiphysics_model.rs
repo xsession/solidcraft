@@ -1012,12 +1012,18 @@ pub(super) fn climate(session: &mut Session, params: &Value) -> Result<Value> {
         }
         (None, None) => None,
     };
-    let mut c = link.climate.clone().unwrap_or(ModelClimate { conditions: Vec::new(), humid_limit_pct: 60.0 });
+    let mut c = link.climate.clone().unwrap_or_else(|| ModelClimate::new(Vec::new()));
     if let Some(conditions) = conditions {
         c.conditions = conditions;
     }
     if let Some(limit) = input.humid_limit_pct {
         c.humid_limit_pct = limit;
+    }
+    if let Some(dt) = input.time_step_s {
+        c.time_step_s = dt;
+    }
+    if let Some(air) = input.air_time_s {
+        c.air_time_s = air;
     }
     c.validate().map_err(|e| bad("conditions", e.to_string()))?;
     link.climate = Some(c);
@@ -1049,7 +1055,7 @@ pub(super) fn climate_studies(session: &mut Session, params: &Value) -> Result<V
     let built = (|| -> Result<()> {
         for (id, condition) in &made {
             let (clone, mut clone_link) = linked(session, id)?;
-            clone_link.climate = None;
+            // The clone keeps the climate for its run settings; its condition sets the air.
             clone_link.condition = Some((input.id.clone(), condition.clone()));
             commit(session, id, clone.revision, clone_link)?;
         }
@@ -1069,7 +1075,7 @@ pub(super) fn climate_studies(session: &mut Session, params: &Value) -> Result<V
 /// finished run in this session, else a run folder given for it.
 pub(super) fn climate_result(session: &mut Session, params: &Value) -> Result<Value> {
     use solidcraft_multiphysics::environment::{ConditionRun, parts_csv, summarize};
-    const FILES: [&str; 4] = ["manifest.json", "thermal_report.json", "dust_deposition.json", "dust_deposits.csv"];
+    const FILES: [&str; 4] = crate::multiphysics_jobs::CLIMATE_FILES;
     let input: ClimateResultInput = parse(params)?;
     let (_, link) = linked(session, &input.id)?;
     let climate = link.climate.clone().ok_or_else(|| bad("id", "the study has no climate"))?;
@@ -1103,8 +1109,9 @@ pub(super) fn climate_result(session: &mut Session, params: &Value) -> Result<Va
             .rev()
             .find(|j| j.study_id == study.id && j.state == "succeeded" && !j.stale)
             .and_then(|j| j.evidence.as_ref().map(|e| (e.id.clone(), e.artifacts.clone())));
+        let remembered = session.multiphysics_climate_runs().get(&study.id).cloned();
         let folder = folders.iter().find(|(s, _)| *s == study.id || *s == study.name).map(|(_, a)| ("folder".to_string(), a.clone()));
-        found.push((condition.clone(), study.id.clone(), kept.or(job).or(folder), origin_mm));
+        found.push((condition.clone(), study.id.clone(), kept.or(job).or(remembered).or(folder), origin_mm));
     }
     let runs: Vec<ConditionRun<'_>> = found
         .iter()

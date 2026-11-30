@@ -285,13 +285,31 @@ pub struct ModelClimate {
     pub conditions: Vec<ClimateCondition>,
     #[serde(default = "default_humid")]
     pub humid_limit_pct: f64,
+    /// The condition studies' time step, s: the study's own is chosen for any flow and is far
+    /// shorter than a slow, buoyant enclosure needs.
+    #[serde(default = "default_time_step")]
+    pub time_step_s: f64,
+    /// The air time each condition study runs for, s, stopping earlier once its goals settle.
+    #[serde(default = "default_air_time")]
+    pub air_time_s: f64,
 }
 
 fn default_humid() -> f64 {
     60.0
 }
+fn default_time_step() -> f64 {
+    0.02
+}
+fn default_air_time() -> f64 {
+    20.0
+}
 
 impl ModelClimate {
+    /// A climate of these conditions, with the defaults for the rest.
+    pub fn new(conditions: Vec<ClimateCondition>) -> Self {
+        Self { conditions, humid_limit_pct: default_humid(), time_step_s: default_time_step(), air_time_s: default_air_time() }
+    }
+
     pub fn validate(&self) -> Result<()> {
         if self.conditions.is_empty() || self.conditions.len() > MAX_CONDITIONS {
             return Err(bad(format!("a climate has 1 to {MAX_CONDITIONS} conditions")));
@@ -309,6 +327,12 @@ impl ModelClimate {
         }
         if !(self.humid_limit_pct.is_finite() && (1.0..=100.0).contains(&self.humid_limit_pct)) {
             return Err(bad("the humid limit is 1 to 100 %"));
+        }
+        if !(self.time_step_s.is_finite() && (1e-6..=10.0).contains(&self.time_step_s)) {
+            return Err(bad("the climate's time step is 1e-6 to 10 s"));
+        }
+        if !(self.air_time_s.is_finite() && self.air_time_s >= self.time_step_s && self.air_time_s <= 1e5) {
+            return Err(bad("the climate's air time is at least one time step and at most 1e5 s"));
         }
         Ok(())
     }
@@ -602,7 +626,7 @@ mod tests {
             breeze_m_per_s: None,
             dust_mg_per_m3: None,
         };
-        let year = |conditions| ModelClimate { conditions, humid_limit_pct: 60.0 };
+        let year = ModelClimate::new;
         assert!(year(vec![c("a", 4000.0, 20.0, 10.0), c("b", 4760.0, 5.0, 0.0)]).validate().is_ok());
         assert!(year(vec![c("a", 9000.0, 20.0, 10.0)]).validate().is_err());
         assert!(year(vec![c("a", 100.0, 20.0, 25.0)]).validate().is_err());
@@ -700,6 +724,6 @@ mod tests {
         assert!((hours - YEAR_HOURS).abs() < 1e-6);
         let afternoon = year.iter().find(|c| c.name == "summer afternoon").unwrap();
         assert!((afternoon.ambient_c - 30.0).abs() < 1e-9 && afternoon.dew_point_c == 13.0);
-        assert!(ModelClimate { conditions: year, humid_limit_pct: 60.0 }.validate().is_ok());
+        assert!(ModelClimate::new(year).validate().is_ok());
     }
 }

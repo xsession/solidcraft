@@ -1723,6 +1723,31 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
         notes.retain(|n| !n.starts_with("the time step was cut"));
         apply_flow(&mut case, flow, speed, &mut notes)?;
     }
+    // A climate condition's study: the climate's time step and air time, and the results alone
+    // (no field files), so a run stays within what a design keeps and sixteen of them add up.
+    if let (Some(_), Some(climate)) = (&link.condition, &link.climate) {
+        let cells = case_scene::nodes(&case)?.iter().map(|axis| axis.len().saturating_sub(1) as u64).product::<u64>().max(1);
+        let most = crate::MAX_STEPS.min(crate::MAX_WORK / cells).max(1);
+        let wanted = (climate.air_time_s / climate.time_step_s).ceil() as u64;
+        let steps = wanted.clamp(1, most);
+        if wanted > most {
+            notes.push(format!(
+                "the run's step limit ({most} steps for {cells} cells) reaches {:.1} s of the {} s of air the climate asks for",
+                steps as f64 * climate.time_step_s,
+                climate.air_time_s
+            ));
+        }
+        case["config"]["dt"] = serde_json::json!(climate.time_step_s);
+        case["output"] = serde_json::json!({"steps": steps, "output_interval": steps});
+        if let Some(control) = case.get_mut("goal_control").and_then(Value::as_object_mut) {
+            let window = (steps / 8).clamp(10, 500);
+            control.insert("window_steps".into(), serde_json::json!(window));
+            control.insert("min_steps".into(), serde_json::json!((2 * window).max(steps / 4)));
+        }
+        if let Some(object) = case.as_object_mut() {
+            object.insert("results_only".into(), Value::Bool(true));
+        }
+    }
     // Rotating regions around their bodies, after the time step is set: a region shortens it to
     // turn at most a tenth of a radian a step, with the run's steps to match.
     for region in &link.rotating {
@@ -1932,6 +1957,15 @@ mod tests {
         let total: f64 = case["dust"]["classes"].as_array().unwrap().iter().map(|c| c["concentration_kg_per_m3"].as_f64().unwrap()).sum();
         assert!((total - 1.2e-6).abs() < 1e-15);
         assert!((case["dust"]["temperature_k"].as_f64().unwrap() - 303.15).abs() < 1e-9);
+        // Without a climate the study keeps its own run settings; with one, the climate's time
+        // step and air time, and the results alone.
+        assert!(case.get("results_only").is_none());
+        study.climate = Some(crate::environment::ModelClimate::new(vec![study.condition.clone().unwrap().1]));
+        let built = build(&channel(), &study, &duct()).unwrap();
+        let case = &built.case;
+        assert_eq!(case["results_only"], true);
+        assert_eq!(case["config"]["dt"], 0.02);
+        assert_eq!(case["output"]["steps"], 1000);
         // The build is stamped with the link as stored, condition and all, so a study made for
         // a condition counts as built from the model as it is.
         assert_eq!(built.digest, duct().digest(&study).unwrap());

@@ -1577,7 +1577,15 @@ fn thermophoresis_drives_dust_to_the_cold_wall() {
             partial_cells: false,
         });
     }
-    case.run(&scratch.0).unwrap();
+    if let Case::CollocatedFlow3d(c) = &mut case {
+        // Results alone: no field files, the reports and the dust as before.
+        c.results_only = true;
+    }
+    let manifest = case.run(&scratch.0).unwrap();
+    assert!(manifest.capabilities.iter().any(|c| c == "results_only_v1"));
+    let written: Vec<String> = std::fs::read_dir(&scratch.0).unwrap().map(|e| e.unwrap().file_name().to_string_lossy().into_owned()).collect();
+    assert!(!written.iter().any(|f| f.ends_with(".vtu") || f.ends_with(".pvd")), "{written:?}");
+    assert!(written.iter().any(|f| f == "thermal_report.json") && !manifest.files.iter().any(|f| f.ends_with(".vtu")));
     let report = dust_report(&scratch.0);
     let class = &report["classes"][0];
     assert_eq!(class["targets"]["right"]["count"], 200, "{class}");

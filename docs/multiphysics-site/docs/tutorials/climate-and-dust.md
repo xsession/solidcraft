@@ -133,9 +133,15 @@ so on, each with the air at its temperature, its breeze and its dust.
 
 ## Run them
 
-In the app, run the 16 studies (**Batch run**) and keep what you need. A year of a full grid is
-more than a design holds (16 MiB a run, 64 MiB in all), so for this size the runs are better
-made outside it:
+Press **Run the year** (Settings). The condition studies run two at a time in the background,
+whichever panel is open, and the line under the button counts them: each writes its results
+alone (temperatures, goals, dust), no field files, so a run stays a few MiB. Each runs the
+climate's **air time** at its **time step** (20 s at 0.02 s by default, set above the button):
+the study's own time step is chosen for any flow and is far too short for slow, buoyant air in an
+enclosure. On this grid a condition takes about half an hour, so the year a few hours. Its
+results last the session; save the design and keep the window open until **Year summary**.
+
+Or outside the app, as many at once as the machine has cores:
 
 ```sh
 python3 tools/climate_year.py prepare weather-node.sc "Weather node climate" year/
@@ -143,9 +149,8 @@ python3 tools/climate_year.py run year/ --jobs 6 --dt 0.02 --end-time 20
 python3 tools/climate_year.py summary year/
 ```
 
-`prepare` makes the condition studies and writes their cases; `run` runs them with the solver,
-six at a time; `summary` adds the year up. In the app a run is kept short, with a cautious time
-step; `--dt` and `--end-time` set them outside it, and a run still stops once its goals settle.
+`prepare` makes the condition studies and writes their cases; `run` runs them with the solver
+(`--only 9-12` for one season's day); `summary` adds the year up and draws the maps.
 
 ## The year's summary
 

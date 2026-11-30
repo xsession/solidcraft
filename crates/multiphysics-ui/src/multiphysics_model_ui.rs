@@ -69,6 +69,11 @@ pub(super) struct ModelUi {
     seasons: Vec<[String; 4]>,
     climate_folder: String,
     climate: Option<(String, Value)>,
+    /// Run the year: the condition studies still to start (started two at a time by
+    /// [`climate_tick`]), and the climate's time step and air time as typed.
+    pub(super) climate_queue: Vec<String>,
+    climate_step: String,
+    climate_air: String,
 }
 
 /// A temperate year to start from: winter, spring, summer, autumn (low, high, dew point °C,
@@ -130,6 +135,37 @@ fn narrow_field(ui: &mut egui::Ui, value: &mut String, handle: &str) {
     ui.allocate_ui_with_layout(egui::vec2(3.0 * t.control_height, t.control_height), egui::Layout::left_to_right(egui::Align::Center), |ui| {
         field(ui, value, "", handle)
     });
+}
+
+/// The studies made for the conditions of `source`'s climate, in the design's order.
+fn condition_studies(app: &SolveApp, source: &str) -> Vec<String> {
+    app.session
+        .doc
+        .multiphysics
+        .studies
+        .iter()
+        .filter(|s| s.model.as_ref().and_then(|m| m.condition.as_ref()).is_some_and(|(of, _)| of == source))
+        .map(|s| s.id.clone())
+        .collect()
+}
+
+/// Run the year, every frame: start the queued condition studies while fewer than two run.
+pub(super) fn climate_tick(app: &mut SolveApp, state: &mut State) {
+    if state.model_ui.climate_queue.is_empty() {
+        return;
+    }
+    let running = app.session.multiphysics_jobs().iter().filter(|j| j.active()).count();
+    if running >= 2 {
+        return;
+    }
+    let id = state.model_ui.climate_queue.remove(0);
+    if command(app, state, "multiphysics.run.start", json!({"id": id})).is_none() {
+        // Out of date (the model changed): build it again first, then start it.
+        if command(app, state, "multiphysics.model.build", json!({"id": id})).is_some() {
+            state.error = None;
+            command(app, state, "multiphysics.run.start", json!({"id": id}));
+        }
+    }
 }
 
 /// Kelvin from a typed Celsius value.
@@ -1015,11 +1051,51 @@ fn environment_section(
         }
     }
     let Some(climate) = &link.climate else { return };
+    // How long each condition runs.
+    if state.model_ui.climate_step.is_empty() {
+        state.model_ui.climate_step = climate.time_step_s.to_string();
+        state.model_ui.climate_air = climate.air_time_s.to_string();
+    }
+    let mut apply_run = false;
+    crate::ui_kit::row(ui, tr("multiphysics.model_climate_step"), |ui| {
+        narrow_field(ui, &mut state.model_ui.climate_step, "multiphysics:model_climate_step");
+        ui.label(tr("multiphysics.model_climate_air"));
+        narrow_field(ui, &mut state.model_ui.climate_air, "multiphysics:model_climate_air");
+        let response = crate::ui_kit::button(ui, tr("multiphysics.model_apply"), crate::ui_kit::Button::Small);
+        crate::scenario::publish_target("multiphysics:model_apply_climate_run", response.rect);
+        apply_run = response.clicked();
+    });
+    if apply_run && let (Ok(step), Ok(air)) = (state.model_ui.climate_step.trim().parse::<f64>(), state.model_ui.climate_air.trim().parse::<f64>()) {
+        let mut params = base();
+        params["time_step_s"] = json!(step);
+        params["air_time_s"] = json!(air);
+        model_command(app, state, study, "multiphysics.model.climate", params);
+        return;
+    }
     if button(ui, "multiphysics.model_climate_studies", "multiphysics:model_climate_studies", true).clicked() {
         command(app, state, "multiphysics.model.climate_studies", json!({"id":study.id}));
         return;
     }
     ui.label(RichText::new(tr("multiphysics.model_climate_studies_hint")).small().color(t.text_dim));
+    // Run the year: every condition study, two at a time, in the background.
+    let conditions = condition_studies(app, &study.id);
+    let done = conditions.iter().filter(|id| app.session.multiphysics_climate_runs().contains_key(*id)).count();
+    let running = app.session.multiphysics_jobs().iter().filter(|j| j.active() && conditions.contains(&j.study_id)).count();
+    ui.horizontal(|ui| {
+        let queued = !state.model_ui.climate_queue.is_empty() || running > 0;
+        if button(ui, "multiphysics.model_climate_run", "multiphysics:model_climate_run", !conditions.is_empty() && !queued).clicked() {
+            state.model_ui.climate_queue = conditions.clone();
+        }
+        if queued && button(ui, "multiphysics.model_climate_stop", "multiphysics:model_climate_stop", true).clicked() {
+            state.model_ui.climate_queue.clear();
+        }
+    });
+    if !conditions.is_empty() {
+        ui.label(solidcraft_ui_text::format(
+            "multiphysics.model_climate_progress",
+            &[("done", &done.to_string()), ("total", &conditions.len().to_string()), ("running", &running.to_string())],
+        ));
+    }
     crate::ui_kit::row(ui, tr("multiphysics.model_climate_folder"), |ui| {
         field(ui, &mut state.model_ui.climate_folder, "", "multiphysics:model_climate_folder");
     });
@@ -1048,6 +1124,8 @@ fn environment_section(
             ui.colored_label(t.warning, solidcraft_ui_text::format("multiphysics.model_climate_missing", &[("condition", missing)]));
         }
         egui::Grid::new(("multiphysics_climate_parts", &study.id)).num_columns(4).striped(true).show(ui, |ui| {
+            // A cell on one line: a narrow column would break "0.2414 g" over three.
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             for key in [
                 "multiphysics.model_climate_part",
                 "multiphysics.model_climate_dust",
@@ -1068,6 +1146,7 @@ fn environment_section(
     }
     ui.separator();
     egui::Grid::new(("multiphysics_conditions", &study.id)).num_columns(4).striped(true).show(ui, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
         for c in &climate.conditions {
             ui.label(&c.name);
             ui.label(format!("{:.0} h", c.hours_per_year));

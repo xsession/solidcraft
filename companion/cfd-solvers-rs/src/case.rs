@@ -484,6 +484,7 @@ impl Case {
                 "body_face_conditions_v1".into(),
                 "cut_cells_v1".into(),
                 "dust_deposition_v1".into(),
+                "results_only_v1".into(),
                 "face_heat_sources_v1".into(),
                 "goals_v3".into(),
                 "partial_cells_v1".into(),
