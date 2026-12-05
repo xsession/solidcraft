@@ -173,6 +173,7 @@ fn porous_zones_and_surface_bodies_follow_graded_cells() {
         max: [12, 6, 1],
         viscous_resistance_per_m2: 1e6,
         inertial_resistance_per_m: 0.0,
+        power_w: None,
     });
     let dir = scratch.0.join("porous");
     Case::CollocatedFlow3d(case.clone()).run(&dir).unwrap();

@@ -488,6 +488,7 @@ impl Case {
                 "rotating_rings_v1".into(),
                 "closed_air_fill_v1".into(),
                 "skip_initial_frame_v1".into(),
+                "porous_heat_v1".into(),
                 "face_heat_sources_v1".into(),
                 "goals_v3".into(),
                 "partial_cells_v1".into(),

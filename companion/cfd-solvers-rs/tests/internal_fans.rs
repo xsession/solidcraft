@@ -240,6 +240,7 @@ fn bad_internal_fans_are_refused() {
             max: [7, 4, 1],
             viscous_resistance_per_m2: 1e6,
             inertial_resistance_per_m: 0.0,
+            power_w: None,
         }),
         "porous"
     ));

@@ -1,7 +1,8 @@
 //! Rotating regions (`rotating_regions_v1`, MRF): a closed box lying wholly in a region
 //! settles into exact solid-body rotation with p = ½Ω²r²; a rotor in a partial region stirs
 //! the fluid in its direction of turn; a ring region (`rotating_rings_v1`) turns its ring and
-//! leaves the still post inside it and the walls around it still; bad regions are refused.
+//! leaves the still post inside it and the walls around it still; porous blades on a ring
+//! stir it as solid ones do; bad regions are refused.
 use cfd_solvers::fvm::{PressureBoundaryType, VelocityBoundaryType};
 use cfd_solvers::{case::rotating::RotatingRegion, case::*, core::Vec3};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -201,6 +202,43 @@ fn a_ring_region_turns_its_ring_and_leaves_the_post_inside_it_still() {
         })
         .count();
     assert_eq!(report["regions"][0]["cells"].as_u64(), Some(expected as u64), "{report}");
+}
+
+/// Porous blades on the ring (fins finer than the grid, a cooler on a rotor) turn with it: they
+/// resist the air's motion relative to them, so they stir it as solid blades do, and the air
+/// through them moves nearly with them.
+#[test]
+fn porous_blades_on_a_ring_drag_its_fluid_round_with_them() {
+    let scratch = Scratch::new();
+    let (n, side) = (20, 0.2);
+    let mut case = closed_box(n, side, 400, 0.01);
+    case.obstacles.push(GridObstacle { name: "post".into(), min: [8, 8, 0], max: [12, 12, 1] });
+    for (i, j) in [(15, 9), (9, 15), (3, 9), (9, 3)] {
+        case.porous_blocks.push(PorousBlock {
+            name: format!("blade_{i}_{j}"),
+            min: [i, j, 0],
+            max: [i + 2, j + 2, 1],
+            viscous_resistance_per_m2: 1e6,
+            inertial_resistance_per_m: 0.0,
+            power_w: None,
+        });
+    }
+    let mut r = region("rotor", [1, 1, 0], [n - 1, n - 1, 1], Vec3::new(0.1, 0.1, 0.0), 2.0 * RPM_ONE_RAD);
+    r.radii = Some([0.045, 0.085]);
+    case.rotating_regions.push(r);
+    Case::CollocatedFlow3d(case).run(&scratch.0).unwrap();
+    let read = |name: &str| -> serde_json::Value { serde_json::from_slice(&std::fs::read(scratch.0.join(name)).unwrap()).unwrap() };
+    let swirl = read("rotating_regions.json")["regions"][0]["swirl_ratio"].as_f64().unwrap();
+    assert!(swirl > 0.3 && swirl < 1.0, "{swirl}");
+    // The blades' centres lie 0.06 to 0.07 m from the axis, moving at 2 rad/s: 0.12 to 0.14 m/s.
+    // Relative to them, the air in them is nearly still (1.3 % of their speed here; an
+    // explicit force β·Ω×r beside the drag, interpolated apart from it, spun the air at 1.8 Ω).
+    let zones = read("porous_zones.json");
+    assert_eq!(zones["velocity"], "relative to the zone: a zone in a rotating region turns with it");
+    for zone in zones["zones"].as_array().unwrap() {
+        let relative = zone["mean_superficial_speed_m_per_s"].as_f64().unwrap();
+        assert!(relative < 0.03 * 0.12, "{zone}");
+    }
 }
 
 #[test]

@@ -25,6 +25,10 @@ pub struct PorousBlock {
     pub viscous_resistance_per_m2: f64,
     /// Forchheimer coefficient C in 1/m.
     pub inertial_resistance_per_m: f64,
+    /// Heat the zone gives to the air in its cells, W, spread by cell volume (`porous_heat_v1`):
+    /// a finned heat exchanger taken as a whole, its fins too fine for the grid. Needs `thermal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_w: Option<f64>,
 }
 
 pub(super) struct PorousZones {
@@ -87,6 +91,10 @@ impl PorousZones {
             require(
                 d.is_finite() && c.is_finite() && d >= 0.0 && c >= 0.0 && (d > 0.0 || c > 0.0),
                 "porous coefficients must be finite, non-negative and not both zero",
+            )?;
+            require(
+                block.power_w.is_none_or(|p| p.is_finite() && p.abs() <= 1e7) && (block.power_w.is_none() || case.thermal.is_some()),
+                format!("porous block {}: power_w must be finite, at most 1e7 W, and needs a thermal block", block.name),
             )?;
             let overlaps = |min: [usize; 3], max: [usize; 3]| {
                 (0..3).all(|a| block.min[a] < max[a] && min[a] < block.max[a])
@@ -175,16 +183,18 @@ impl PorousZones {
                 "viscous_resistance_per_m2": block.viscous_resistance_per_m2,
                 "inertial_resistance_per_m": block.inertial_resistance_per_m,
                 "mean_superficial_speed_m_per_s": if volume > 0.0 { speed_volume / volume } else { 0.0 },
-                "dissipated_power_W": power
+                "dissipated_power_W": power,
+                "heat_to_air_W": block.power_w.unwrap_or(0.0)
             }));
         }
         let report = serde_json::json!({
             "schema": "cfd-solvers-rs/porous-zones/1",
             "model": "isotropic_darcy_forchheimer_superficial_velocity",
             "sink_per_unit_mass": "-(nu*D + 0.5*C*|u|) u",
+            "velocity": "relative to the zone: a zone in a rotating region turns with it",
             "zones": zones,
             "total_dissipated_power_W": total_power,
-            "omitted": ["porosity_storage_and_convection", "anisotropy", "thermal_effects"],
+            "omitted": ["porosity_storage_and_convection", "anisotropy", "the_heat_exchangers_own_temperature"],
             "physical_validation": "not_established"
         });
         std::fs::write(

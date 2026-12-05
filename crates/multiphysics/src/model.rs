@@ -553,6 +553,10 @@ pub struct ModelPorous {
     pub viscous_resistance_per_m2: f64,
     /// Forchheimer coefficient C, 1/m.
     pub inertial_resistance_per_m: f64,
+    /// Heat the body gives to the air through it, W, with heat on: a finned heat exchanger (an
+    /// oil cooler, a radiator) whose fins are finer than the grid, taken whole.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub power_w: Option<f64>,
 }
 
 /// The fluid of a study of the model and how long its run simulates.
@@ -777,6 +781,12 @@ impl ModelLink {
                 || p.viscous_resistance_per_m2 + p.inertial_resistance_per_m <= 0.0
             {
                 return Err(Error::Invalid(format!("{}: resistances are 0 or more, finite, and not both 0", p.body)));
+            }
+            if p.power_w.is_some_and(|w| !(0.0..=1e7).contains(&w)) {
+                return Err(Error::Invalid(format!("{}: a porous body's heat is 0 to 10 MW", p.body)));
+            }
+            if p.power_w.is_some() && self.heat.is_none() {
+                return Err(Error::Invalid(format!("{}: a porous body's heat needs heat on", p.body)));
             }
         }
         if self.mesh_level.is_some_and(|level| !(1..=MAX_MESH_LEVEL).contains(&level)) {
@@ -1711,13 +1721,17 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
                 };
                 *slot = [*first, last + 1];
             }
-            blocks.push(serde_json::json!({
+            let mut block = serde_json::json!({
                 "name": format!("porous_{}", case_scene::part_name(&p.body)),
                 "min": [range[0][0], range[1][0], range[2][0]],
                 "max": [range[0][1], range[1][1], range[2][1]],
                 "viscous_resistance_per_m2": p.viscous_resistance_per_m2,
                 "inertial_resistance_per_m": p.inertial_resistance_per_m,
-            }));
+            });
+            if let (Some(power), Some(object)) = (p.power_w, block.as_object_mut()) {
+                object.insert("power_w".into(), power.into());
+            }
+            blocks.push(block);
         }
         if let Some(object) = case.as_object_mut() {
             object.insert("porous_blocks".into(), Value::Array(blocks));
@@ -2469,7 +2483,7 @@ mod tests {
     #[test]
     fn a_porous_body_becomes_a_block_of_the_cells_in_its_box() {
         let mut porous = link(&[]);
-        porous.porous = vec![ModelPorous { body: "Brick".into(), viscous_resistance_per_m2: 1e6, inertial_resistance_per_m: 50.0 }];
+        porous.porous = vec![ModelPorous { body: "Brick".into(), viscous_resistance_per_m2: 1e6, inertial_resistance_per_m: 50.0, power_w: None }];
         let mut input = duct();
         input.porous_boxes = vec![("Brick".into(), [[40.0, 4.0, 4.0], [60.0, 36.0, 36.0]])];
         let built = build(&channel(), &porous, &input).expect("porous");
@@ -2480,6 +2494,18 @@ mod tests {
         assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "porous_blocks_v1"));
         input.porous_boxes = vec![("Brick".into(), [[40.0, 4.0, 4.0], [41.0, 36.0, 36.0]])];
         assert!(build(&channel(), &porous, &input).unwrap_err().to_string().contains("thinner than a cell"));
+        // A heat exchanger's heat goes into the block's row, and needs heat on.
+        porous.porous[0].power_w = Some(40.0);
+        assert!(porous.validate().unwrap_err().to_string().contains("needs heat on"));
+        porous.heat = Some(ModelHeat::default());
+        porous.validate().expect("heat on");
+        input.porous_boxes = vec![("Brick".into(), [[40.0, 4.0, 4.0], [60.0, 36.0, 36.0]])];
+        let built = build(&channel(), &porous, &input).expect("porous heat");
+        assert_eq!(built.case["porous_blocks"][0]["power_w"], 40.0);
+        assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "porous_heat_v1"));
+        porous.porous[0].power_w = Some(f64::NAN);
+        assert!(porous.validate().is_err(), "heat must be finite");
+        porous.porous[0].power_w = None;
         porous.porous[0].viscous_resistance_per_m2 = 0.0;
         porous.porous[0].inertial_resistance_per_m = 0.0;
         assert!(porous.validate().is_err(), "no resistance at all");

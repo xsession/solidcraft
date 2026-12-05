@@ -4,9 +4,13 @@ across them), with the air's in-plane direction and speed as arrows.
 
     python3 ct_gantry_maps.py run-still/ run-60rpm/ out.png [hottest_c]
 
-Each run folder is a finished run's output (its last flow_*.vtu and thermal.vtu). hottest_c
+Each run folder is a finished run's output (its last flow_*.vtu and thermal.vtu; porous blocks,
+such as the tube's cooler, are outlined dashed from its porous_zones.json, whose cell indices
+are the map's on the study's 40-cell grid). hottest_c
 caps the colour scale (default: the 99.5th percentile). Needs numpy and Pillow.
 """
+import json
+import os
 import re
 import sys
 
@@ -106,6 +110,16 @@ def main(still, ring, out):
                     d.line([ox + (i + 1) * px, y, ox + (i + 1) * px, y + px], fill="black", width=2)
                 if k + 1 < n and region[k, i] != region[k + 1, i] and max(region[k, i], region[k + 1, i]) > 1:
                     d.line([ox + i * px, y, ox + (i + 1) * px, y], fill="black", width=2)
+        zones = os.path.join(panels[p][0], "porous_zones.json")
+        for zone in json.load(open(zones))["zones"] if os.path.exists(zones) else []:
+            (i0, _, k0), (i1, _, k1) = zone["min"], zone["max"]
+            x0, x1, ya, yb = ox + i0 * px, ox + i1 * px, oy + (n - k1) * px, oy + (n - k0) * px
+            for a in range(0, x1 - x0, 6):
+                d.line([x0 + a, ya, min(x0 + a + 3, x1), ya], fill="black", width=2)
+                d.line([x0 + a, yb, min(x0 + a + 3, x1), yb], fill="black", width=2)
+            for a in range(0, yb - ya, 6):
+                d.line([x0, ya + a, x0, min(ya + a + 3, yb)], fill="black", width=2)
+                d.line([x1, ya + a, x1, min(ya + a + 3, yb)], fill="black", width=2)
         for k in range(0, n, 2):
             for i in range(0, n, 2):
                 if not fluid[k, i]:
@@ -126,7 +140,7 @@ def main(still, ring, out):
         d.line([pad + q, ly, pad + q, ly + 10], fill=colour(lo + (hi - lo) * q / 199, lo, hi))
     d.text((pad, ly + 13), f"{lo - 273.15:.0f} °C", fill="black", font=font)
     d.text((pad + 120, ly + 13), f"{hi - 273.15:.0f} °C and over", fill="black", font=font)
-    d.text((pad + 230, ly), f"air arrows: in-plane speed, longest {vmax:.2f} m/s; grey: housing and the bore's air, filled; outlines: the rotor's parts", fill="black", font=font)
+    d.text((pad + 230, ly), f"air arrows: in-plane speed, longest {vmax:.2f} m/s; grey: housing and the bore's air, filled; outlines: the rotor's parts; dashed: the porous cooler", fill="black", font=font)
     img.save(out)
 
 

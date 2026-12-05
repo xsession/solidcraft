@@ -163,6 +163,15 @@ impl RotatingFrames {
         Ok(offset)
     }
 
+    /// The frame's velocity at each mesh cell that turns, else none.
+    pub(super) fn cell_velocities(&self, mesh: &PolyMesh) -> Vec<Option<Vec3>> {
+        mesh.cells()
+            .iter()
+            .zip(&self.cell_region)
+            .map(|(cell, region)| region.map(|i| self.regions[i].frame_velocity(cell.center)))
+            .collect()
+    }
+
     /// Body acceleration: `base` plus the frame source −Ω×U in region cells.
     pub(super) fn acceleration(&self, base: &[Vec3], velocity: &[Vec3]) -> Vec<Vec3> {
         base.iter()

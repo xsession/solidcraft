@@ -541,6 +541,7 @@ fn porous_plug(viscous: f64, inertial: f64) -> CollocatedFlowCase {
         max: [12, 2, 2],
         viscous_resistance_per_m2: viscous,
         inertial_resistance_per_m: inertial,
+        power_w: None,
     });
     case
 }
@@ -635,6 +636,7 @@ fn invalid_porous_zones_are_rejected_and_a_vent_lowers_the_fan_flow() {
         max: [11, 6, 1],
         viscous_resistance_per_m2: 2e5,
         inertial_resistance_per_m: 0.0,
+        power_w: None,
     });
     let (q, p, report, _) = fan_point(&vented, &scratch.0.join("vented"));
     assert!(
@@ -849,6 +851,41 @@ mod conjugate_heat {
             report(&scratch.0.join("c"))["components"][0]["status"],
             "fail"
         );
+    }
+
+    #[test]
+    fn a_porous_heat_exchanger_gives_its_power_to_the_air_through_it() {
+        let scratch = Scratch::new();
+        let mut case = heated_channel(0.01, None);
+        case.porous_blocks.push(PorousBlock {
+            name: "cooler".into(),
+            min: [10, 0, 0],
+            max: [11, 6, 1],
+            viscous_resistance_per_m2: 2e5,
+            inertial_resistance_per_m: 0.0,
+            power_w: Some(0.03),
+        });
+        let manifest = Case::CollocatedFlow3d(case.clone()).run(&scratch.0.join("a")).unwrap();
+        assert!(manifest.capabilities.iter().any(|c| c == "porous_heat_v1"));
+        let r = report(&scratch.0.join("a"));
+        assert!(r["relative_energy_imbalance"].as_f64().unwrap() < 1e-9, "{r}");
+        let advected = r["advected_heat_out_w"].as_f64().unwrap();
+        assert!((advected - 0.04).abs() < 1e-9, "the chip's and the cooler's heat leave: {advected}");
+        // Downstream of the chip, the cooler's heat does not reach it: the chip stays as hot.
+        let alone = {
+            Case::CollocatedFlow3d(heated_channel(0.01, None)).run(&scratch.0.join("b")).unwrap();
+            report(&scratch.0.join("b"))
+        };
+        let hot = |r: &serde_json::Value| r["components"][0]["max_temperature_k"].as_f64().unwrap();
+        assert!(hot(&r) >= hot(&alone) - 1e-9 && r["max_fluid_temperature_k"].as_f64().unwrap() > alone["max_fluid_temperature_k"].as_f64().unwrap());
+        // Power needs heat on, and must be finite.
+        let mut cold = case.clone();
+        cold.thermal = None;
+        let mut wild = case;
+        wild.porous_blocks[0].power_w = Some(f64::NAN);
+        for (i, bad) in [cold, wild].into_iter().enumerate() {
+            assert!(Case::CollocatedFlow3d(bad).run(&scratch.0.join(format!("bad{i}"))).is_err());
+        }
     }
 
     #[test]

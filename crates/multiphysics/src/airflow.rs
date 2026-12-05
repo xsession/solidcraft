@@ -125,6 +125,8 @@ pub const RESULTS_ONLY: Requirement = Requirement { capability: "results_only_v1
 pub const ROTATING_RINGS: Requirement = Requirement { capability: "rotating_rings_v1", versions: &["0.19.0"] };
 /// No field file for the starting state (`skip_initial_frame`).
 pub const SKIP_INITIAL_FRAME: Requirement = Requirement { capability: "skip_initial_frame_v1", versions: &["0.19.0"] };
+/// A porous block that gives its heat to the air through it (`power_w`).
+pub const POROUS_HEAT: Requirement = Requirement { capability: "porous_heat_v1", versions: &["0.19.0"] };
 /// Air no open side of the domain reaches is filled (`mesh.open_sides`).
 pub const CLOSED_AIR_FILL: Requirement = Requirement { capability: "closed_air_fill_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
@@ -197,6 +199,10 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     }
     if nonempty_array(case, "porous_blocks") {
         out.push(POROUS_BLOCKS);
+    }
+    if case.get("porous_blocks").and_then(Value::as_array).is_some_and(|blocks| blocks.iter().any(|b| b.get("power_w").is_some_and(|p| !p.is_null())))
+    {
+        out.push(POROUS_HEAT);
     }
     if case.get("thermal").is_some_and(|thermal| !thermal.is_null()) {
         out.push(CONJUGATE_HEAT);
@@ -572,6 +578,8 @@ struct PorousBlock {
     max: [u64; 3],
     viscous_resistance_per_m2: f64,
     inertial_resistance_per_m: f64,
+    #[serde(default)]
+    power_w: Option<f64>,
 }
 
 #[derive(Deserialize)]
@@ -694,6 +702,11 @@ fn validate_porous(case: &Value, value: &Value) -> Result<()> {
         let (viscous, inertial) = (block.viscous_resistance_per_m2, block.inertial_resistance_per_m);
         if !(viscous.is_finite() && inertial.is_finite() && viscous >= 0.0 && inertial >= 0.0 && (viscous > 0.0 || inertial > 0.0)) {
             return Err(Error::Invalid("porous coefficients must be finite, non-negative and not both zero".into()));
+        }
+        if block.power_w.is_some_and(|p| !(p.is_finite() && p.abs() <= 1e7))
+            || (block.power_w.is_some() && case.get("thermal").is_none_or(Value::is_null))
+        {
+            return Err(Error::Invalid(format!("porous block {}: power_w must be finite, at most 1e7 W, and needs a thermal block", block.name)));
         }
         let bounds = (block.min, block.max);
         if solids.iter().any(|solid| overlaps(bounds, (solid.min, solid.max))) {

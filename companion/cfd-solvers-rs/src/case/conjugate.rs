@@ -830,6 +830,20 @@ impl EnergyState {
             }
         }
         face_sources(case, heat, &mesh, &cell_solid, &mut source)?;
+        // A porous block's heat (a finned heat exchanger taken whole) goes into its air by volume.
+        let [nx, ny, _] = spec.dimensions;
+        for block in &case.porous_blocks {
+            let Some(power) = block.power_w else { continue };
+            let cells: Vec<usize> = (block.min[2]..block.max[2])
+                .flat_map(|k| (block.min[1]..block.max[1]).flat_map(move |j| (block.min[0]..block.max[0]).map(move |i| (k * ny + j) * nx + i)))
+                .filter(|c| *c < n && cell_solid[*c].is_none())
+                .collect();
+            let volume: f64 = cells.iter().map(|c| mesh.cells()[*c].volume).sum();
+            require(volume > 0.0, format!("porous block {} holds no air for its power", block.name))?;
+            for c in cells {
+                source[c] += power * mesh.cells()[c].volume / volume;
+            }
+        }
         let condition = conditions(&mesh, &heat.boundaries)?;
         let origins = obstacles::fluid_face_origins(spec, &case.obstacles, &case.bodies)?;
         let fluid_cells = (0..n).filter(|c| cell_solid[*c].is_none()).collect();

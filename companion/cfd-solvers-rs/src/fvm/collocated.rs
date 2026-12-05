@@ -158,6 +158,9 @@ pub struct CollocatedIncompressible<'a> {
     pressure_face_coefficient: Vec<f64>,
     body_acceleration: Vec<Vec3>,
     implicit_drag: Vec<f64>,
+    /// The velocity the implicit drag pulls toward: zero, or a porous zone's own velocity
+    /// when it turns with a rotating frame (the drag is then −β(u − target)).
+    drag_target: Vec<Vec3>,
     amg: Option<Box<AmgCycle<'a>>>,
     momentum_results: [IterativeSolverResult; 3],
     time: f64,
@@ -230,6 +233,7 @@ impl<'a> CollocatedIncompressible<'a> {
             pressure_face_coefficient: vec![0.0; nf],
             body_acceleration: vec![Vec3::ZERO; n],
             implicit_drag: vec![0.0; n],
+            drag_target: vec![Vec3::ZERO; n],
             amg: None,
             momentum_results: [empty_result(); 3],
             time: 0.0,
@@ -400,6 +404,16 @@ impl<'a> CollocatedIncompressible<'a> {
         self.implicit_drag.extend_from_slice(beta);
         Ok(())
     }
+    /// The velocity the implicit drag pulls toward, per cell (default zero): −β(u − target).
+    /// It enters the momentum equation as the source β·target, so the face fluxes see it
+    /// through H/a together with the drag, as Rhie–Chow interpolation needs.
+    pub fn set_drag_target(&mut self, target: &[Vec3]) -> Result<()> {
+        require(target.len() == self.mesh.cell_count(), "drag target size")?;
+        require(target.iter().all(|v| v.x.is_finite() && v.y.is_finite() && v.z.is_finite()), "drag target must be finite")?;
+        self.drag_target.clear();
+        self.drag_target.extend_from_slice(target);
+        Ok(())
+    }
     pub fn implicit_drag(&self) -> &[f64] {
         &self.implicit_drag
     }
@@ -529,7 +543,11 @@ impl<'a> CollocatedIncompressible<'a> {
                 time_source[c]
             };
             let body = if balanced { Vec3::ZERO } else { self.body_acceleration[c] * vol };
-            let full = temporal * (vol / self.config.dt) + boundary_rhs[c] - gp[c] * vol + body;
+            let mut full = temporal * (vol / self.config.dt) + boundary_rhs[c] - gp[c] * vol + body;
+            let pull = self.drag_target.get(c).copied().unwrap_or(Vec3::ZERO);
+            if pull != Vec3::ZERO {
+                full += pull * (self.implicit_drag.get(c).copied().unwrap_or(0.0) * vol);
+            }
             for axis in 0..3 {
                 rhs[axis][c] = full.component(axis) - (1.0 - theta) * old_action[axis][c];
             }

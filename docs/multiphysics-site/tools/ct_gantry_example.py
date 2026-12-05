@@ -35,11 +35,27 @@ PARTS_Y = (330.0, 630.0)  # what is mounted on the disc's back face
 # What the rotor carries, as boxes [x0, z0, x1, z1] on the disc's back face, with its
 # conductivity (W/(m·K)) and the heat it gives off (W) while scanning.
 ROTOR = {
-    "Tube": ([-250, 520, 250, 760], 50.0, 2000.0),  # X-ray tube and its oil cooler
+    "Tube": ([-250, 520, 250, 760], 50.0, 300.0),  # X-ray tube: what its casing gives off itself
     "Detector": ([-380, -690, 380, -560], 150.0, 600.0),  # the detector arc, as a block
     "Generator": ([520, -200, 720, 200], 20.0, 500.0),  # high-voltage generator
     "DAS": ([-720, -200, -520, 200], 20.0, 300.0),  # data acquisition electronics
 }
+# The tube's oil-to-air cooler, in two halves either side of it: the oil carries the anode's
+# heat to them, so they give off most of the tube's 2 kW. Each is a 30 mm base plate along the
+# tube's side and twelve 2 mm fins standing out from it, 25 mm apart along Y, each 170 × 240 mm.
+# The fins lie across Y, so the fans' air (along Z) and the rotor's (around Y) both run along
+# them. The fins are far finer than the grid's 51 mm cells, so the study takes each half whole,
+# as a porous heat exchanger: the air through it meets the channels' resistance and takes its
+# heat. Laminar flow between plates a gap g apart, with a share φ of the volume open, loses
+# 12·μ·u/(φ·g²) per metre (u the speed through the whole block): D = 12/(φ·g²); entering and
+# leaving the channels costs about one dynamic pressure over the block's 0.2 m: C ≈ 5 1/m.
+COOLER = {"x": (260.0, 290.0, 460.0), "z": (480.0, 720.0), "fin": 2.0, "pitch": 25.0, "power": 850.0}
+COOLER_FINS = [PARTS_Y[0] + COOLER["pitch"] * (i + 0.5) for i in range(int((PARTS_Y[1] - PARTS_Y[0]) / COOLER["pitch"]))]
+COOLER_GAP = (COOLER["pitch"] - COOLER["fin"]) / 1000.0
+COOLER_D = 12.0 / ((COOLER_GAP * 1000.0 / COOLER["pitch"]) * COOLER_GAP ** 2)  # about 24 700 1/m²
+COOLER_C = 5.0
+COOLERS = {"CoolerLeft": -1, "CoolerRight": 1}
+RING = (BORE + BORE_WALL + 45.0, 900.0)  # the turning ring, clear of the bore's wall and the housing
 SLOTS_X = (-500.0, 0.0, 500.0)  # vent slots, 400 mm along X and 300 mm along Y
 FAN_CURVE = [[0.0, 180.0], [0.3, 140.0], [0.6, 60.0], [0.75, 0.0]]  # m³/s, Pa: the fans together
 
@@ -91,6 +107,14 @@ def geometry():
         steps.append(("solid.box", {"length": x1 - x0, "width": PARTS_Y[1] - PARTS_Y[0], "height": z1 - z0,
                                     "center": [(x0 + x1) / 2, sum(PARTS_Y) / 2, (z0 + z1) / 2],
                                     "operation": "new", "body_name": name}))
+    (base0, base1, tip), (z0, z1) = COOLER["x"], COOLER["z"]
+    for name, side in COOLERS.items():
+        box = lambda xa, xb, ya, yb: {"length": xb - xa, "width": yb - ya, "height": z1 - z0,
+                                      "center": [side * (xa + xb) / 2, (ya + yb) / 2, (z0 + z1) / 2]}
+        steps.append(("solid.box", {**box(base0, base1, *PARTS_Y), "operation": "new", "body_name": name}))
+        for y in COOLER_FINS:
+            fin = box(base1 - 1.0, tip, y - COOLER["fin"] / 2, y + COOLER["fin"] / 2)
+            steps.append(("solid.box", {**fin, "operation": "join", "targets": [name]}))
     return steps
 
 
@@ -111,6 +135,10 @@ def study(rotate):
     for name, (_, k, power) in ROTOR.items():
         rest.append(("multiphysics.model.material", {"bodies": [name], "conductivity_w_per_m_k": k, "power_w": power,
                                                      "max_temperature_k": 273.15 + (40.0 if name == "Detector" else 70.0)}))
+    # The cooler's halves as porous heat exchangers: their box resists the air and heats it.
+    rest.append(("multiphysics.model.set", {"porous": [
+        {"body": name, "viscous_resistance_per_m2": round(COOLER_D), "inertial_resistance_per_m": COOLER_C,
+         "power_w": COOLER["power"]} for name in COOLERS]}))
     rest += [
         # The outlet first: a fan blows against one.
         ("multiphysics.model.condition", {"name": "top_vents", "face": face(HOUSING / 2), "role": {"kind": "outlet", "pressure_m2_per_s2": 0.0}}),
@@ -122,8 +150,9 @@ def study(rotate):
     rest.append(("multiphysics.model.goal", {"name": "air_max", "kind": "global_max_fluid_temperature"}))
     if rotate:
         rest.append(("multiphysics.model.set", {"rotating": [{
+            # The coolers, porous, are not parts: they turn with the ring they lie in.
             "name": "rotor", "bodies": ["Disc", *ROTOR], "axis": 1, "rpm": 60.0, "margin_cells": 1,
-            "radii_mm": [BORE + BORE_WALL + 45.0, DISC[1] + 30.0]}]}))
+            "radii_mm": list(RING)}]}))
     return rest
 
 

@@ -682,6 +682,11 @@ impl CollocatedFlowCase {
             s.set_pressure_boundary(obstacle, PressureBoundaryType::ZeroGradient, 0.0)?;
         }
         let frames = super::rotating::RotatingFrames::new(self, &mesh)?;
+        let frame_velocity = frames.cell_velocities(&mesh);
+        // The air's velocity relative to the porous zones: those that turn move with their frame.
+        let relative = |velocity: &[Vec3]| -> Vec<Vec3> {
+            velocity.iter().zip(&frame_velocity).map(|(u, v)| v.map_or(*u, |v| *u - v)).collect()
+        };
         let mut profiles = self.transferred_profiles(&mesh)?;
         let frame_flux = frames.rotate_walls(self, &mesh, &mut profiles)?;
         s.set_face_profiles(profiles)?;
@@ -715,12 +720,22 @@ impl CollocatedFlowCase {
         } else {
             Some(super::porous::PorousZones::new(self, &mesh)?)
         };
+        // A porous zone that turns (a cooler's fins on a rotor) resists the air's motion
+        // relative to it: the drag pulls toward the frame's velocity, −β(U − Ω×r).
+        if porous.is_some() && !frames.is_empty() {
+            let target: Vec<Vec3> = frame_velocity.iter().map(|v| v.unwrap_or(Vec3::ZERO)).collect();
+            s.set_drag_target(&target)?;
+        }
         let mut last = None;
         let steady = self.method == FlowMethod::Simple;
         let stem = if steady { "steady_iterations" } else { "flow" };
         series_until(
             |i| {
                 let info = if i > 0 {
+                    let beta = match &porous {
+                        Some(zones) => Some(zones.drag(self, &relative(s.velocity()))?),
+                        None => None,
+                    };
                     if !frames.is_empty() || internal_fans.is_some() {
                         let mut a = base_acceleration.clone();
                         if let Some(fans) = &internal_fans {
@@ -731,9 +746,8 @@ impl CollocatedFlowCase {
                         }
                         s.set_body_acceleration(&a)?;
                     }
-                    if let Some(zones) = &porous {
-                        let beta = zones.drag(self, s.velocity())?;
-                        s.set_implicit_drag(&beta)?;
+                    if let Some(beta) = &beta {
+                        s.set_implicit_drag(beta)?;
                     }
                     let r = match self.method {
                         FlowMethod::Simple => s.iterate_simple()?,
@@ -851,7 +865,7 @@ impl CollocatedFlowCase {
             super::obstacles::write_report(self, &mesh, s.face_flux(), out, m)?;
         }
         if let Some(zones) = &porous {
-            zones.write_report(self, &mesh, s.velocity(), out, m)?;
+            zones.write_report(self, &mesh, &relative(s.velocity()), out, m)?;
         }
         if !frames.is_empty() {
             let report = frames.report(&mesh, s.velocity());

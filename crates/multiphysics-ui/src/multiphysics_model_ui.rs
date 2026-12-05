@@ -37,6 +37,8 @@ pub(super) struct ModelUi {
     /// A porous body's Darcy (1/m²) and Forchheimer (1/m) coefficients, as typed.
     porous_d: String,
     porous_c: String,
+    /// A porous body's heat to the air (W), as typed: empty for none.
+    porous_w: String,
     /// The last leak search: the study, whether fluid connects the faces, and the path (mm).
     leak: Option<(String, bool, Vec<[f64; 3]>)>,
     /// Local mesh: the split factor offered, 2 to 4 (0 means 2).
@@ -1532,7 +1534,8 @@ fn porous_section(
     let mut changed = false;
     for (index, p) in link.porous.iter().enumerate() {
         ui.horizontal(|ui| {
-            ui.label(format!("{} · D {:e} 1/m² · C {} 1/m", p.body, p.viscous_resistance_per_m2, p.inertial_resistance_per_m));
+            let heat = p.power_w.map(|w| format!(" · {w} W")).unwrap_or_default();
+            ui.label(format!("{} · D {:e} 1/m² · C {} 1/m{heat}", p.body, p.viscous_resistance_per_m2, p.inertial_resistance_per_m));
             let response = remove_button(ui);
             crate::scenario::publish_target(&format!("multiphysics:model_porous_remove:{index}"), response.rect);
             if response.clicked() {
@@ -1544,21 +1547,31 @@ fn porous_section(
     let bodies = selected_bodies(app);
     crate::ui_kit::row(ui, tr("multiphysics.model_porous_d"), |ui| crate::ui_kit::text_field(ui, &mut state.model_ui.porous_d, "1e6"));
     crate::ui_kit::row(ui, tr("multiphysics.model_porous_c"), |ui| crate::ui_kit::text_field(ui, &mut state.model_ui.porous_c, "0"));
+    let (_, response) = crate::ui_kit::row(ui, tr("multiphysics.model_porous_power"), |ui| {
+        crate::ui_kit::text_field_reserving(ui, &mut state.model_ui.porous_w, tr("multiphysics.model_porous_power_none"), 0.0)
+    });
+    crate::scenario::publish_target("multiphysics:model_porous_power", response.rect);
+    // Empty: no heat; else a heat exchanger's watts, which need heat on.
+    let power = match state.model_ui.porous_w.trim() {
+        "" => Some(None),
+        typed => typed.parse::<f64>().ok().filter(|w| w.is_finite() && (0.0..=1e7).contains(w)).map(Some),
+    };
     let d = state.model_ui.porous_d.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0);
     let c = if state.model_ui.porous_c.trim().is_empty() {
         Some(0.0)
     } else {
         state.model_ui.porous_c.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v >= 0.0)
     };
-    let ready = bodies.len() == 1 && d.is_some() && c.is_some();
+    let ready = bodies.len() == 1 && d.is_some() && c.is_some() && power.is_some_and(|w| w.is_none() || link.heat.is_some());
     if button(ui, "multiphysics.model_porous_make", "multiphysics:model_porous_make", ready).clicked()
-        && let (Some(body), Some(d), Some(c)) = (bodies.first(), d, c)
+        && let (Some(body), Some(d), Some(c), Some(power_w)) = (bodies.first(), d, c, power)
     {
         list.retain(|q| &q.body != body);
         list.push(solidcraft_engine::multiphysics::model::ModelPorous {
             body: body.clone(),
             viscous_resistance_per_m2: d,
             inertial_resistance_per_m: c,
+            power_w,
         });
         changed = true;
     }
