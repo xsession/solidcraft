@@ -1497,6 +1497,26 @@ const MAX_ROTATING_STEPS: u64 = 1_000_000;
 /// case switches on the PISO neighbour update, and a time step too long for the speed is
 /// shortened to 0.1 rad per step with the step count raised to keep the simulated time.
 pub fn add_rotating_region(case: &Value, name: &str, parts: &[String], axis: usize, rpm: f64, margin_cells: usize) -> Result<Edit> {
+    add_rotating_ring(case, name, parts, axis, rpm, margin_cells, None)
+}
+
+/// [`add_rotating_region`] whose cells turn only between two radii from its axis, in metres
+/// (`rotating_rings_v1`): a rotor ring with a still bore inside it and still walls around it,
+/// as in a scanner's gantry. `None` turns the whole block.
+pub fn add_rotating_ring(
+    case: &Value,
+    name: &str,
+    parts: &[String],
+    axis: usize,
+    rpm: f64,
+    margin_cells: usize,
+    radii_m: Option<[f64; 2]>,
+) -> Result<Edit> {
+    if let Some([inner, outer]) = radii_m
+        && !(inner.is_finite() && outer.is_finite() && inner >= 0.0 && inner < outer)
+    {
+        return Err(bad("a rotating ring needs radii with 0 ≤ inner < outer"));
+    }
     let scene = scene(case)?;
     let bytes = name.as_bytes();
     if bytes.is_empty() || bytes.len() > 60 || !bytes.iter().all(|c| c.is_ascii_alphanumeric() || *c == b'_') {
@@ -1566,6 +1586,9 @@ pub fn add_rotating_region(case: &Value, name: &str, parts: &[String], axis: usi
         "axis": {"x": direction[0], "y": direction[1], "z": direction[2]},
         "rpm": rpm,
     }));
+    if let (Some(radii), Some(row)) = (radii_m, rows.last_mut().and_then(Value::as_object_mut)) {
+        row.insert("radii".into(), json!(radii));
+    }
     let index = rows.len() - 1;
     let object = proposed.as_object_mut().ok_or_else(|| bad("the case must be an object"))?;
     object.insert("rotating_regions".into(), Value::Array(rows));

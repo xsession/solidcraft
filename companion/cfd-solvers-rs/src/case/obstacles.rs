@@ -22,22 +22,35 @@ const MAX_POCKET_SHARE: f64 = 0.01;
 /// a grid face cannot hold leaves no air cut off from everything (which has no pressure level).
 /// A pocket is filled when it touches no side of the domain and holds under 1 % of the fluid
 /// cells, with the solid of a neighbouring cell, else of a plate around it. Anything larger stays
-/// for the connectivity check to name.
+/// for the connectivity check to name. When the spec names its open sides, air that touches none
+/// of them is filled too, whatever its size, as long as some air does touch one.
 fn fill_sealed_pockets(
     spec: &PolyMeshSpec,
     bodies: &[super::bodies::SurfaceBody],
     boxes: usize,
     solid: &mut [Option<usize>],
 ) -> Result<Vec<(usize, usize)>> {
-    if !bodies.iter().any(|b| b.lumped) {
+    if !bodies.iter().any(|b| b.lumped) && spec.open_sides.is_empty() {
         return Ok(Vec::new());
     }
+    require(
+        spec.open_sides.len() <= EXTERIOR.len()
+            && spec.open_sides.iter().all(|s| EXTERIOR.contains(&s.as_str()))
+            && spec.open_sides.iter().collect::<BTreeSet<_>>().len() == spec.open_sides.len(),
+        "mesh open_sides must be distinct sides of the domain (left, right, bottom, top, front, back)",
+    )?;
     let (base, _) = spec.build()?;
+    let side_open = |patch: Option<usize>| {
+        patch
+            .and_then(|p| base.patches().get(p))
+            .is_some_and(|p| spec.open_sides.iter().any(|s| *s == p.name))
+    };
     let plates = plate_faces(&base, bodies, boxes, solid);
     let n = base.cell_count();
     let mut region = vec![usize::MAX; n];
-    // Per region: its cells, whether it reaches the domain's side, a solid next to it.
-    let mut regions: Vec<(Vec<usize>, bool, Option<usize>)> = Vec::new();
+    // Per region: its cells, whether it reaches the domain's side, whether it reaches an open
+    // side, a solid next to it.
+    let mut regions: Vec<(Vec<usize>, bool, bool, Option<usize>)> = Vec::new();
     for start in 0..n {
         if solid.get(start) != Some(&None) || region[start] != usize::MAX {
             continue;
@@ -45,13 +58,14 @@ fn fill_sealed_pockets(
         let id = regions.len();
         region[start] = id;
         let mut pending = vec![start];
-        let (mut cells, mut open, mut next_to) = (Vec::new(), false, None);
+        let (mut cells, mut open, mut reached, mut next_to) = (Vec::new(), false, false, None);
         while let Some(c) = pending.pop() {
             cells.push(c);
             for &fi in base.cell_faces().get(c).map_or(&[][..], Vec::as_slice) {
                 let Some(f) = base.faces().get(fi) else { continue };
                 let Some(nb) = f.neighbour else {
                     open = true;
+                    reached |= side_open(f.patch);
                     continue;
                 };
                 let other = if f.owner == c { nb } else { f.owner };
@@ -70,14 +84,20 @@ fn fill_sealed_pockets(
                 }
             }
         }
-        regions.push((cells, open, next_to));
+        regions.push((cells, open, reached, next_to));
     }
     let fluid: usize = regions.iter().map(|r| r.0.len()).sum();
     let largest = regions.iter().map(|r| r.0.len()).max().unwrap_or(0);
+    let closing = !spec.open_sides.is_empty();
+    require(
+        !closing || regions.iter().any(|r| r.2),
+        "no air reaches the mesh's open_sides: check the openings and the sides named",
+    )?;
     let mut filled = Vec::new();
-    for (cells, open, next_to) in regions {
+    for (cells, open, reached, next_to) in regions {
         let small = (cells.len() as f64) < MAX_POCKET_SHARE * fluid as f64 && cells.len() < largest;
-        if open || !small {
+        let pocket = !open && small && bodies.iter().any(|b| b.lumped);
+        if !pocket && !(closing && !reached) {
             continue;
         }
         let Some(s) = next_to else { continue };
@@ -718,7 +738,7 @@ pub(super) fn write_report(
             object.insert("surface_bodies".into(), serde_json::Value::Array(bodies));
         }
     }
-    if !case.cut_cells && case.bodies.iter().any(|b| b.lumped) {
+    if !case.cut_cells && (case.bodies.iter().any(|b| b.lumped) || !case.mesh.open_sides.is_empty()) {
         let layout = layout(&case.mesh, &case.obstacles, &case.bodies)?;
         let pockets: Vec<serde_json::Value> = layout
             .filled_pockets

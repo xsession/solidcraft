@@ -49,6 +49,7 @@ fn channel(graded: bool) -> CollocatedFlowCase {
             lengths: Vec3::new(0.12, 0.02, 0.01),
             xy_shear: 0.0,
             coordinates: graded.then(|| MeshCoordinates { x: graded_x(), y: even(6, 0.02), z: even(1, 0.01) }),
+            open_sides: Vec::new(),
         },
         method: FlowMethod::Piso,
         output: PolyOutput { steps: 300, output_interval: 300 },

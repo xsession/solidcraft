@@ -103,6 +103,7 @@ impl Cut {
             lengths: spec.lengths,
             xy_shear: 0.0,
             coordinates: Some(super::MeshCoordinates { x: nodes[0].clone(), y: nodes[1].clone(), z: nodes[2].clone() }),
+            open_sides: Vec::new(),
         };
         let mut owner = vec![0u8; cells * sub * sub * sub];
         for (bi, body) in bodies.iter().enumerate() {

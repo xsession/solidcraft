@@ -80,6 +80,7 @@ pub(super) fn measure(
         lengths: spec.lengths,
         xy_shear: 0.0,
         coordinates: Some(super::MeshCoordinates { x: nodes[0].clone(), y: nodes[1].clone(), z: nodes[2].clone() }),
+        open_sides: Vec::new(),
     };
     let fine_index = |at: [usize; 3]| (at[2] * fine_dims[1] + at[1]) * fine_dims[0] + at[0];
     let coarse_index = |at: [usize; 3]| {
@@ -196,6 +197,7 @@ mod tests {
             lengths: Vec3::new(n[0] as f64 * 0.01, n[1] as f64 * 0.01, n[2] as f64 * 0.01),
             xy_shear: 0.0,
             coordinates: None,
+            open_sides: Vec::new(),
         }
     }
 

@@ -9,7 +9,7 @@ use cfd_solvers::{case::*, core::Vec3};
 /// after `steps` PISO steps, or the error.
 fn cavity(n: usize, dt: f64, nu: f64, steps: usize, update: bool) -> Result<f64, String> {
     let case = CollocatedFlowCase {
-        mesh: PolyMeshSpec { dimensions: [n, n, 1], lengths: Vec3::new(0.1, 0.1, 0.1 / n as f64), xy_shear: 0.0, coordinates: None },
+        mesh: PolyMeshSpec { dimensions: [n, n, 1], lengths: Vec3::new(0.1, 0.1, 0.1 / n as f64), xy_shear: 0.0, coordinates: None, open_sides: Vec::new() },
         ..Default::default()
     };
     let (mesh, _) = case.build_mesh().map_err(|e| e.to_string())?;

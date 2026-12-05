@@ -1,6 +1,7 @@
 //! Rotating regions (`rotating_regions_v1`, MRF): a closed box lying wholly in a region
 //! settles into exact solid-body rotation with p = ½Ω²r²; a rotor in a partial region stirs
-//! the fluid in its direction of turn; bad regions are refused.
+//! the fluid in its direction of turn; a ring region (`rotating_rings_v1`) turns its ring and
+//! leaves the still post inside it and the walls around it still; bad regions are refused.
 use cfd_solvers::fvm::{PressureBoundaryType, VelocityBoundaryType};
 use cfd_solvers::{case::rotating::RotatingRegion, case::*, core::Vec3};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -26,7 +27,7 @@ const RPM_ONE_RAD: f64 = 60.0 / std::f64::consts::TAU;
 /// A closed n × n × 1 box of side `side`, no-slip walls, slip front and back.
 fn closed_box(n: usize, side: f64, steps: usize, dt: f64) -> CollocatedFlowCase {
     let mut case = CollocatedFlowCase {
-        mesh: PolyMeshSpec { dimensions: [n, n, 1], lengths: Vec3::new(side, side, side / n as f64), xy_shear: 0.0, coordinates: None },
+        mesh: PolyMeshSpec { dimensions: [n, n, 1], lengths: Vec3::new(side, side, side / n as f64), xy_shear: 0.0, coordinates: None, open_sides: Vec::new() },
         method: FlowMethod::Piso,
         output: PolyOutput { steps, output_interval: steps },
         ..Default::default()
@@ -53,7 +54,7 @@ fn closed_box(n: usize, side: f64, steps: usize, dt: f64) -> CollocatedFlowCase 
 }
 
 fn region(name: &str, min: [usize; 3], max: [usize; 3], centre: Vec3, rpm: f64) -> RotatingRegion {
-    RotatingRegion { name: name.into(), min, max, axis_point: centre, axis: Vec3::new(0.0, 0.0, 1.0), rpm }
+    RotatingRegion { name: name.into(), min, max, axis_point: centre, axis: Vec3::new(0.0, 0.0, 1.0), rpm, radii: None }
 }
 
 /// Cell velocities and pressures of the last VTU frame, in cell order.
@@ -148,6 +149,60 @@ fn a_rotor_in_a_partial_region_stirs_the_fluid_its_way() {
     assert!((swirls[0] - swirls[1]).abs() < 0.05, "symmetric: {swirls:?}");
 }
 
+/// A rotor ring between a still post (a bore) and still walls (a housing), as in a scanner's
+/// gantry. A block region turns the walls of everything in it, the post's too; a ring region
+/// turns only the cells between its radii, so the post stays still.
+#[test]
+fn a_ring_region_turns_its_ring_and_leaves_the_post_inside_it_still() {
+    let scratch = Scratch::new();
+    let (n, side) = (20, 0.2);
+    let h = side / n as f64;
+    let centre = Vec3::new(0.1, 0.1, 0.0);
+    let blades = [(15, 9), (9, 15), (3, 9), (9, 3)];
+    let run = |name: &str, radii: Option<[f64; 2]>, with_blades: bool| {
+        let mut case = closed_box(n, side, 400, 0.01);
+        // A still 4 × 4 post at the centre, and maybe a rotor: four 2 × 2 blades on a ring.
+        case.obstacles.push(GridObstacle { name: "post".into(), min: [8, 8, 0], max: [12, 12, 1] });
+        if with_blades {
+            for (i, j) in blades {
+                case.obstacles.push(GridObstacle { name: format!("blade_{i}_{j}"), min: [i, j, 0], max: [i + 2, j + 2, 1] });
+            }
+        }
+        let mut r = region("rotor", [1, 1, 0], [n - 1, n - 1, 1], centre, 2.0 * RPM_ONE_RAD);
+        r.radii = radii;
+        case.rotating_regions.push(r);
+        let dir = scratch.0.join(name);
+        let manifest = Case::CollocatedFlow3d(case).run(&dir).unwrap();
+        assert!(manifest.capabilities.iter().any(|c| c == "rotating_rings_v1"));
+        let report: serde_json::Value = serde_json::from_slice(&std::fs::read(dir.join("rotating_regions.json")).unwrap()).unwrap();
+        let fastest = fields(&dir).0.iter().map(|u| u.norm()).fold(0.0, f64::max);
+        (report, fastest)
+    };
+    let ring = Some([0.045, 0.085]);
+    // No blades: a block region spins the post's walls, which stir the fluid; a ring of fluid
+    // alone has no walls to turn, and the fluid stays at rest.
+    let (_, block) = run("block", None, false);
+    let (_, still) = run("still", ring, false);
+    eprintln!("fastest fluid without blades: block {block:.3e}, ring {still:.3e} m/s");
+    assert!(block > 0.01, "{block}");
+    assert!(still < 1e-9, "{still}");
+    // With blades on the ring, the ring turns them and they stir the fluid their way.
+    let (report, _) = run("blades", ring, true);
+    let swirl = report["regions"][0]["swirl_ratio"].as_f64().unwrap();
+    assert!(swirl > 0.05 && swirl < 1.0, "{report}");
+    assert_eq!(report["regions"][0]["radii_m"], serde_json::json!([0.045, 0.085]));
+    // The ring holds the fluid cells whose centres lie 0.045 to 0.085 m from the axis.
+    let expected = (0..n * n)
+        .filter(|&c| {
+            let (i, j) = (c % n, c / n);
+            let blade = blades.iter().any(|&(a, b)| (a..a + 2).contains(&i) && (b..b + 2).contains(&j));
+            let (x, y) = ((i as f64 + 0.5) * h - 0.1, (j as f64 + 0.5) * h - 0.1);
+            !blade && (1..n - 1).contains(&i) && (1..n - 1).contains(&j) && (0.045..=0.085).contains(&(x * x + y * y).sqrt())
+        })
+        .count();
+    assert_eq!(report["regions"][0]["cells"].as_u64(), Some(expected as u64), "{report}");
+}
+
 #[test]
 fn bad_rotating_regions_are_refused() {
     let scratch = Scratch::new();
@@ -165,6 +220,12 @@ fn bad_rotating_regions_are_refused() {
     assert!(run(vec![flat], 0.1, "axis").is_err());
     assert!(run(vec![region("a", [0, 0, 0], [5, 5, 1], centre, 1.0), region("b", [4, 4, 0], [8, 8, 1], centre, 1.0)], 0.1, "overlap").is_err());
     assert!(run(vec![region("a", [0, 0, 0], [5, 5, 1], centre, 1.0), region("a", [6, 6, 0], [8, 8, 1], centre, 1.0)], 0.1, "names").is_err());
+    // Radii out of order, or negative.
+    for radii in [[0.03, 0.02], [-0.01, 0.02], [0.02, f64::NAN]] {
+        let mut ring = region("a", [0, 0, 0], [5, 5, 1], centre, 1.0);
+        ring.radii = Some(radii);
+        assert!(run(vec![ring], 0.1, "radii").is_err(), "{radii:?}");
+    }
     // 3 rad/s × 0.1 s = 0.3 rad per step: too coarse for the explicit frame term.
     assert!(run(vec![region("a", [0, 0, 0], [5, 5, 1], centre, 3.0 * RPM_ONE_RAD)], 0.1, "fast").is_err());
     // JSON round trip; unknown keys are refused.

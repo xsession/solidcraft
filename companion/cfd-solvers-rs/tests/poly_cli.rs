@@ -25,6 +25,7 @@ fn sheared_hex_exports_match_actual_control_volumes() {
         lengths: Vec3::new(1.2, 0.8, 0.3),
         xy_shear: 0.35,
         coordinates: None,
+        open_sides: Vec::new(),
     };
     let (mesh, export) = spec.build().unwrap();
     assert_eq!(mesh.cell_count(), export.cells.len());
@@ -104,6 +105,7 @@ fn blocked_flow() -> CollocatedFlowCase {
             lengths: Vec3::new(0.08, 0.06, 0.04),
             xy_shear: 0.0,
             coordinates: None,
+            open_sides: Vec::new(),
         },
         obstacles: vec![GridObstacle {
             name: "component".into(),
@@ -294,6 +296,7 @@ fn fan_channel(curve: &[(f64, f64)]) -> CollocatedFlowCase {
             lengths: Vec3::new(0.12, 0.02, 0.01),
             xy_shear: 0.0,
             coordinates: None,
+            open_sides: Vec::new(),
         },
         method: FlowMethod::Piso,
         output: PolyOutput {
@@ -515,6 +518,7 @@ fn porous_plug(viscous: f64, inertial: f64) -> CollocatedFlowCase {
         lengths: Vec3::new(0.2, 0.02, 0.02),
         xy_shear: 0.0,
         coordinates: None,
+        open_sides: Vec::new(),
     };
     case.output = PolyOutput {
         steps: 200,
@@ -663,6 +667,7 @@ mod conjugate_heat {
                 lengths: Vec3::new(1.0, 1.0, 0.1),
                 xy_shear: 0.0,
                 coordinates: None,
+                open_sides: Vec::new(),
             };
             let (mesh, _) = spec.build().unwrap();
             let pi = std::f64::consts::PI;
@@ -717,6 +722,7 @@ mod conjugate_heat {
             lengths: Vec3::new(0.06, 0.01, 0.01),
             xy_shear: 0.0,
             coordinates: None,
+            open_sides: Vec::new(),
         };
         let (mesh, _) = spec.build().unwrap();
         let k = [1.0, 1.0, 0.1, 0.1, 10.0, 10.0];
@@ -938,6 +944,7 @@ fn buoyancy_inputs_are_validated_and_drive_flow_in_a_heated_cavity() {
             lengths: Vec3::new(1.0, 1.0, 0.1),
             xy_shear: 0.0,
             coordinates: None,
+            open_sides: Vec::new(),
         },
         method: FlowMethod::Piso,
         output: PolyOutput {
@@ -1165,6 +1172,7 @@ mod surface_bodies {
             lengths: Vec3::new(1.0, 1.0, 1.0),
             xy_shear: 0.0,
             coordinates: None,
+            open_sides: Vec::new(),
         };
         // Box faces between cell centres: exactly 3 x 4 x 2 cells.
         let b = box_body("block", [0.21, 0.11, 0.42], [0.49, 0.48, 0.61]);
@@ -1196,6 +1204,7 @@ mod surface_bodies {
                 lengths: Vec3::new(1.0, 1.0, 1.0),
                 xy_shear: 0.0,
                 coordinates: None,
+                open_sides: Vec::new(),
             };
             let cells = s.voxelize(&spec).unwrap().iter().filter(|v| **v).count();
             errors.push(
@@ -1719,4 +1728,83 @@ fn thin_walls_seal_small_pockets_which_are_filled_and_refuse_large_ones() {
     let large = case(hollow_box("Shell", [0.002; 3], [0.018; 3], 0.0002));
     let error = large.run(&scratch.0.join("large")).unwrap_err().to_string();
     assert!(error.contains("disconnected fluid regions (2)") && error.contains("4096 cells"), "{error}");
+}
+
+#[test]
+fn air_no_open_side_reaches_is_filled_when_the_mesh_names_its_open_sides() {
+    // A wall across the domain closes the right-hand air off from the only opening, on the left
+    // (the air of a tube through a closed housing, say). Without open sides that is two fluid
+    // regions and refused; naming the left side open fills the right-hand air with the wall's
+    // solid, however large it is, and the report says so.
+    let scratch = Scratch::new();
+    let boundaries = |open: &str| -> (Vec<serde_json::Value>, serde_json::Value) {
+        let velocity = ["left", "right", "bottom", "top", "front", "back"]
+            .iter()
+            .map(|p| if *p == open { serde_json::json!({"patch": p, "kind": "zero_gradient"}) } else { serde_json::json!({"patch": p, "kind": "fixed_value"}) })
+            .collect();
+        (velocity, serde_json::json!([{"patch": open, "kind": "fixed_value", "value": 0.0}]))
+    };
+    let case = |open_sides: serde_json::Value| -> Case {
+        let (velocity, pressure) = boundaries("left");
+        serde_json::from_value(serde_json::json!({
+            "solver": "collocated_flow3d", "method": "piso",
+            "mesh": {"dimensions": [20, 4, 4], "lengths": {"x": 0.02, "y": 0.004, "z": 0.004}, "open_sides": open_sides},
+            "config": {"dt": 0.01, "density": 1.2, "kinematic_viscosity": 1.5e-5},
+            "output": {"steps": 1, "output_interval": 1},
+            "velocity_boundaries": velocity, "pressure_boundaries": pressure,
+            "obstacles": [{"name": "Wall", "min": [10, 0, 0], "max": [11, 4, 4]}]
+        }))
+        .unwrap()
+    };
+    let error = case(serde_json::json!([])).run(&scratch.0.join("plain")).unwrap_err().to_string();
+    assert!(error.contains("disconnected fluid regions (2)"), "{error}");
+    let manifest = case(serde_json::json!(["left"])).run(&scratch.0.join("open")).unwrap();
+    // The right-hand air: 9 × 4 × 4 cells, over half the fluid, so no small pocket.
+    assert_eq!(manifest.metrics["sealed_pocket_cells_filled"], 144.0);
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(scratch.0.join("open/mesh_report.json")).unwrap()).unwrap();
+    assert_eq!(report["sealed_pockets_filled"][0]["filled_with"], "Wall");
+    assert_eq!(report["fluid_cells"], 160);
+    // Both sides open: both airs stay, and the check names them; a side no air reaches, or one
+    // that is no side, is refused.
+    let error = case(serde_json::json!(["left", "right"])).run(&scratch.0.join("both")).unwrap_err().to_string();
+    assert!(error.contains("disconnected fluid regions (2)"), "{error}");
+    for bad in [serde_json::json!(["middle"]), serde_json::json!(["left", "left"])] {
+        assert!(case(bad).run(&scratch.0.join("bad")).is_err());
+    }
+}
+
+#[test]
+fn a_run_may_leave_out_its_starting_frame() {
+    // The starting state is no result: without it a large grid's run keeps one frame less.
+    let scratch = Scratch::new();
+    let walls: Vec<_> = ["right", "bottom", "top", "front", "back"].iter().map(|p| serde_json::json!({"patch": p, "kind": "fixed_value"})).collect();
+    let mut velocity = walls;
+    velocity.push(serde_json::json!({"patch": "left", "kind": "zero_gradient"}));
+    let case = |skip: bool| -> Case {
+        serde_json::from_value(serde_json::json!({
+            "solver": "collocated_flow3d", "method": "piso",
+            "mesh": {"dimensions": [4, 4, 2], "lengths": {"x": 0.004, "y": 0.004, "z": 0.002}},
+            "config": {"dt": 0.01, "density": 1.2, "kinematic_viscosity": 1.5e-5},
+            "output": {"steps": 4, "output_interval": 2},
+            "velocity_boundaries": velocity, "pressure_boundaries": [{"patch": "left", "kind": "fixed_value", "value": 0.0}],
+            "skip_initial_frame": skip
+        }))
+        .unwrap()
+    };
+    let frames = |dir: &str| -> Vec<String> {
+        let mut names: Vec<String> = std::fs::read_dir(scratch.0.join(dir))
+            .unwrap()
+            .map(|e| e.unwrap().file_name().to_string_lossy().into_owned())
+            .filter(|f| f.starts_with("flow_") && f.ends_with(".vtu"))
+            .collect();
+        names.sort();
+        names
+    };
+    case(false).run(&scratch.0.join("all")).unwrap();
+    assert_eq!(frames("all"), ["flow_000000.vtu", "flow_000002.vtu", "flow_000004.vtu"]);
+    let manifest = case(true).run(&scratch.0.join("later")).unwrap();
+    assert_eq!(frames("later"), ["flow_000002.vtu", "flow_000004.vtu"]);
+    assert!(manifest.capabilities.iter().any(|c| c == "skip_initial_frame_v1"));
+    let pvd = std::fs::read_to_string(scratch.0.join("later/flow.pvd")).unwrap();
+    assert!(!pvd.contains("flow_000000") && pvd.contains("flow_000004"), "{pvd}");
 }

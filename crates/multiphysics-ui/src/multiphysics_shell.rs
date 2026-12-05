@@ -1996,6 +1996,10 @@ fn feature(
         super::model_ui::environment_panel(app, state, study, ui);
         return;
     }
+    if study.model.is_some() && node == Node::Rotating {
+        super::model_ui::rotating_panel(app, state, study, ui);
+        return;
+    }
     if study.model.is_some() && node == Node::Goals {
         super::model_ui::goals_panel(app, state, study, ui);
         return;

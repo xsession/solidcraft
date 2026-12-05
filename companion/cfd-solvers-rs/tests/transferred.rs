@@ -28,7 +28,7 @@ const NY: usize = 6;
 /// `transferred` gives a per-face profile.
 fn channel(nx: usize, block: (usize, usize), transferred: Option<Vec<Vec3>>) -> CollocatedFlowCase {
     let mut case = CollocatedFlowCase {
-        mesh: PolyMeshSpec { dimensions: [nx, NY, 1], lengths: Vec3::new(H * nx as f64, H * NY as f64, H), xy_shear: 0.0, coordinates: None },
+        mesh: PolyMeshSpec { dimensions: [nx, NY, 1], lengths: Vec3::new(H * nx as f64, H * NY as f64, H), xy_shear: 0.0, coordinates: None, open_sides: Vec::new() },
         method: FlowMethod::Piso,
         output: PolyOutput { steps: 400, output_interval: 400 },
         ..Default::default()

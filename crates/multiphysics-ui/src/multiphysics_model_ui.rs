@@ -32,6 +32,8 @@ pub(super) struct ModelUi {
     margin: String,
     /// The end time as typed, for the study it was typed for.
     end_time: Option<(String, String)>,
+    /// The time step as typed, for the study: empty for the automatic one.
+    time_step: Option<(String, String)>,
     /// A porous body's Darcy (1/m²) and Forchheimer (1/m) coefficients, as typed.
     porous_d: String,
     porous_c: String,
@@ -76,6 +78,14 @@ pub(super) struct ModelUi {
     pub(super) climate_watch: Option<String>,
     climate_step: String,
     climate_air: String,
+    /// A rotating region being typed: its name, speed (rpm), axis (0 x, 1 y, 2 z) and the
+    /// radii (mm) of a ring, empty for the whole block; set up once per study shown.
+    rotating_for: String,
+    rotating_name: String,
+    rotating_rpm: String,
+    rotating_axis: usize,
+    rotating_inner: String,
+    rotating_outer: String,
 }
 
 /// A temperate year to start from: winter, spring, summer, autumn (low, high, dew point °C,
@@ -392,6 +402,106 @@ fn selected_bodies(app: &SolveApp) -> Vec<String> {
             _ => None,
         })
         .collect()
+}
+
+/// The Rotating node of a study of the model: bodies that turn with a frame (MRF), their walls
+/// turning and the air around them stirred. A ring turns only between two radii from its axis,
+/// so a still bore inside a rotor and a still housing around it stay still.
+pub(super) fn rotating_panel(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::Ui) {
+    let Some(link) = study.model.clone() else { return };
+    let t = Tokens::get();
+    ui.strong(tr("multiphysics.rotating_title"));
+    ui.label(RichText::new(tr("multiphysics.model_rotating_hint")).small().color(t.text_dim));
+    let send = |app: &mut SolveApp, state: &mut State, rotating: Vec<Value>| {
+        let params = json!({"id":study.id,"expected_revision":study.revision,"rotating":rotating});
+        model_command(app, state, study, "multiphysics.model.set", params)
+    };
+    let rows: Vec<Value> = link.rotating.iter().filter_map(|r| serde_json::to_value(r).ok()).collect();
+    // The regions there are, each with its remove button.
+    for (k, region) in link.rotating.iter().enumerate() {
+        let axis = ["X", "Y", "Z"].get(usize::from(region.axis)).copied().unwrap_or("?");
+        let mut text =
+            solidcraft_ui_text::format("multiphysics.rotating_row", &[("name", &region.name), ("rpm", &format!("{}", region.rpm)), ("axis", axis)]);
+        if let Some([inner, outer]) = region.radii_mm {
+            text.push_str(&solidcraft_ui_text::format(
+                "multiphysics.model_rotating_ring",
+                &[("inner", &format!("{inner:.0}")), ("outer", &format!("{outer:.0}"))],
+            ));
+        }
+        let mut remove = false;
+        ui.horizontal_wrapped(|ui| {
+            ui.label(text);
+            ui.label(RichText::new(region.bodies.join(", ")).small().color(t.text_dim));
+            let response = remove_button(ui);
+            crate::scenario::publish_target(&format!("multiphysics:model_rotating_remove:{}", region.name), response.rect);
+            remove = response.clicked();
+        });
+        if remove {
+            let mut rest = rows.clone();
+            rest.remove(k);
+            send(app, state, rest);
+            return;
+        }
+    }
+    ui.separator();
+    // A new region of the picked bodies.
+    let tool = &mut state.model_ui;
+    if tool.rotating_for != study.id {
+        tool.rotating_for.clone_from(&study.id);
+        tool.rotating_name = format!("rotor_{}", link.rotating.len() + 1);
+        tool.rotating_rpm = "60".into();
+        tool.rotating_axis = 2;
+        tool.rotating_inner.clear();
+        tool.rotating_outer.clear();
+    }
+    crate::ui_kit::row(ui, tr("multiphysics.rotating_name"), |ui| field(ui, &mut tool.rotating_name, "rotor_1", "multiphysics:model_rotating_name"));
+    crate::ui_kit::row(ui, tr("multiphysics.rotating_rpm"), |ui| field(ui, &mut tool.rotating_rpm, "60", "multiphysics:model_rotating_rpm"));
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr("multiphysics.rotating_axis"));
+        for (axis, label) in ["X", "Y", "Z"].into_iter().enumerate() {
+            let r = crate::ui_kit::choice_chip(ui, &format!("multiphysics_model_rotating_axis_{axis}"), label, tool.rotating_axis == axis);
+            crate::scenario::publish_target(&format!("multiphysics:model_rotating_axis:{axis}"), r.rect);
+            if r.clicked() {
+                tool.rotating_axis = axis;
+            }
+        }
+    });
+    crate::ui_kit::row(ui, tr("multiphysics.model_rotating_inner"), |ui| {
+        narrow_field(ui, &mut tool.rotating_inner, "multiphysics:model_rotating_inner");
+        ui.label(tr("multiphysics.model_rotating_outer"));
+        narrow_field(ui, &mut tool.rotating_outer, "multiphysics:model_rotating_outer");
+    });
+    ui.label(RichText::new(tr("multiphysics.model_rotating_ring_hint")).small().color(t.text_dim));
+    let picked = selected_bodies(app);
+    let tool = &state.model_ui;
+    let rpm = tool.rotating_rpm.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v != 0.0);
+    // Both radii or neither: one alone is not a ring.
+    let radii = match (tool.rotating_inner.trim(), tool.rotating_outer.trim()) {
+        ("", "") => Some(None),
+        (inner, outer) => match (inner.parse::<f64>(), outer.parse::<f64>()) {
+            (Ok(inner), Ok(outer)) if inner.is_finite() && outer.is_finite() && 0.0 <= inner && inner < outer => Some(Some([inner, outer])),
+            _ => None,
+        },
+    };
+    if picked.is_empty() {
+        ui.colored_label(t.text_dim, tr("multiphysics.rotating_pick"));
+    } else if radii.is_none() {
+        ui.colored_label(t.warning, tr("multiphysics.model_rotating_bad_radii"));
+    }
+    let ready = !picked.is_empty() && rpm.is_some() && radii.is_some() && !tool.rotating_name.trim().is_empty();
+    if button(ui, "multiphysics.rotating_add", "multiphysics:model_rotating_add", ready).clicked()
+        && let (Some(rpm), Some(radii)) = (rpm, radii)
+    {
+        let mut region = json!({"name": tool.rotating_name.trim(), "bodies": picked, "axis": tool.rotating_axis, "rpm": rpm, "margin_cells": 1});
+        if let Some(radii) = radii {
+            region["radii_mm"] = json!(radii);
+        }
+        let mut all = rows;
+        all.push(region);
+        if send(app, state, all) {
+            state.model_ui.rotating_for.clear();
+        }
+    }
 }
 
 /// The Mesh node of a study of the model: local refinements around its bodies and faces.
@@ -1373,6 +1483,28 @@ fn fluid_section(
                 state.model_ui.end_time = None;
             }
             ui.label(RichText::new(tr("multiphysics.model_end_time_hint")).small().color(t.text_dim));
+            // The time step as typed, empty for the automatic one: applied when the field is left.
+            if state.model_ui.time_step.as_ref().is_none_or(|(id, _)| *id != study.id) {
+                state.model_ui.time_step = Some((study.id.clone(), flow.time_step_s.map(|v| v.to_string()).unwrap_or_default()));
+            }
+            let mut step = state.model_ui.time_step.as_ref().map(|(_, t)| t.clone()).unwrap_or_default();
+            let (enter, response) = crate::ui_kit::row(ui, tr("multiphysics.model_time_step"), |ui| {
+                crate::ui_kit::text_field_reserving(ui, &mut step, tr("multiphysics.model_time_step_auto"), 0.0)
+            });
+            crate::scenario::publish_target("multiphysics:model_time_step", response.rect);
+            let chosen = match step.trim() {
+                "" => Some(None),
+                typed => typed.parse::<f64>().ok().filter(|v| v.is_finite() && *v > 0.0).map(Some),
+            };
+            state.model_ui.time_step = Some((study.id.clone(), step));
+            if (enter || response.lost_focus())
+                && let Some(chosen) = chosen
+                && chosen != flow.time_step_s
+            {
+                wanted = Some(ModelFlow { time_step_s: chosen, ..wanted.unwrap_or(flow) });
+                state.model_ui.time_step = None;
+            }
+            ui.label(RichText::new(tr("multiphysics.model_time_step_hint")).small().color(t.text_dim));
         }
     }
     if wanted != current

@@ -121,6 +121,12 @@ pub const SCALED_MOMENTUM: Requirement = Requirement { capability: "scaled_momen
 pub const DUST: Requirement = Requirement { capability: "dust_deposition_v1", versions: &["0.19.0"] };
 /// Runs that write their results alone, no field files (0.19.0).
 pub const RESULTS_ONLY: Requirement = Requirement { capability: "results_only_v1", versions: &["0.19.0"] };
+/// Rotating regions that turn only between two radii from their axis: a rotor ring (0.19.0).
+pub const ROTATING_RINGS: Requirement = Requirement { capability: "rotating_rings_v1", versions: &["0.19.0"] };
+/// No field file for the starting state (`skip_initial_frame`).
+pub const SKIP_INITIAL_FRAME: Requirement = Requirement { capability: "skip_initial_frame_v1", versions: &["0.19.0"] };
+/// Air no open side of the domain reaches is filled (`mesh.open_sides`).
+pub const CLOSED_AIR_FILL: Requirement = Requirement { capability: "closed_air_fill_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
     capability: "goals_v2",
     versions: &["0.8.0", "0.9.0", "0.10.0", "0.11.0", "0.12.0", "0.13.0", "0.14.0", "0.15.0", "0.16.0", "0.17.0", "0.18.0", "0.19.0"],
@@ -237,6 +243,12 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     if nonempty_array(case, "rotating_regions") {
         out.push(ROTATING);
     }
+    if case.get("rotating_regions").and_then(Value::as_array).into_iter().flatten().any(|row| row.get("radii").is_some_and(|r| !r.is_null())) {
+        out.push(ROTATING_RINGS);
+    }
+    if case.pointer("/mesh/open_sides").and_then(Value::as_array).is_some_and(|sides| !sides.is_empty()) {
+        out.push(CLOSED_AIR_FILL);
+    }
     if case.pointer("/config/piso_neighbour_update").and_then(Value::as_bool) == Some(true) {
         out.push(PISO_UPDATE);
     }
@@ -251,6 +263,9 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     }
     if case.get("results_only").and_then(Value::as_bool) == Some(true) {
         out.push(RESULTS_ONLY);
+    }
+    if case.get("skip_initial_frame").and_then(Value::as_bool) == Some(true) {
+        out.push(SKIP_INITIAL_FRAME);
     }
     if case.pointer("/config/balanced_body_force").and_then(Value::as_bool) == Some(true) {
         out.push(BALANCED_FORCES);
@@ -377,8 +392,8 @@ fn validate_rotating(case: &Value, rows: &Value) -> Result<()> {
     let mut boxes: Vec<([usize; 3], [usize; 3])> = vec![];
     for row in rows {
         let object = row.as_object().ok_or_else(|| Error::Invalid("a rotating region must be an object".into()))?;
-        if object.keys().any(|k| !matches!(k.as_str(), "name" | "min" | "max" | "axis_point" | "axis" | "rpm")) {
-            return Err(Error::Invalid("rotating regions take name, min, max, axis_point, axis and rpm only".into()));
+        if object.keys().any(|k| !matches!(k.as_str(), "name" | "min" | "max" | "axis_point" | "axis" | "rpm" | "radii")) {
+            return Err(Error::Invalid("rotating regions take name, min, max, axis_point, axis, rpm and radii only".into()));
         }
         let name = row["name"].as_str().unwrap_or("");
         let bytes = name.as_bytes();
@@ -403,6 +418,13 @@ fn validate_rotating(case: &Value, rows: &Value) -> Result<()> {
         }
         let rpm =
             row["rpm"].as_f64().filter(|v| v.is_finite()).ok_or_else(|| Error::Invalid(format!("rotating region {name} needs a finite rpm")))?;
+        if let Some(radii) = row.get("radii").filter(|r| !r.is_null()) {
+            let ok = serde_json::from_value::<[f64; 2]>(radii.clone())
+                .is_ok_and(|[inner, outer]| inner.is_finite() && outer.is_finite() && inner >= 0.0 && inner < outer);
+            if !ok {
+                return Err(Error::Invalid(format!("rotating region {name} needs radii [inner, outer] in metres with 0 ≤ inner < outer")));
+            }
+        }
         let omega = rpm.abs() * std::f64::consts::TAU / 60.0;
         if omega * dt > MAX_ROTATION_PER_STEP {
             return Err(Error::Invalid(format!(

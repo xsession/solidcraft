@@ -28,6 +28,7 @@ fn energy_order() -> Result<Value> {
             lengths: Vec3::new(1.0, 1.0, 0.1),
             xy_shear: 0.0,
             coordinates: None,
+            open_sides: Vec::new(),
         };
         let (mesh, _) = spec.build()?;
         let pi = std::f64::consts::PI;
@@ -81,6 +82,7 @@ fn layered_wall() -> Result<Value> {
         lengths: Vec3::new(0.06, 0.01, 0.01),
         xy_shear: 0.0,
         coordinates: None,
+        open_sides: Vec::new(),
     };
     let (mesh, _) = spec.build()?;
     let k = [1.0, 1.0, 0.1, 0.1, 10.0, 10.0];

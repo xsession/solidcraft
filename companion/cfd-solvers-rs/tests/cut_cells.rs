@@ -65,7 +65,7 @@ fn block(name: &str, lo: [f64; 3], hi: [f64; 3]) -> SurfaceBody {
 
 fn case(dimensions: [usize; 3], lengths: Vec3, bodies: Vec<SurfaceBody>, cut: bool) -> CollocatedFlowCase {
     let mut case = CollocatedFlowCase {
-        mesh: PolyMeshSpec { dimensions, lengths, xy_shear: 0.0, coordinates: None },
+        mesh: PolyMeshSpec { dimensions, lengths, xy_shear: 0.0, coordinates: None, open_sides: Vec::new() },
         method: FlowMethod::Piso,
         output: PolyOutput { steps: 40, output_interval: 40 },
         bodies,

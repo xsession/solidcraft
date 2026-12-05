@@ -32,7 +32,7 @@ fn voxels_match_the_exact_winding_number_with_centres_on_shared_edges() {
     let (v, t) = prism_and_tetrahedron();
     let body: SurfaceBody = serde_json::from_value(serde_json::json!({"name": "w", "vertices": v, "triangles": t})).unwrap();
     let [nx, ny, nz] = [40, 20, 10];
-    let spec = PolyMeshSpec { dimensions: [nx, ny, nz], lengths: Vec3::new(0.1, 0.02, 0.01), xy_shear: 0.0, coordinates: None };
+    let spec = PolyMeshSpec { dimensions: [nx, ny, nz], lengths: Vec3::new(0.1, 0.02, 0.01), xy_shear: 0.0, coordinates: None, open_sides: Vec::new() };
     let inside = body.voxelize(&spec).unwrap();
     let mut on_diagonal = 0;
     for k in 0..nz {

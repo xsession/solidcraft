@@ -2,6 +2,18 @@
 
 ## Unreleased
 
+- `rotating_rings_v1`, optional `radii` [inner, outer] (m) on a rotating region: only the cells
+  of the region's block whose centre lies that far from the axis turn, so a ring of a rotor
+  (a scanner's gantry, a drum) turns while the still bore inside it and the housing around it
+  stay at rest. Without `radii` the whole block turns, as before.
+- `closed_air_fill_v1`, optional `mesh.open_sides`: the sides of the domain that open to the
+  outside. Air the solids close off from all of them, whatever its size (the air of a bore
+  through a closed housing), is filled with the solid next to it and listed under
+  `sealed_pockets_filled` in the mesh report, instead of refusing the case as a second fluid
+  region. A configured closed side whose air was all filled is then simply wall.
+- `skip_initial_frame_v1`, optional `skip_initial_frame` on `collocated_flow3d`: no field file
+  for step 0, the starting state. Near the cell limit a frame is some 7 MB, so a run of the start
+  and the end with heat came to over 20 MB; without the start it keeps under 16 MiB.
 - 0.19.0: `dust_deposition_v1`, opt-in `dust` on `collocated_flow3d`: size classes of dust followed
   through the settled flow to where they deposit (drag with slip correction, gravity,
   thermophoresis, Brownian motion), released with the inflow, where air crosses into a box, or

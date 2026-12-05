@@ -1,0 +1,13 @@
+{
+  "en": {
+    "multiphysics.model_rotating_bad_radii": "Give both radii, the inner smaller than the outer, or leave both empty",
+    "multiphysics.model_rotating_hint": "Bodies that turn with a frame (MRF): their walls turn and the air around them is stirred. Pick the bodies that turn, then set the speed and the axis through the middle of their box.",
+    "multiphysics.model_rotating_inner": "Ring, inner (mm)",
+    "multiphysics.model_rotating_outer": "outer (mm)",
+    "multiphysics.model_rotating_ring": " · ring {inner} to {outer} mm",
+    "multiphysics.model_rotating_ring_hint": "A ring turns only the cells that far from the axis: a rotor around a still bore, inside a still housing. Leave both empty to turn every cell around the bodies, and whatever stands among them.",
+    "multiphysics.model_time_step": "Time step (s)",
+    "multiphysics.model_time_step_auto": "automatic",
+    "multiphysics.model_time_step_hint": "Empty: the automatic step, cautious and short. A longer one lets a large, slow device reach its settled flow within the run's step limit; check the result against a shorter step."
+  }
+}

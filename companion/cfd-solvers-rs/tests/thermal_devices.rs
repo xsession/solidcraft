@@ -34,6 +34,7 @@ fn fan_channel(curve: &[(f64, f64)]) -> CollocatedFlowCase {
             lengths: Vec3::new(0.12, 0.02, 0.01),
             xy_shear: 0.0,
             coordinates: None,
+            open_sides: Vec::new(),
         },
         method: FlowMethod::Piso,
         output: PolyOutput {

@@ -534,6 +534,12 @@ pub struct ModelRotating {
     pub rpm: f64,
     #[serde(default)]
     pub margin_cells: usize,
+    /// Inner and outer radius (mm) from the axis between which the region turns: a rotor ring
+    /// with a still bore inside it and a still housing around it (companion 0.19.0,
+    /// `rotating_rings_v1`). Absent: the whole block turns. Omitted when absent, so older
+    /// designs save unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radii_mm: Option<[f64; 2]>,
 }
 
 /// A body of the design taken as a porous zone: the cells whose centres lie in its exact box
@@ -568,12 +574,23 @@ pub struct ModelFlow {
     /// Stop once every goal settles to this share of its scale (none: run to the end).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub converge_tolerance: Option<f64>,
+    /// The time step, s, in place of the automatic one, which is cautious (a tenth of the
+    /// Courant limit at twice the inflow speed): a longer step reaches a large, slow device's
+    /// settled flow within the run's step limit. A rotating region still shortens it to turn
+    /// 0.1 rad a step. None: automatic. Omitted when none, so older designs save unchanged.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub time_step_s: Option<f64>,
 }
 
 impl ModelFlow {
     /// Air at 20 °C, two seconds, stopping once the goals settle to 0.1 %.
-    pub const AIR: ModelFlow =
-        ModelFlow { kinematic_viscosity_m2_per_s: 1.5e-5, density_kg_per_m3: 1.2, end_time_s: 2.0, converge_tolerance: Some(1e-3) };
+    pub const AIR: ModelFlow = ModelFlow {
+        kinematic_viscosity_m2_per_s: 1.5e-5,
+        density_kg_per_m3: 1.2,
+        end_time_s: 2.0,
+        converge_tolerance: Some(1e-3),
+        time_step_s: None,
+    };
 
     fn validate(&self) -> Result<()> {
         let nu = self.kinematic_viscosity_m2_per_s;
@@ -588,6 +605,9 @@ impl ModelFlow {
         }
         if self.converge_tolerance.is_some_and(|t| !(t.is_finite() && t > 0.0 && t < 0.5)) {
             return Err(bad("the convergence tolerance is above 0 and below 0.5"));
+        }
+        if self.time_step_s.is_some_and(|dt| !(dt.is_finite() && (1e-6..=10.0).contains(&dt) && dt <= self.end_time_s)) {
+            return Err(bad("the time step is 1e-6 to 10 s, and at most the end time"));
         }
         Ok(())
     }
@@ -608,7 +628,14 @@ fn apply_flow(case: &mut Value, flow: &ModelFlow, speed_m_per_s: f64, notes: &mu
     let inverse_sq: f64 = smallest.iter().map(|h| 1.0 / (h * h)).sum();
     let nu = flow.kinematic_viscosity_m2_per_s;
     let fastest = 2.0 * speed_m_per_s.max(0.05);
-    let dt = (0.4 / (fastest * inverse)).min(0.4 / (nu * inverse_sq)).min(flow.end_time_s);
+    let automatic = (0.4 / (fastest * inverse)).min(0.4 / (nu * inverse_sq)).min(flow.end_time_s);
+    let dt = flow.time_step_s.map_or(automatic, |chosen| chosen.min(flow.end_time_s));
+    if dt > 4.0 * automatic {
+        notes.push(format!(
+            "the time step {dt:.3e} s is {:.0} times the automatic {automatic:.2e} s: check the result against a shorter step",
+            dt / automatic
+        ));
+    }
     let wanted = (flow.end_time_s / dt).ceil();
     // At most the step limit, and at most the work limit's steps for this many cells.
     let cells = nodes.iter().map(|axis| axis.len().saturating_sub(1) as u64).product::<u64>().max(1);
@@ -729,6 +756,11 @@ impl ModelLink {
             }
             for body in &region.bodies {
                 text(body, "a rotating body")?;
+            }
+            if let Some([inner, outer]) = region.radii_mm
+                && !(inner.is_finite() && outer.is_finite() && inner >= 0.0 && inner < outer && outer <= 1e6)
+            {
+                return Err(Error::Invalid(format!("{}: a rotating ring needs radii with 0 ≤ inner < outer ≤ 1e6 mm", region.name)));
             }
         }
         if self.porous.len() > MAX_OPENINGS {
@@ -1752,7 +1784,8 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
     // turn at most a tenth of a radian a step, with the run's steps to match.
     for region in &link.rotating {
         let parts: Vec<String> = region.bodies.iter().map(|b| case_scene::part_name(b)).collect();
-        case = case_scene::add_rotating_region(&case, &region.name, &parts, usize::from(region.axis), region.rpm, region.margin_cells)
+        let radii = region.radii_mm.map(|r| r.map(|mm| mm / 1000.0));
+        case = case_scene::add_rotating_ring(&case, &region.name, &parts, usize::from(region.axis), region.rpm, region.margin_cells, radii)
             .map_err(|e| bad(format!("rotating region {}: {e}", region.name)))?
             .case;
     }
@@ -1770,8 +1803,35 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
             case["output"] = serde_json::json!({"steps": most, "output_interval": most});
         }
     }
+    // Inside an enclosure, air that no opening on the domain's sides reaches (the air in a bore
+    // through a housing, say) is outside the device: name the open sides so the solver fills it.
+    // Not when a condition sits on a body face inside the domain: air may enter there.
+    let roles = case_scene::patch_roles(&case);
+    let open_sides: Vec<&str> = (0..6)
+        .filter(|p| matches!(roles[*p], case_scene::PatchRole::Inlet | case_scene::PatchRole::Outlet | case_scene::PatchRole::Fan))
+        .map(|p| PATCHES[p])
+        .collect();
+    let on_sides = placed.iter().all(|(_, patch)| PATCHES.contains(&patch.as_str()));
+    let close_air = link.analysis == Analysis::Internal && !link.cut_cells && on_sides && !open_sides.is_empty();
+    // The starting state is no result, and near the cell limit a frame is 7 MB of the run's
+    // 16 MiB: keep only the end.
+    if let Some(object) = case.as_object_mut() {
+        object.insert("skip_initial_frame".into(), Value::Bool(true));
+    }
+    if let Some(mesh) = case.get_mut("mesh").and_then(Value::as_object_mut) {
+        mesh.remove("open_sides");
+        if close_air {
+            mesh.insert("open_sides".into(), serde_json::json!(open_sides));
+        }
+    }
     // How much of the model the grid keeps, and where the fluid is.
     let volume = crate::fluid_volume::fluid_volume(&case)?;
+    let closed_off: usize = volume.sealed().map(|r| r.cells).sum();
+    if close_air && closed_off > 0 {
+        notes.push(format!(
+            "{closed_off} cells of air no opening reaches (outside the device, or closed in) are filled with the solid around them, not solved"
+        ));
+    }
     // What the solver will hold: whole cells for the staircase, the cut-cell sub-lattice with cut cells.
     let solid_m3 = if link.cut_cells { cut_solid_volume(&case)? } else { volume.solid_volume_m3 };
     let solid_fraction = if input.volume_mm3 > 0.0 { solid_m3 * 1e9 / input.volume_mm3 } else { 0.0 };
@@ -1794,7 +1854,8 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
         origin_mm: imported.origin_mm,
         placed,
         solid_fraction,
-        fluid_regions: volume.regions.len() + volume.unlisted_regions,
+        // The air filled is no region of the flow.
+        fluid_regions: volume.regions.len() + volume.unlisted_regions - if close_air { volume.sealed().count() } else { 0 },
         notes,
         issues,
     })
@@ -2186,6 +2247,11 @@ mod tests {
         // The 4 mm walls are one cell each, so the grid holds the duct's volume exactly.
         assert!((built.solid_fraction - 1.0).abs() < 1e-9, "{}", built.solid_fraction);
         assert_eq!(built.fluid_regions, 1);
+        // Air no opening reaches would be filled: the solver is told which sides open.
+        assert_eq!(built.case["mesh"]["open_sides"], serde_json::json!(["left", "right"]));
+        assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "closed_air_fill_v1"));
+        // Only the run's end is written: the start is no result.
+        assert_eq!(built.case["skip_initial_frame"], true);
         // Inflow along +x on the left, ambient pressure on the right. The duct's walls cover
         // the other four domain faces entirely, so no fluid touches them and they take no
         // condition (the solver refuses one on a face without fluid).
@@ -2219,6 +2285,8 @@ mod tests {
         let built = build(&channel(), &link(&[("Side vent", outlet)]), &input).expect("inside");
         assert!(built.issues.is_empty(), "{:?}", built.issues);
         assert_eq!(built.placed, vec![("Side vent".to_string(), "Side_vent".to_string())]);
+        // Air may come in through a face inside the domain, so none is filled for want of a side.
+        assert_eq!(built.case["mesh"].get("open_sides"), None);
         assert_eq!(built.case["face_conditions"], serde_json::json!([{"name":"Side_vent","body":"Duct","triangles":[12,13]}]));
         let pressure = built.case["pressure_boundaries"].as_array().into_iter().flatten().find(|r| r["patch"] == "Side_vent").cloned();
         assert_eq!(pressure, Some(serde_json::json!({"patch":"Side_vent","kind":"fixed_value","value":0.0})));
@@ -2329,6 +2397,14 @@ mod tests {
         // 2 500 cells: the step limit (20 000) comes before the work limit (50e6 / 2 500).
         assert_eq!(built.case["output"]["steps"].as_u64(), Some(crate::MAX_STEPS));
         assert!(built.notes.iter().any(|n| n.contains("step limit")), "{:?}", built.notes);
+        // A chosen time step, 0.05 s instead of the automatic 5.333e-3 s: 2 s in 40 steps, with a
+        // note to check it against a shorter one.
+        let mut chosen = air.clone();
+        chosen.flow = Some(ModelFlow { time_step_s: Some(0.05), ..ModelFlow::AIR });
+        let built = build(&channel(), &chosen, &duct()).expect("chosen step");
+        assert_eq!(built.case["config"]["dt"], serde_json::json!(0.05));
+        assert_eq!(built.case["output"]["steps"].as_u64(), Some(40));
+        assert!(built.notes.iter().any(|n| n.contains("times the automatic")), "{:?}", built.notes);
         // Studies saved before keep the template's fluid and steps (12, fitted to the 4 mm cells
         // as before: 228, see `refinements_split_the_cells_around_a_body_or_a_face_and_refit_the_time_step`).
         let old = build(&channel(), &link(&[]), &duct()).expect("old");
@@ -2340,6 +2416,9 @@ mod tests {
             ModelFlow { density_kg_per_m3: f64::NAN, ..ModelFlow::AIR },
             ModelFlow { end_time_s: -1.0, ..ModelFlow::AIR },
             ModelFlow { converge_tolerance: Some(0.9), ..ModelFlow::AIR },
+            ModelFlow { time_step_s: Some(0.0), ..ModelFlow::AIR },
+            ModelFlow { time_step_s: Some(5.0), ..ModelFlow::AIR },
+            ModelFlow { time_step_s: Some(f64::INFINITY), ..ModelFlow::AIR },
         ] {
             let mut l = link(&[]);
             l.flow = Some(bad);
@@ -2448,7 +2527,13 @@ mod tests {
         let outlet = OpeningRole::Outlet { pressure_m2_per_s2: 0.0 };
         let mut fan = link(&[("in", inlet), ("out", outlet)]);
         fan.openings.clear();
-        fan.flow = Some(ModelFlow { kinematic_viscosity_m2_per_s: 1.5e-5, density_kg_per_m3: 1.2, end_time_s: 1.0, converge_tolerance: None });
+        fan.flow = Some(ModelFlow {
+            kinematic_viscosity_m2_per_s: 1.5e-5,
+            density_kg_per_m3: 1.2,
+            end_time_s: 1.0,
+            converge_tolerance: None,
+            time_step_s: None,
+        });
         fan.internal_fans =
             vec![ModelInternalFan { name: "blower".into(), body: "Rotor".into(), direction: "+x".into(), curve: vec![[0.0, 1.0], [1e-4, 0.0]] }];
         let input = duct_with_box("Rotor", [40.0, 12.0, 12.0], [60.0, 28.0, 28.0]);
@@ -2465,7 +2550,8 @@ mod tests {
 
         let mut turning = fan.clone();
         turning.internal_fans.clear();
-        turning.rotating = vec![ModelRotating { name: "spin".into(), bodies: vec!["Rotor".into()], axis: 0, rpm: 600.0, margin_cells: 1 }];
+        turning.rotating =
+            vec![ModelRotating { name: "spin".into(), bodies: vec!["Rotor".into()], axis: 0, rpm: 600.0, margin_cells: 1, radii_mm: None }];
         let built = build(&channel(), &turning, &input).expect("a rotating region");
         let row = &built.case["rotating_regions"][0];
         assert_eq!((row["min"].clone(), row["max"].clone()), (serde_json::json!([9, 2, 2]), serde_json::json!([16, 8, 8])), "{row}");
@@ -2474,6 +2560,18 @@ mod tests {
         let dt = built.case["config"]["dt"].as_f64().unwrap_or(0.0);
         assert!((dt - 0.1 / omega).abs() < 1e-12, "{dt}");
         assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "rotating_regions_v1"));
+        assert!(row.get("radii").is_none() && !crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "rotating_rings_v1"));
+        // A ring turns only between its radii, in metres in the case, and needs the ring capability.
+        turning.rotating[0].radii_mm = Some([4.0, 9.0]);
+        let built = build(&channel(), &turning, &input).expect("a rotating ring");
+        assert_eq!(built.case["rotating_regions"][0]["radii"], serde_json::json!([0.004, 0.009]));
+        assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "rotating_rings_v1"));
+        crate::airflow::validate(&built.case).expect("a valid ring");
+        for bad in [[9.0, 4.0], [-1.0, 4.0], [0.0, f64::NAN]] {
+            turning.rotating[0].radii_mm = Some(bad);
+            assert!(turning.validate().is_err(), "{bad:?}");
+        }
+        turning.rotating[0].radii_mm = None;
         // A region of a body that is not in the study, or of none, is refused.
         turning.rotating[0].bodies.clear();
         assert!(turning.validate().is_err());

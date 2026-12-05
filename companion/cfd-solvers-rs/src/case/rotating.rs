@@ -32,12 +32,28 @@ pub struct RotatingRegion {
     pub axis: Vec3,
     /// Speed of rotation; negative turns the other way.
     pub rpm: f64,
+    /// Inner and outer radius from the axis (metres) between which a cell's centre lies to turn
+    /// with the region (`rotating_rings_v1`): a ring or cylinder about the axis within the cell
+    /// block, so what stands inside a rotor ring (a bore) or around it (a housing) stays still.
+    /// Absent: every cell of the block turns.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radii: Option<[f64; 2]>,
 }
 
 impl RotatingRegion {
     pub fn omega(&self) -> Vec3 {
         let n = self.axis.norm();
         self.axis * (self.rpm * std::f64::consts::TAU / 60.0 / n)
+    }
+    /// Distance of `x` from the axis.
+    pub fn radius_of(&self, x: Vec3) -> f64 {
+        let n = self.axis * (1.0 / self.axis.norm());
+        let d = x - self.axis_point;
+        (d - n * d.dot(n)).norm()
+    }
+    /// Whether a point in the region's cell block turns with it: inside its radii, if any.
+    pub fn holds(&self, x: Vec3) -> bool {
+        self.radii.is_none_or(|[inner, outer]| (inner..=outer).contains(&self.radius_of(x)))
     }
     /// Frame velocity Ω×(x − axis point) at `x`.
     pub fn frame_velocity(&self, x: Vec3) -> Vec3 {
@@ -64,6 +80,12 @@ impl RotatingFrames {
             )?;
             require(r.axis.is_finite() && r.axis.norm() > 0.0, format!("rotating region {} needs a non-zero axis", r.name))?;
             require(r.axis_point.is_finite() && r.rpm.is_finite(), format!("rotating region {} needs a finite axis point and speed", r.name))?;
+            if let Some([inner, outer]) = r.radii {
+                require(
+                    inner.is_finite() && outer.is_finite() && inner >= 0.0 && inner < outer,
+                    format!("rotating region {} needs radii with 0 ≤ inner < outer", r.name),
+                )?;
+            }
             // The frame source is explicit: keep the rotation per step small.
             let turn = r.omega().norm() * case.config.dt;
             require(
@@ -86,7 +108,9 @@ impl RotatingFrames {
             .iter()
             .map(|cell| {
                 let index = [0, 1, 2].map(|a| case.mesh.cell_of(a, cell.center.component(a)));
-                regions.iter().position(|r| (0..3).all(|a| index[a].is_some_and(|i| (r.min[a]..r.max[a]).contains(&i))))
+                regions
+                    .iter()
+                    .position(|r| (0..3).all(|a| index[a].is_some_and(|i| (r.min[a]..r.max[a]).contains(&i))) && r.holds(cell.center))
             })
             .collect();
         Ok(Self { regions, cell_region })
@@ -172,7 +196,7 @@ impl RotatingFrames {
                     fluid += velocity[c].dot(tangent) * cell.volume;
                     frame += r.frame_velocity(cell.center).dot(tangent) * cell.volume;
                 }
-                serde_json::json!({"name": r.name, "cells": cells, "rpm": r.rpm,
+                serde_json::json!({"name": r.name, "cells": cells, "rpm": r.rpm, "radii_m": r.radii,
                     "omega_rad_per_s": r.omega().norm(),
                     "swirl_ratio": if frame.abs() > 0.0 { fluid / frame } else { 0.0 }})
             })

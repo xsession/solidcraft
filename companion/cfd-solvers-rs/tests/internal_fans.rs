@@ -49,6 +49,7 @@ fn channel_against(direction: FanDirection, back: f64) -> CollocatedFlowCase {
             lengths: Vec3::new(0.2, 0.04, 0.01),
             xy_shear: 0.0,
             coordinates: None,
+            open_sides: Vec::new(),
         },
         method: FlowMethod::Piso,
         output: PolyOutput {

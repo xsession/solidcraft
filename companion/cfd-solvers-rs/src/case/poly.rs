@@ -31,6 +31,12 @@ pub struct PolyMeshSpec {
     /// cell counts and lengths must agree with them, and every cell index refers to this grid.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub coordinates: Option<MeshCoordinates>,
+    /// Optional sides of the domain (of `left`, `right`, `bottom`, `top`, `front`, `back`) that
+    /// open to the outside. When given, air the solids close off from all of them (the air of a
+    /// tube through a closed housing, say) is not part of the flow: it is filled with a solid
+    /// next to it and named in the mesh report.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub open_sides: Vec<String>,
 }
 impl Default for PolyMeshSpec {
     fn default() -> Self {
@@ -39,6 +45,7 @@ impl Default for PolyMeshSpec {
             lengths: Vec3::new(1.0, 1.0, 0.1),
             xy_shear: 0.0,
             coordinates: None,
+            open_sides: Vec::new(),
         }
     }
 }
@@ -259,6 +266,10 @@ pub struct CollocatedFlowCase {
     /// `thermal.vtu`): a run a fraction of the size (`results_only_v1`).
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub results_only: bool,
+    /// Write no field file for step 0, the starting state, only the later frames
+    /// (`skip_initial_frame_v1`): a large grid's run then keeps one frame less.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_initial_frame: bool,
 }
 
 /// Values for each background-grid face of one exterior patch, taken from another run
@@ -373,6 +384,7 @@ impl Default for CollocatedFlowCase {
             internal_fans: vec![],
             dust: None,
             results_only: false,
+            skip_initial_frame: false,
         }
     }
 }
@@ -450,6 +462,7 @@ fn series(
         stem,
         &std::cell::Cell::new(false),
         true,
+        true,
     )
 }
 
@@ -464,6 +477,7 @@ fn series_until(
     stem: &str,
     stop: &std::cell::Cell<bool>,
     fields: bool,
+    start: bool,
 ) -> Result<()> {
     require(
         control.output_interval > 0,
@@ -484,7 +498,8 @@ fn series_until(
         }
         reports.push(serde_json::json!({"step":i,"coordinate":time,"report":report}));
         let stopping = stop.get();
-        if fields && (i == 0 || i % control.output_interval == 0 || i == control.steps || stopping) {
+        let due = (i == 0 && start) || (i > 0 && i % control.output_interval == 0) || i == control.steps || stopping;
+        if fields && due {
             let file = format!("{stem}_{i:06}.vtu");
             write_field(out, m, &file, mesh, vec![], data)?;
             frames.push((time, file));
@@ -598,6 +613,7 @@ impl CollocatedFlowCase {
                 (!self.internal_fans.is_empty(), "internal fans"),
                 (!self.porous_blocks.is_empty(), "porous blocks"),
                 (self.fan.is_some(), "an external fan"),
+                (!self.mesh.open_sides.is_empty(), "open sides on the mesh"),
             ] {
                 require(!unsupported, format!("cut cells are not supported with {what} yet"))?;
             }
@@ -623,8 +639,10 @@ impl CollocatedFlowCase {
                 .chain(self.pressure_boundaries.iter().map(|b| b.patch.as_str()))
             {
                 let patch = mesh.patch_index(name)?;
+                // With open sides named, a closed side whose air was all filled is just wall.
+                let closed = !self.mesh.open_sides.is_empty() && !self.mesh.open_sides.iter().any(|s| s == name);
                 require(
-                    mesh.faces().iter().any(|face| face.patch == Some(patch)),
+                    closed || mesh.faces().iter().any(|face| face.patch == Some(patch)),
                     format!("obstacles remove every face of configured boundary patch {name}"),
                 )?;
             }
@@ -801,6 +819,7 @@ impl CollocatedFlowCase {
             stem,
             &stop,
             !self.results_only,
+            !self.skip_initial_frame,
         )?;
         if let Some((r, linear)) = last {
             m.metrics

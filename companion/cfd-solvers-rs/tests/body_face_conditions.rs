@@ -38,7 +38,7 @@ fn block(lo: [f64; 3], hi: [f64; 3]) -> SurfaceBody {
 
 fn channel(conditions: Vec<BodyFaceCondition>) -> CollocatedFlowCase {
     let mut case = CollocatedFlowCase {
-        mesh: PolyMeshSpec { dimensions: [20, 4, 4], lengths: Vec3::new(0.2, 0.04, 0.04), xy_shear: 0.0, coordinates: None },
+        mesh: PolyMeshSpec { dimensions: [20, 4, 4], lengths: Vec3::new(0.2, 0.04, 0.04), xy_shear: 0.0, coordinates: None, open_sides: Vec::new() },
         method: FlowMethod::Piso,
         output: PolyOutput { steps: 40, output_interval: 40 },
         bodies: vec![block([0.04, 0.01, 0.01], [0.08, 0.03, 0.03])],
