@@ -560,6 +560,13 @@ pub fn section<R>(ui: &mut Ui, id: impl egui::AsIdSalt, title: &str, default_ope
     section_count(ui, id, title, default_open, None::<usize>, add)
 }
 
+/// Open or fold a [`section`] from outside it, named by the `id` it is drawn with in `ui`: the
+/// next frame draws it so, as if its heading had been clicked.
+pub fn set_section_open(ui: &Ui, id: impl egui::AsIdSalt, open: bool) {
+    let id = ui.make_persistent_id(id);
+    ui.ctx().data_mut(|data| data.insert_persisted(id, open));
+}
+
 /// Section with a renderer/method tag. Shares disclosure, typography and badge tokens with section_count.
 pub fn section_method<R>(
     ui: &mut Ui,

@@ -72,6 +72,8 @@ pub(super) struct ModelUi {
     /// Run the year: the condition studies still to start (started two at a time by
     /// [`climate_tick`]), and the climate's time step and air time as typed.
     pub(super) climate_queue: Vec<String>,
+    /// The study whose year is running: added up on its own once its last run ends.
+    pub(super) climate_watch: Option<String>,
     climate_step: String,
     climate_air: String,
 }
@@ -149,9 +151,19 @@ fn condition_studies(app: &SolveApp, source: &str) -> Vec<String> {
         .collect()
 }
 
-/// Run the year, every frame: start the queued condition studies while fewer than two run.
+/// Run the year, every frame: start the queued condition studies while fewer than two run,
+/// and add the year up once the last of them ends.
 pub(super) fn climate_tick(app: &mut SolveApp, state: &mut State) {
     if state.model_ui.climate_queue.is_empty() {
+        let Some(source) = state.model_ui.climate_watch.clone() else { return };
+        let conditions = condition_studies(app, &source);
+        if app.session.multiphysics_jobs().iter().any(|j| j.active() && conditions.contains(&j.study_id)) {
+            return;
+        }
+        state.model_ui.climate_watch = None;
+        if let Some(reply) = command(app, state, "multiphysics.result.climate", json!({"id": source})) {
+            state.model_ui.climate = Some((source, reply));
+        }
         return;
     }
     let running = app.session.multiphysics_jobs().iter().filter(|j| j.active()).count();
@@ -911,7 +923,8 @@ pub(super) fn environment_panel(app: &mut SolveApp, state: &mut State, study: &S
 }
 
 /// Where the model stands and what it breathes: the air around it (external studies), the dust
-/// in that air, and the year of conditions it works through, with the year's summary.
+/// in that air, and the year of conditions it works through, with the year's summary. Each is a
+/// section of its own that folds away, so the year's Run and Summary stay within reach.
 fn environment_section(
     app: &mut SolveApp,
     state: &mut State,
@@ -920,35 +933,56 @@ fn environment_section(
     ui: &mut egui::Ui,
 ) {
     let t = Tokens::get();
-    let base = || json!({"id":study.id,"expected_revision":study.revision});
-    ui.strong(tr("multiphysics.model_environment"));
     ui.label(RichText::new(tr("multiphysics.model_environment_hint")).small().color(t.text_dim));
-    // The air around the model.
     if link.analysis == solidcraft_engine::multiphysics::model::Analysis::External {
-        if state.model_ui.breeze.is_empty() {
-            state.model_ui.breeze = link.surroundings.map_or_else(|| "0.1".into(), |s| s.breeze_m_per_s.to_string());
-        }
-        let mut apply = false;
-        crate::ui_kit::row(ui, tr("multiphysics.model_breeze"), |ui| {
-            field_before_button(ui, &mut state.model_ui.breeze, "0.1", "multiphysics:model_breeze");
-            let response = crate::ui_kit::button(ui, tr("multiphysics.model_apply"), crate::ui_kit::Button::Small);
-            crate::scenario::publish_target("multiphysics:model_apply_breeze", response.rect);
-            apply = response.clicked();
+        crate::ui_kit::section(ui, ("multiphysics_env_air", &study.id), tr("multiphysics.model_air"), true, |ui| {
+            air_section(app, state, study, link, ui)
         });
-        let mut floor = link.surroundings.is_none_or(|s| s.floor);
-        let floor_changed = crate::ui_kit::checkbox(ui, tr("multiphysics.model_floor"), &mut floor).changed();
-        ui.label(RichText::new(tr("multiphysics.model_breeze_hint")).small().color(t.text_dim));
-        if (apply || floor_changed)
-            && let Ok(breeze) = state.model_ui.breeze.trim().parse::<f64>()
-        {
-            let mut params = base();
-            params["breeze_m_per_s"] = json!(breeze);
-            params["floor"] = json!(floor);
-            model_command(app, state, study, "multiphysics.model.surroundings", params);
-            return;
-        }
     }
-    // Dust.
+    crate::ui_kit::section(ui, ("multiphysics_env_dust", &study.id), tr("multiphysics.model_dust_section"), true, |ui| {
+        dust_section(app, state, study, link, ui)
+    });
+    let set = crate::ui_kit::section(ui, ("multiphysics_env_climate", &study.id), tr("multiphysics.model_climate"), true, |ui| {
+        climate_section(app, state, study, link, ui)
+    });
+    if set == Some(true) {
+        // With the year set, the air and the dust are done: fold them too.
+        crate::ui_kit::set_section_open(ui, ("multiphysics_env_air", &study.id), false);
+        crate::ui_kit::set_section_open(ui, ("multiphysics_env_dust", &study.id), false);
+    }
+}
+
+/// The air around the model: the breeze and the floor.
+fn air_section(app: &mut SolveApp, state: &mut State, study: &Study, link: &solidcraft_engine::multiphysics::model::ModelLink, ui: &mut egui::Ui) {
+    let t = Tokens::get();
+    let base = || json!({"id":study.id,"expected_revision":study.revision});
+    if state.model_ui.breeze.is_empty() {
+        state.model_ui.breeze = link.surroundings.map_or_else(|| "0.1".into(), |s| s.breeze_m_per_s.to_string());
+    }
+    let mut apply = false;
+    crate::ui_kit::row(ui, tr("multiphysics.model_breeze"), |ui| {
+        field_before_button(ui, &mut state.model_ui.breeze, "0.1", "multiphysics:model_breeze");
+        let response = crate::ui_kit::button(ui, tr("multiphysics.model_apply"), crate::ui_kit::Button::Small);
+        crate::scenario::publish_target("multiphysics:model_apply_breeze", response.rect);
+        apply = response.clicked();
+    });
+    let mut floor = link.surroundings.is_none_or(|s| s.floor);
+    let floor_changed = crate::ui_kit::checkbox(ui, tr("multiphysics.model_floor"), &mut floor).changed();
+    ui.label(RichText::new(tr("multiphysics.model_breeze_hint")).small().color(t.text_dim));
+    if (apply || floor_changed)
+        && let Ok(breeze) = state.model_ui.breeze.trim().parse::<f64>()
+    {
+        let mut params = base();
+        params["breeze_m_per_s"] = json!(breeze);
+        params["floor"] = json!(floor);
+        model_command(app, state, study, "multiphysics.model.surroundings", params);
+    }
+}
+
+/// The dust in the air, and where it is counted coming in.
+fn dust_section(app: &mut SolveApp, state: &mut State, study: &Study, link: &solidcraft_engine::multiphysics::model::ModelLink, ui: &mut egui::Ui) {
+    let t = Tokens::get();
+    let base = || json!({"id":study.id,"expected_revision":study.revision});
     if state.model_ui.dust_mg.is_empty() {
         state.model_ui.dust_mg = link.dust.as_ref().map_or_else(|| "0.5".into(), |d| d.concentration_mg_per_m3.to_string());
     }
@@ -1003,36 +1037,50 @@ fn environment_section(
             let mut params = base();
             params["remove"] = json!(true);
             model_command(app, state, study, "multiphysics.model.dust", params);
-            return;
         }
     }
-    ui.separator();
-    // The year: four seasons, each a night, morning, afternoon and evening.
-    ui.strong(tr("multiphysics.model_climate"));
+}
+
+/// The year: four seasons, each a night, morning, afternoon and evening; one study per
+/// condition, run two at a time; and the year added up. `true` the frame the year is set.
+fn climate_section(
+    app: &mut SolveApp,
+    state: &mut State,
+    study: &Study,
+    link: &solidcraft_engine::multiphysics::model::ModelLink,
+    ui: &mut egui::Ui,
+) -> bool {
+    let t = Tokens::get();
+    let base = || json!({"id":study.id,"expected_revision":study.revision});
     ui.label(RichText::new(tr("multiphysics.model_climate_hint")).small().color(t.text_dim));
     if state.model_ui.seasons.len() != SEASONS.len() {
         state.model_ui.seasons = SEASONS.iter().map(|(_, v)| v.map(|x| x.to_string())).collect();
     }
-    egui::Grid::new(("multiphysics_seasons", &study.id)).num_columns(5).show(ui, |ui| {
-        for key in [
-            "multiphysics.model_season",
-            "multiphysics.model_season_low",
-            "multiphysics.model_season_high",
-            "multiphysics.model_season_dew",
-            "multiphysics.model_season_dust",
-        ] {
-            ui.label(RichText::new(tr(key)).small());
-        }
-        ui.end_row();
-        for (row, (name, _)) in state.model_ui.seasons.iter_mut().zip(SEASONS) {
-            ui.label(name);
-            for (k, value) in row.iter_mut().enumerate() {
-                narrow_field(ui, value, &format!("multiphysics:model_season:{name}:{k}"));
-            }
-            ui.end_row();
-        }
-    });
-    if button(ui, "multiphysics.model_climate_set", "multiphysics:model_climate_set", true).clicked() {
+    let set =
+        crate::ui_kit::section(ui, ("multiphysics_seasons_section", &study.id), tr("multiphysics.model_seasons"), link.climate.is_none(), |ui| {
+            egui::Grid::new(("multiphysics_seasons", &study.id)).num_columns(5).show(ui, |ui| {
+                ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+                for key in [
+                    "multiphysics.model_season",
+                    "multiphysics.model_season_low",
+                    "multiphysics.model_season_high",
+                    "multiphysics.model_season_dew",
+                    "multiphysics.model_season_dust",
+                ] {
+                    ui.label(RichText::new(tr(key)).small());
+                }
+                ui.end_row();
+                for (row, (name, _)) in state.model_ui.seasons.iter_mut().zip(SEASONS) {
+                    ui.label(name);
+                    for (k, value) in row.iter_mut().enumerate() {
+                        narrow_field(ui, value, &format!("multiphysics:model_season:{name}:{k}"));
+                    }
+                    ui.end_row();
+                }
+            });
+            button(ui, "multiphysics.model_climate_set", "multiphysics:model_climate_set", true).clicked()
+        });
+    if set == Some(true) {
         let seasons: Option<Vec<Value>> = state
             .model_ui
             .seasons
@@ -1046,11 +1094,15 @@ fn environment_section(
         if let Some(seasons) = seasons {
             let mut params = base();
             params["seasons"] = json!(seasons);
-            model_command(app, state, study, "multiphysics.model.climate", params);
-            return;
+            let set = model_command(app, state, study, "multiphysics.model.climate", params);
+            if set {
+                // The seasons are set: fold them, so the year's run comes up in their place.
+                crate::ui_kit::set_section_open(ui, ("multiphysics_seasons_section", &study.id), false);
+            }
+            return set;
         }
     }
-    let Some(climate) = &link.climate else { return };
+    let Some(climate) = &link.climate else { return false };
     // How long each condition runs.
     if state.model_ui.climate_step.is_empty() {
         state.model_ui.climate_step = climate.time_step_s.to_string();
@@ -1070,11 +1122,11 @@ fn environment_section(
         params["time_step_s"] = json!(step);
         params["air_time_s"] = json!(air);
         model_command(app, state, study, "multiphysics.model.climate", params);
-        return;
+        return false;
     }
     if button(ui, "multiphysics.model_climate_studies", "multiphysics:model_climate_studies", true).clicked() {
         command(app, state, "multiphysics.model.climate_studies", json!({"id":study.id}));
-        return;
+        return false;
     }
     ui.label(RichText::new(tr("multiphysics.model_climate_studies_hint")).small().color(t.text_dim));
     // Run the year: every condition study, two at a time, in the background.
@@ -1085,19 +1137,21 @@ fn environment_section(
         let queued = !state.model_ui.climate_queue.is_empty() || running > 0;
         if button(ui, "multiphysics.model_climate_run", "multiphysics:model_climate_run", !conditions.is_empty() && !queued).clicked() {
             state.model_ui.climate_queue = conditions.clone();
+            state.model_ui.climate_watch = Some(study.id.clone());
         }
         if queued && button(ui, "multiphysics.model_climate_stop", "multiphysics:model_climate_stop", true).clicked() {
             state.model_ui.climate_queue.clear();
         }
     });
     if !conditions.is_empty() {
+        crate::ui_kit::progress(ui, "multiphysics_climate_year", done as f32 / conditions.len() as f32);
         ui.label(solidcraft_ui_text::format(
             "multiphysics.model_climate_progress",
             &[("done", &done.to_string()), ("total", &conditions.len().to_string()), ("running", &running.to_string())],
         ));
     }
     crate::ui_kit::row(ui, tr("multiphysics.model_climate_folder"), |ui| {
-        field(ui, &mut state.model_ui.climate_folder, "", "multiphysics:model_climate_folder");
+        field(ui, &mut state.model_ui.climate_folder, tr("multiphysics.model_climate_folder_hint"), "multiphysics:model_climate_folder");
     });
     if button(ui, "multiphysics.model_climate_summary", "multiphysics:model_climate_summary", true).clicked() {
         let mut params = json!({"id":study.id});
@@ -1144,17 +1198,21 @@ fn environment_section(
             }
         });
     }
-    ui.separator();
-    egui::Grid::new(("multiphysics_conditions", &study.id)).num_columns(4).striped(true).show(ui, |ui| {
-        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
-        for c in &climate.conditions {
-            ui.label(&c.name);
-            ui.label(format!("{:.0} h", c.hours_per_year));
-            ui.label(format!("{:.1} °C", c.ambient_c));
-            ui.label(format!("{:.0} % RH", c.relative_humidity_pct()));
-            ui.end_row();
-        }
+    // The year's conditions, folded: sixteen rows would push the rest out of sight.
+    let id = ("multiphysics_conditions_section", &study.id);
+    crate::ui_kit::section_count(ui, id, tr("multiphysics.model_climate_conditions"), false, Some(climate.conditions.len()), |ui| {
+        egui::Grid::new(("multiphysics_conditions", &study.id)).num_columns(4).striped(true).show(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+            for c in &climate.conditions {
+                ui.label(&c.name);
+                ui.label(format!("{:.0} h", c.hours_per_year));
+                ui.label(format!("{:.1} °C", c.ambient_c));
+                ui.label(format!("{:.0} % RH", c.relative_humidity_pct()));
+                ui.end_row();
+            }
+        });
     });
+    false
 }
 
 /// Draw the computational domain and the conditions over the model in the 3-D view.

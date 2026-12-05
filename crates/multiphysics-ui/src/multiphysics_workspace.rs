@@ -1635,7 +1635,7 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
         model_ui::climate_tick(app, &mut state);
         put_state(app, state);
     }
-    if peek(app).is_some_and(|state| state.export_busy() || inspection_busy(state) || !state.model_ui.climate_queue.is_empty())
+    if peek(app).is_some_and(|state| state.export_busy() || inspection_busy(state) || !state.model_ui.climate_queue.is_empty() || state.model_ui.climate_watch.is_some())
         || app.session.multiphysics_jobs().iter().any(|job| matches!(job.state.as_str(), "queued" | "running" | "cancelling"))
     {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
@@ -4815,6 +4815,39 @@ mod tests {
         h.step(&json!({"click":{"handle":"multiphysics:model_rebuild"}})).unwrap();
         h.frames(2);
         assert_eq!(h.app.run("multiphysics.model.status", json!({"id":study.id})).unwrap()["current"], true);
+    }
+
+    /// The environment (General settings) of a study of the model folds into sections: the air,
+    /// the dust and the climate. Setting the year folds the air, the dust and the seasons, so Run
+    /// the year and Year summary come within reach.
+    #[test]
+    fn the_environment_panel_folds_the_seasons_once_the_year_is_set() {
+        let mut h = harness();
+        h.app.run("solid.box", json!({"length":100,"width":40,"height":40,"center":[50,20,20],"body_name":"Duct"})).unwrap();
+        h.app.run("solid.box", json!({"length":120,"width":32,"height":32,"center":[50,20,20],"operation":"cut"})).unwrap();
+        let reply = h.app.run("multiphysics.model.create", json!({"name":"Duct year","cell_mm":4.0})).unwrap();
+        let id = reply["study"]["id"].as_str().unwrap().to_string();
+        let revision = |h: &Harness| h.app.session.doc.multiphysics.study(&id).unwrap().revision;
+        h.app.run("multiphysics.model.set", json!({"id":id,"expected_revision":revision(&h),"analysis":"external","margin_mm":8.0})).unwrap();
+        switch(&mut h.app, "multiphysics").unwrap();
+        h.frames(3);
+        h.step(&json!({"click":{"handle":"multiphysics:general"}})).unwrap();
+        h.frames(3);
+        // Before a year: the air, the dust and the seasons are open, and nothing to run yet.
+        assert!(crate::scenario::rect_of("multiphysics:model_breeze").is_some());
+        assert!(crate::scenario::rect_of("multiphysics:model_dust").is_some());
+        assert!(crate::scenario::rect_of("multiphysics:model_season:winter:0").is_some());
+        assert!(crate::scenario::rect_of("multiphysics:model_climate_run").is_none());
+        h.step(&json!({"click":{"handle":"multiphysics:model_climate_set"}})).unwrap();
+        h.frames(3);
+        let climate = h.app.session.doc.multiphysics.study(&id).and_then(|s| s.model.clone()).and_then(|m| m.climate);
+        assert_eq!(climate.map(|c| c.conditions.len()), Some(16), "{:?}", ws(&mut h.app).error);
+        // With the year set the air, the dust and the seasons fold away and the year's run is there.
+        assert!(crate::scenario::rect_of("multiphysics:model_season:winter:0").is_none());
+        assert!(crate::scenario::rect_of("multiphysics:model_breeze").is_none());
+        assert!(crate::scenario::rect_of("multiphysics:model_dust").is_none());
+        assert!(crate::scenario::rect_of("multiphysics:model_climate_run").is_some());
+        assert!(crate::scenario::rect_of("multiphysics:model_climate_summary").is_some());
     }
 
     /// Heat transfer in a study of the model, set up by clicks: heat on in Solid Materials, the
