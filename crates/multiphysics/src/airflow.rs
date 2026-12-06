@@ -127,6 +127,14 @@ pub const ROTATING_RINGS: Requirement = Requirement { capability: "rotating_ring
 pub const SKIP_INITIAL_FRAME: Requirement = Requirement { capability: "skip_initial_frame_v1", versions: &["0.19.0"] };
 /// A porous block that gives its heat to the air through it (`power_w`).
 pub const POROUS_HEAT: Requirement = Requirement { capability: "porous_heat_v1", versions: &["0.19.0"] };
+/// Rotating parts that move through the grid (`rotating_regions[].motion` `turning`).
+pub const TURNING_PARTS: Requirement = Requirement { capability: "turning_parts_v1", versions: &["0.19.0"] };
+/// An eddy-viscosity turbulence model for large-eddy simulation (`turbulence`).
+pub const LES: Requirement = Requirement { capability: "les_v1", versions: &["0.19.0"] };
+/// Bounded second-order momentum convection (`config.bounded_convection`).
+pub const BOUNDED_CONVECTION: Requirement = Requirement { capability: "bounded_convection_v1", versions: &["0.19.0"] };
+/// A compact series of frames for playback (`motion_frames`, `flow_motion.json`).
+pub const MOTION_FRAMES: Requirement = Requirement { capability: "motion_frames_v1", versions: &["0.19.0"] };
 /// Air no open side of the domain reaches is filled (`mesh.open_sides`).
 pub const CLOSED_AIR_FILL: Requirement = Requirement { capability: "closed_air_fill_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
@@ -251,6 +259,24 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     }
     if case.get("rotating_regions").and_then(Value::as_array).into_iter().flatten().any(|row| row.get("radii").is_some_and(|r| !r.is_null())) {
         out.push(ROTATING_RINGS);
+    }
+    if case
+        .get("rotating_regions")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .any(|row| row.get("motion").and_then(Value::as_str) == Some("turning"))
+    {
+        out.push(TURNING_PARTS);
+    }
+    if case.get("turbulence").is_some_and(|t| !t.is_null()) && case.get("solver").and_then(Value::as_str) == Some("collocated_flow3d") {
+        out.push(LES);
+    }
+    if case.pointer("/config/bounded_convection").and_then(Value::as_bool) == Some(true) {
+        out.push(BOUNDED_CONVECTION);
+    }
+    if case.get("motion_frames").is_some_and(|m| !m.is_null()) {
+        out.push(MOTION_FRAMES);
     }
     if case.pointer("/mesh/open_sides").and_then(Value::as_array).is_some_and(|sides| !sides.is_empty()) {
         out.push(CLOSED_AIR_FILL);
@@ -398,8 +424,31 @@ fn validate_rotating(case: &Value, rows: &Value) -> Result<()> {
     let mut boxes: Vec<([usize; 3], [usize; 3])> = vec![];
     for row in rows {
         let object = row.as_object().ok_or_else(|| Error::Invalid("a rotating region must be an object".into()))?;
-        if object.keys().any(|k| !matches!(k.as_str(), "name" | "min" | "max" | "axis_point" | "axis" | "rpm" | "radii")) {
-            return Err(Error::Invalid("rotating regions take name, min, max, axis_point, axis, rpm and radii only".into()));
+        if object.keys().any(|k| !matches!(k.as_str(), "name" | "min" | "max" | "axis_point" | "axis" | "rpm" | "radii" | "motion" | "parts")) {
+            return Err(Error::Invalid("rotating regions take name, min, max, axis_point, axis, rpm, radii, motion and parts only".into()));
+        }
+        // A region that moves its parts through the grid names them: surface bodies or porous
+        // blocks of the case.
+        match row.get("motion").map(Value::as_str) {
+            None | Some(Some("frame")) => {
+                if row.get("parts").is_some() {
+                    return Err(Error::Invalid("only a rotating region whose motion is turning names parts".into()));
+                }
+            }
+            Some(Some("turning")) => {
+                let named = |list: &str, part: &str| {
+                    case.get(list).and_then(Value::as_array).is_some_and(|rows| rows.iter().any(|r| r["name"].as_str() == Some(part)))
+                };
+                let parts = row["parts"].as_array().filter(|p| (1..=256).contains(&p.len()));
+                let known =
+                    parts.is_some_and(|parts| parts.iter().all(|p| p.as_str().is_some_and(|p| named("bodies", p) || named("porous_blocks", p))));
+                if !known {
+                    return Err(Error::Invalid(
+                        "a rotating region that turns its parts names 1 to 256 surface bodies or porous blocks of the case".into(),
+                    ));
+                }
+            }
+            _ => return Err(Error::Invalid("a rotating region's motion is frame or turning".into())),
         }
         let name = row["name"].as_str().unwrap_or("");
         let bytes = name.as_bytes();
@@ -1174,6 +1223,38 @@ pub(crate) fn validate(case: &Value) -> Result<()> {
     }
     if let Some(rows) = case.get("rotating_regions").filter(|rows| !rows.is_null()) {
         validate_rotating(case, rows)?;
+    }
+    if let Some(flag) = case.pointer("/config/bounded_convection")
+        && !flag.is_boolean()
+    {
+        return Err(Error::Invalid("config.bounded_convection must be true or false".into()));
+    }
+    // Other solvers' cases (RANS) have a turbulence model of their own.
+    if let Some(model) = case.get("turbulence").filter(|t| !t.is_null() && case.get("solver").and_then(Value::as_str) == Some("collocated_flow3d")) {
+        let object = model.as_object().ok_or_else(|| Error::Invalid("turbulence must be an object".into()))?;
+        let known = object.iter().all(|(k, v)| match k.as_str() {
+            "model" => v.as_str().is_some_and(|m| matches!(m, "laminar" | "mixing_length" | "smagorinsky" | "wale")),
+            "mixing_length" | "smagorinsky_constant" | "wale_constant" => v.as_f64().is_some_and(|c| c.is_finite() && (0.0..=10.0).contains(&c)),
+            _ => false,
+        });
+        if !known {
+            return Err(Error::Invalid("turbulence takes model (laminar, mixing_length, smagorinsky or wale) and its constants only".into()));
+        }
+    }
+    if let Some(frames) = case.get("motion_frames").filter(|f| !f.is_null()) {
+        flow_solver(case, "playback frames")?;
+        let object = frames.as_object().ok_or_else(|| Error::Invalid("motion_frames must be an object".into()))?;
+        let known = object.iter().all(|(k, v)| match k.as_str() {
+            "from_step" => v.as_u64().is_some(),
+            "every_steps" => v.as_u64().is_some_and(|n| n > 0),
+            "fields" => v
+                .as_array()
+                .is_some_and(|f| (1..=8).contains(&f.len()) && f.iter().all(|n| n.as_str().is_some_and(|n| !n.is_empty() && n.len() <= 80))),
+            _ => false,
+        });
+        if !known || object.get("every_steps").is_none() || object.get("from_step").is_none() {
+            return Err(Error::Invalid("motion_frames takes from_step, every_steps (above 0) and up to 8 fields".into()));
+        }
     }
     if let Some(flag) = case.pointer("/config/balanced_body_force")
         && !flag.is_boolean()

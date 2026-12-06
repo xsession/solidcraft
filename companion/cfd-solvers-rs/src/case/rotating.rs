@@ -38,6 +38,31 @@ pub struct RotatingRegion {
     /// Absent: every cell of the block turns.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radii: Option<[f64; 2]>,
+    /// How the region turns (`turning_parts_v1`): `frame` keeps the parts still and solves the
+    /// air in the turning frame (MRF, above); `turning` moves `parts` through the grid step by
+    /// step, so the flow is the real transient one, rotor wakes and all.
+    #[serde(default, skip_serializing_if = "RegionMotion::is_frame")]
+    pub motion: RegionMotion,
+    /// With `turning`: the surface bodies and porous blocks that turn.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub parts: Vec<String>,
+}
+
+/// How a rotating region turns.
+#[derive(Clone, Copy, Debug, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum RegionMotion {
+    /// A multiple reference frame: the parts stand still, the air is solved in the frame.
+    #[default]
+    Frame,
+    /// The parts move through the grid (`turning_parts_v1`).
+    Turning,
+}
+
+impl RegionMotion {
+    pub fn is_frame(&self) -> bool {
+        *self == RegionMotion::Frame
+    }
 }
 
 impl RotatingRegion {
@@ -70,10 +95,11 @@ pub(super) struct RotatingFrames {
 
 impl RotatingFrames {
     pub(super) fn new(case: &super::CollocatedFlowCase, mesh: &PolyMesh) -> Result<Self> {
-        let regions = case.rotating_regions.clone();
-        super::unique(regions.iter().map(|r| r.name.as_str()))?;
+        let all = &case.rotating_regions;
+        super::unique(all.iter().map(|r| r.name.as_str()))?;
+        let regions: Vec<RotatingRegion> = all.iter().filter(|r| r.motion.is_frame()).cloned().collect();
         let dims = case.mesh.dimensions;
-        for r in &regions {
+        for r in all {
             require(
                 (0..3).all(|a| r.min[a] < r.max[a] && r.max[a] <= dims[a]),
                 format!("rotating region {} needs a non-empty cell range inside the grid", r.name),
@@ -97,8 +123,8 @@ impl RotatingFrames {
                 ),
             )?;
         }
-        for (i, a) in regions.iter().enumerate() {
-            for b in &regions[i + 1..] {
+        for (i, a) in all.iter().enumerate() {
+            for b in &all[i + 1..] {
                 let overlap = (0..3).all(|k| a.min[k] < b.max[k] && b.min[k] < a.max[k]);
                 require(!overlap, format!("rotating regions {} and {} overlap", a.name, b.name))?;
             }

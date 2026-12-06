@@ -26,10 +26,13 @@ pub mod internal_fan;
 mod obstacles;
 mod partial;
 mod poly;
+mod motion;
 mod porous;
 pub mod rotating;
+mod turning;
 pub mod verification;
 pub use bodies::{BodyFaceCondition, SurfaceBody};
+pub use motion::MotionFrames;
 pub use domains::{electrical::*, mechanics::*, physics::*};
 pub use fan::{FanCurvePoint, FanInlet, FanPressureConvention, FanSample};
 pub use poly::*;
@@ -494,6 +497,10 @@ impl Case {
                 "goals_v3".into(),
                 "partial_cells_v1".into(),
                 "scaled_momentum_v1".into(),
+                "bounded_convection_v1".into(),
+                "les_v1".into(),
+                "motion_frames_v1".into(),
+                "turning_parts_v1".into(),
             ],
             complete_clone: false,
             execution_completed: false,

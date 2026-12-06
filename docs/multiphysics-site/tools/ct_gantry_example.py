@@ -6,14 +6,16 @@ The geometry is an original, simplified sketch built from boxes and cylinders, s
 whole-body scanner (a 2 m housing, a 0.74 m bore); it is not any product's design. Everything is
 done with SolidCraft's command-line tool:
 
-    python3 ct_gantry_example.py work/ [--rotate]
+    python3 ct_gantry_example.py work/ [--rotate | --moving]
 
 writes work/ct-gantry.sc with the bodies and a study of the air inside the housing ("Gantry
 cooling"): heat on, steady temperatures of the settled flow, each body's material and heat,
 the fans on the bottom vents, the top vents open to the room, and goals on the hottest parts.
 --rotate also turns the rotor at 60 rpm as a ring between the bore and the housing (otherwise
-set it in the app: the study's Rotating node). The air in the bore, which no vent reaches, is
-left out of the study. Set SOLIDCRAFT_CLI to the command-line tool (default: on the PATH).
+set it in the app: the study's Rotating node). --moving turns it the same way but moves its parts
+through the air step by step, for three turns: a run of the flow alone, with the wakes and
+vortices the rotor sheds, and frames to play back (heat needs the frozen rotor of --rotate).
+The air in the bore, which no vent reaches, is left out of the study. Set SOLIDCRAFT_CLI to the command-line tool (default: on the PATH).
 """
 import json
 import os
@@ -118,7 +120,7 @@ def geometry():
     return steps
 
 
-def study(rotate):
+def study(rotate, moving=False):
     """The study of the air inside the housing, its heat, fans, vents and goals."""
     face = lambda z: {"body": "Housing", "point": [900.0, DEPTH / 2, z]}  # beside the vents
     rest = [
@@ -148,11 +150,17 @@ def study(rotate):
     for name in ROTOR:
         rest.append(("multiphysics.model.goal", {"name": f"{name.lower()}_max", "kind": "body_max_temperature", "body": name}))
     rest.append(("multiphysics.model.goal", {"name": "air_max", "kind": "global_max_fluid_temperature"}))
-    if rotate:
-        rest.append(("multiphysics.model.set", {"rotating": [{
+    if rotate or moving:
+        ring = {
             # The coolers, porous, are not parts: they turn with the ring they lie in.
             "name": "rotor", "bodies": ["Disc", *ROTOR], "axis": 1, "rpm": 60.0, "margin_cells": 1,
-            "radii_mm": list(RING)}]}))
+            "radii_mm": list(RING)}
+        if moving:
+            ring["turning"] = True
+        rest.append(("multiphysics.model.set", {"rotating": [ring]}))
+    if moving:
+        # Three turns: the fans' flow develops in the first, the last is kept to play back.
+        rest.append(("multiphysics.model.set", {"flow": {"kinematic_viscosity_m2_per_s": 1.5e-5, "density_kg_per_m3": 1.2, "end_time_s": 3.0}}))
     return rest
 
 
@@ -167,7 +175,7 @@ def main(argv):
     sid = made["study"]["id"]
     print(f"bodies built; study {sid}")
     # Each command needs the study's revision as it is then: run them one at a time.
-    for command, params in study("--rotate" in argv):
+    for command, params in study("--rotate" in argv, "--moving" in argv):
         revision = cli(None, [("multiphysics.study.list", {})], design, start=design)[0]["project"]["studies"]
         revision = next(s["revision"] for s in revision if s["id"] == sid)
         reply = cli(None, [(command, {"id": sid, "expected_revision": revision, **params})], design, start=design)[0]

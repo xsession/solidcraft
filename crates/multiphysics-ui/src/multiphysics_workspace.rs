@@ -132,6 +132,24 @@ pub struct ViewState {
     /// Where the study's domain origin is in the design (mm), read once per document.
     #[cfg(not(target_arch = "wasm32"))]
     model_origin: Option<(usize, String, Option<[f64; 3]>)>,
+    /// The Animation page is shown: while a run plays there, its rotors turn.
+    #[cfg(not(target_arch = "wasm32"))]
+    animating: bool,
+    /// The study's rotors as its case has them, read once per document, study and case.
+    #[cfg(not(target_arch = "wasm32"))]
+    rotors: Option<(u64, Vec<on_model::Rotor>)>,
+    /// The run's playback frames (`flow_motion.json`), read once per document and run.
+    #[cfg(not(target_arch = "wasm32"))]
+    motion: Option<(usize, String, Option<std::sync::Arc<solidcraft_engine::multiphysics::motion::Series>>)>,
+    /// The playback frame shown.
+    #[cfg(not(target_arch = "wasm32"))]
+    motion_frame: usize,
+    /// The field file's grid with the shown playback frame's fields: the frame and the field
+    /// file's grid it was made from.
+    #[cfg(not(target_arch = "wasm32"))]
+    motion_grid: Option<(usize, usize, std::sync::Arc<solidcraft_engine::multiphysics::vtk::BoxGrid>)>,
+    /// Playing a run's frames back on the Animation page.
+    play: Playback,
     /// The Surface Plots node is shown: a study of the model colours its wetted faces.
     #[cfg(not(target_arch = "wasm32"))]
     model_surfaces: bool,
@@ -179,6 +197,34 @@ enum SliceAnchor {
     Maximum,
 }
 
+/// A run's frames played back: the run's time shown, and how fast it goes.
+#[derive(Clone, Debug, PartialEq)]
+struct Playback {
+    playing: bool,
+    /// The run's time shown (s): the frame shown is the last one at or before it, and a rotor
+    /// has turned through its speed times it.
+    time: f64,
+    /// Run seconds a second of playback.
+    speed: f64,
+    /// The run's time playback started from, and starts over from: a run that keeps only its
+    /// first and last frames plays its last one with its rotor turning.
+    from: f64,
+    /// The window's clock at the last frame played (s).
+    last: Option<f64>,
+    /// The time of the playback frame shown, when the run kept frames of its parts moving:
+    /// the parts are drawn where they were then, with the air of that frame.
+    frame_time: Option<f64>,
+}
+
+impl Default for Playback {
+    fn default() -> Self {
+        Playback { playing: false, time: 0.0, speed: 1.0, from: 0.0, last: None, frame_time: None }
+    }
+}
+
+/// The speeds playback offers: run seconds a second.
+const PLAY_SPEEDS: [(f64, &str); 4] = [(0.25, "¼×"), (0.5, "½×"), (1.0, "1×"), (2.0, "2×")];
+
 impl Default for ViewState {
     fn default() -> Self {
         Self {
@@ -217,6 +263,17 @@ impl Default for ViewState {
             on_model: false,
             #[cfg(not(target_arch = "wasm32"))]
             model_origin: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            animating: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            rotors: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            motion: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            motion_frame: 0,
+            #[cfg(not(target_arch = "wasm32"))]
+            motion_grid: None,
+            play: Playback::default(),
             #[cfg(not(target_arch = "wasm32"))]
             model_surfaces: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -2778,11 +2835,26 @@ fn results_artifacts(
         }
     }
     // A saved view that plots a temperature plots the run's thermal field, which a flow run with
-    // heat keeps apart from its flow frames.
-    if state.view.wanted_field.as_deref().is_some_and(|field| field.starts_with("temperature"))
-        && let Some(index) = run.artifacts.iter().position(|artifact| artifact.name == "thermal.vtu" && wanted(&artifact.name))
-    {
-        state.selected_artifact = index;
+    // heat keeps apart from its flow frames; one that plots the flow (its speed, its swirl) plots
+    // the last flow frame, not the thermal field, which has none.
+    if let Some(field) = state.view.wanted_field.as_deref() {
+        let thermal = run.artifacts.iter().position(|artifact| artifact.name == "thermal.vtu" && wanted(&artifact.name));
+        let last_flow = run
+            .artifacts
+            .iter()
+            .enumerate()
+            .filter(|(_, artifact)| artifact.name.starts_with("flow_") && artifact.name.ends_with(".vtu") && wanted(&artifact.name))
+            .max_by(|a, b| a.1.name.cmp(&b.1.name))
+            .map(|(index, _)| index);
+        if field.starts_with("temperature") {
+            if let Some(index) = thermal {
+                state.selected_artifact = index;
+            }
+        } else if thermal == Some(state.selected_artifact)
+            && let Some(index) = last_flow
+        {
+            state.selected_artifact = index;
+        }
     }
     if !run.artifacts.get(state.selected_artifact).is_some_and(|artifact| wanted(&artifact.name))
         && let Some(index) = run.artifacts.iter().position(|artifact| wanted(&artifact.name))
@@ -2795,15 +2867,69 @@ fn results_artifacts(
     }
     state.selected_artifact = state.selected_artifact.min(run.artifacts.len().saturating_sub(1));
     let Some(artifact) = run.artifacts.get(state.selected_artifact) else { return };
-    crate::ui_kit::dropdown_menu(ui, "multiphysics_artifact", &artifact.name, |ui| {
+    let picker = crate::ui_kit::dropdown_menu(ui, "multiphysics_artifact", &artifact.name, |ui| {
         for (index, artifact) in run.artifacts.iter().enumerate().filter(|(_, artifact)| wanted(&artifact.name)) {
-            if crate::ui_kit::list_picker(ui, &format!("multiphysics_artifact_{index}"), &artifact.name, state.selected_artifact == index).clicked() {
+            if crate::ui_kit::list_picker(ui, &format!("multiphysics_artifact:{}", artifact.name), &artifact.name, state.selected_artifact == index)
+                .clicked()
+            {
                 state.selected_artifact = index;
             }
         }
     });
-    let frames = if all || matches!(focus, Node::CutPlots | Node::Animation) { pvd_frames(run) } else { Vec::new() };
-    if frame_stepper(ui, &mut state.view, &frames) {
+    crate::scenario::publish_target("multiphysics:artifact_menu", picker.rect);
+    // A run that kept playback frames plays them over its last field file's grid; other runs
+    // step through their field files.
+    #[cfg(not(target_arch = "wasm32"))]
+    let series = if matches!(focus, Node::CutPlots | Node::Animation) && artifact.name.starts_with("flow_") && artifact.name.ends_with(".vtu") {
+        motion_series(app, &mut state.view, run)
+    } else {
+        None
+    };
+    #[cfg(target_arch = "wasm32")]
+    let series: Option<std::sync::Arc<solidcraft_engine::multiphysics::motion::Series>> = None;
+    let frames: Vec<(usize, f64)> = match &series {
+        Some(series) => series.frames.iter().enumerate().map(|(k, frame)| (k, frame.time_s)).collect(),
+        None if all || matches!(focus, Node::CutPlots | Node::Animation) => pvd_frames(run),
+        None => Vec::new(),
+    };
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        state.view.animating = focus == Node::Animation;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    let current = if series.is_some() { state.view.motion_frame.min(frames.len().saturating_sub(1)) } else { state.selected_artifact };
+    #[cfg(target_arch = "wasm32")]
+    let current = state.selected_artifact;
+    let stepped = frame_stepper(ui, &mut state.view, &frames, current, focus == Node::Animation);
+    let mut playing_back = false;
+    match (stepped, &series) {
+        #[cfg(not(target_arch = "wasm32"))]
+        (Some(frame), Some(_)) => state.view.motion_frame = frame,
+        (Some(index), _) => {
+            state.selected_artifact = index;
+            playing_back = true;
+        }
+        (None, _) => {}
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let shown = state.view.motion_frame;
+        state.view.play.frame_time = series.as_ref().and_then(|series| series.frames.get(shown)).map(|frame| frame.time_s);
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if focus == Node::Animation && !frames.is_empty() {
+        let note = if series.as_ref().is_some_and(|series| !series.turning.is_empty()) {
+            Some("multiphysics.turning_playback_note")
+        } else if !on_model::rotors(app, &mut state.view, &study.id).is_empty() {
+            Some("multiphysics.rotor_playback_note")
+        } else {
+            None
+        };
+        if let Some(note) = note {
+            ui.label(RichText::new(tr(note)).small().color(Tokens::get().text_dim));
+        }
+    }
+    if playing_back {
         ui.ctx().request_repaint();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(next) = run.artifacts.get(state.selected_artifact)
@@ -2855,7 +2981,13 @@ fn results_artifacts(
                                         matches!(focus, Node::Trajectories | Node::Particles | Node::Isosurfaces).then(|| focus.key());
                                     let docked = shell::feature_docked(state);
                                     state.view.model_flow_docked = docked;
-                                    slice_view(app, ui, &mut state.view, grid)
+                                    match &series {
+                                        Some(series) => {
+                                            let frame = motion_grid(&mut state.view, series, grid);
+                                            slice_view(app, ui, &mut state.view, &frame)
+                                        }
+                                        None => slice_view(app, ui, &mut state.view, grid),
+                                    }
                                 }
                                 Err(error) => {
                                     ui.label(tr("multiphysics.slice_unsupported"));
@@ -3053,7 +3185,7 @@ fn slice_view(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, grid:
             crate::ui_kit::dropdown_menu(ui, "multiphysics_slice_field", &field.name, |ui| {
                 for (index, field) in grid.fields.iter().enumerate() {
                     let response =
-                        crate::ui_kit::list_picker(ui, &format!("multiphysics_slice_field_{index}"), &field.name, view.slice_field == index);
+                        crate::ui_kit::list_picker(ui, &format!("multiphysics_slice_field:{}", field.name), &field.name, view.slice_field == index);
                     if response.clicked() {
                         view.slice_field = index;
                     }
@@ -3658,39 +3790,176 @@ fn pvd_frames(run: &solidcraft_engine::multiphysics::RunEvidence) -> Vec<(usize,
     frames
 }
 
-/// Step through a transient or iteration series without opening the artifact list.
-fn frame_stepper(ui: &mut egui::Ui, view: &mut ViewState, frames: &[(usize, f64)]) -> bool {
-    if frames.len() < 2 {
-        return false;
+/// Move playback's clock on to the window's clock `now` (s), looping over `frames` (each an
+/// artifact and its time, in order) from where it started: the place in `frames` of the frame
+/// shown then.
+fn advance(play: &mut Playback, frames: &[(usize, f64)], now: f64) -> usize {
+    // A long gap (the window hidden, a slow frame) moves the clock by a frame's worth at most.
+    let step = play.last.map_or(0.0, |last| (now - last).clamp(0.0, 0.25));
+    play.last = Some(now);
+    let first = frames.first().map_or(0.0, |f| f.1);
+    let last = frames.last().map_or(first, |f| f.1);
+    // The last frame is shown as long as the one before it before the clock starts over; a run
+    // with one frame (its settled flow) never starts over: its rotor just keeps turning.
+    let end = match frames.len().checked_sub(2).and_then(|k| frames.get(k)) {
+        Some(&(_, previous)) => last + (last - previous).max(0.0),
+        None => f64::INFINITY,
+    };
+    play.time += step * play.speed;
+    let from = if play.from >= first && play.from < end { play.from } else { first };
+    if !(play.time >= from && play.time < end) {
+        play.time = from;
     }
-    let mut position = frames.iter().position(|&(index, _)| index == view.selected_artifact).unwrap_or(0);
+    frames.iter().rposition(|&(_, t)| t <= play.time).unwrap_or(0)
+}
+
+/// Step through a transient or iteration series without opening the artifact list. With
+/// `playable` (the Animation page) it also plays the frames back at the run's own pace from the
+/// one shown, looping: the clock is the run's time, so a rotor turns at its speed while the
+/// frames follow. A run with a single frame plays too: its rotor turns on its settled flow.
+///
+/// `frames` are each an id (a field file's place in the run, or a playback frame's) and its
+/// time; `current` is the id shown. Returns the id to show when it changes.
+fn frame_stepper(ui: &mut egui::Ui, view: &mut ViewState, frames: &[(usize, f64)], current: usize, playable: bool) -> Option<usize> {
+    if frames.is_empty() || (frames.len() < 2 && !playable) {
+        view.play.playing = false;
+        return None;
+    }
+    let mut position = frames.iter().position(|&(index, _)| index == current).unwrap_or(0);
     let before = position;
+    let play = &mut view.play;
+    if !playable {
+        play.playing = false;
+    }
+    if play.playing {
+        position = advance(play, frames, ui.input(|i| i.time));
+        ui.ctx().request_repaint();
+    }
+    let mut stepped = position;
     ui.horizontal(|ui| {
         ui.label(tr("multiphysics.post_frame"));
-        if crate::ui_kit::button(ui, "◀", crate::ui_kit::Button::Small).clicked() {
-            position = position.saturating_sub(1);
+        if frames.len() > 1 {
+            if crate::ui_kit::button(ui, "◀", crate::ui_kit::Button::Small).clicked() {
+                stepped = position.saturating_sub(1);
+            }
+            // The kit's slider takes the row's width: leave room for the step, Play, speed and
+            // the frame's counter after it, or they are drawn past the window's edge.
+            let trailing = if playable { 520.0 } else { 240.0 };
+            let width = (ui.available_width() - trailing).max(120.0);
+            let response = ui
+                .allocate_ui_with_layout(egui::vec2(width, ui.spacing().interact_size.y), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+                    crate::ui_kit::slider(
+                        ui,
+                        &mut stepped,
+                        0..=frames.len() - 1,
+                        crate::ui_kit::Slider { integer: true, show_value: false, ..Default::default() },
+                    )
+                })
+                .inner;
+            crate::scenario::publish_target("multiphysics:frame_slider", response.rect);
+            if crate::ui_kit::button(ui, "▶", crate::ui_kit::Button::Small).clicked() {
+                stepped = (position + 1).min(frames.len() - 1);
+            }
         }
-        let response = crate::ui_kit::slider(
-            ui,
-            &mut position,
-            0..=frames.len() - 1,
-            crate::ui_kit::Slider { integer: true, show_value: false, ..Default::default() },
-        );
-        crate::scenario::publish_target("multiphysics:frame_slider", response.rect);
-        if crate::ui_kit::button(ui, "▶", crate::ui_kit::Button::Small).clicked() {
-            position = (position + 1).min(frames.len() - 1);
+        if playable {
+            let label = tr(if play.playing { "multiphysics.frame_pause" } else { "multiphysics.frame_play" });
+            let response = crate::ui_kit::button(ui, label, crate::ui_kit::Button::Small);
+            crate::scenario::publish_target("multiphysics:frame_play", response.rect);
+            if response.clicked() {
+                play.playing = !play.playing;
+                play.last = None;
+                play.from = play.time;
+            }
+            ui.label(tr("multiphysics.frame_speed"));
+            let shown = PLAY_SPEEDS.iter().find(|(speed, _)| *speed == play.speed).map_or("1×", |(_, label)| *label);
+            let menu = crate::ui_kit::dropdown_menu(ui, "multiphysics_frame_speed", shown, |ui| {
+                for (n, (speed, label)) in PLAY_SPEEDS.iter().enumerate() {
+                    if crate::ui_kit::list_picker(ui, &format!("multiphysics_frame_speed_{n}"), label, play.speed == *speed).clicked() {
+                        play.speed = *speed;
+                    }
+                }
+            });
+            crate::scenario::publish_target("multiphysics:frame_speed_menu", menu.rect);
         }
         if let Some(&(_, coordinate)) = frames.get(position) {
             ui.monospace(format!("{}/{}  {coordinate:.6e}", position + 1, frames.len()));
         }
+        if playable {
+            ui.monospace(format!("t = {:.2} s", play.time));
+        }
     });
+    // A step by hand stops playback and shows that frame's time.
+    if stepped != position {
+        play.playing = false;
+        position = stepped;
+    }
+    if !play.playing
+        && let Some(&(_, coordinate)) = frames.get(position)
+    {
+        play.time = coordinate;
+    }
     if position != before
         && let Some(&(index, _)) = frames.get(position)
     {
-        view.selected_artifact = index;
-        return true;
+        return Some(index);
     }
-    false
+    None
+}
+
+/// The run's playback frames, read once per document and run; none without them, or when they
+/// do not read.
+#[cfg(not(target_arch = "wasm32"))]
+fn motion_series(
+    app: &SolveApp,
+    view: &mut ViewState,
+    run: &solidcraft_engine::multiphysics::RunEvidence,
+) -> Option<std::sync::Arc<solidcraft_engine::multiphysics::motion::Series>> {
+    let key = std::sync::Arc::as_ptr(&app.session.doc) as usize;
+    if view.motion.as_ref().is_none_or(|(k, id, _)| *k != key || *id != run.id) {
+        let series = run
+            .artifacts
+            .iter()
+            .find(|artifact| artifact.name == "flow_motion.json")
+            .and_then(|artifact| solidcraft_engine::multiphysics::motion::Series::parse(&artifact.text).ok())
+            .filter(|series| !series.frames.is_empty())
+            .map(std::sync::Arc::new);
+        view.motion = Some((key, run.id.clone(), series));
+        view.motion_frame = 0;
+        view.motion_grid = None;
+    }
+    view.motion.as_ref().and_then(|(_, _, series)| series.clone())
+}
+
+/// The field file's grid with the shown playback frame's fields in place of its own, made once
+/// per frame. A field whose size does not match the grid keeps the field file's values.
+#[cfg(not(target_arch = "wasm32"))]
+fn motion_grid(
+    view: &mut ViewState,
+    series: &solidcraft_engine::multiphysics::motion::Series,
+    grid: &solidcraft_engine::multiphysics::vtk::BoxGrid,
+) -> std::sync::Arc<solidcraft_engine::multiphysics::vtk::BoxGrid> {
+    let frame = view.motion_frame.min(series.frames.len().saturating_sub(1));
+    let base = std::ptr::from_ref(grid) as usize;
+    if let Some((shown, from, made)) = &view.motion_grid
+        && *shown == frame
+        && *from == base
+    {
+        return made.clone();
+    }
+    let mut made = grid.clone();
+    if series.cells == grid.cells.len() {
+        for (name, components) in &series.fields {
+            if let Some(field) =
+                made.fields.iter_mut().find(|f| &f.name == name && f.components == *components && f.values.len() == series.cells * components)
+                && let Some(values) = series.values(frame, name)
+            {
+                field.values = values;
+            }
+        }
+    }
+    let made = std::sync::Arc::new(made);
+    view.motion_grid = Some((frame, base, made.clone()));
+    made
 }
 
 /// Inputs and the last answer of the flow result tools (Flow Trajectories, Particle Studies,
@@ -4928,6 +5197,110 @@ mod tests {
     /// Insert → Porous media in a study of the model opens the model's porous panel, built or
     /// not, and a picked body is made porous there.
     #[test]
+    fn playing_a_run_back_turns_its_rotor_at_the_runs_speed() {
+        let mut h = harness();
+        // A closed box with two blades either side of its middle and a porous block between
+        // them: the blades turn about Z at 60 rpm, and the block turns with the ring it lies in.
+        h.app.run("solid.box", json!({"length":200,"width":200,"height":80,"center":[0,0,40],"body_name":"Housing"})).unwrap();
+        h.app.run("solid.box", json!({"length":180,"width":180,"height":60,"center":[0,0,40],"operation":"cut"})).unwrap();
+        h.app.run("solid.box", json!({"length":20,"width":20,"height":20,"center":[-50,0,40],"body_name":"BladeA"})).unwrap();
+        h.app.run("solid.box", json!({"length":20,"width":20,"height":20,"center":[50,0,40],"body_name":"BladeB"})).unwrap();
+        h.app.run("solid.box", json!({"length":20,"width":20,"height":20,"center":[0,0,40],"body_name":"Fins"})).unwrap();
+        let reply = h.app.run("multiphysics.model.create", json!({"name":"Turning","cell_mm":10.0})).unwrap();
+        let id = reply["study"]["id"].as_str().unwrap().to_string();
+        let revision = |h: &Harness| h.app.session.doc.multiphysics.study(&id).unwrap().revision;
+        let rotating = json!([{"name":"rotor","bodies":["BladeA","BladeB"],"axis":2,"rpm":60.0,"margin_cells":1,"radii_mm":[0.0, 85.0]}]);
+        let porous = json!([{"body":"Fins","viscous_resistance_per_m2":1.0e6,"inertial_resistance_per_m":10.0}]);
+        h.app.run("multiphysics.model.set", json!({"id":id,"expected_revision":revision(&h),"rotating":rotating,"porous":porous})).unwrap();
+        h.app.run("multiphysics.model.build", json!({"id":id})).unwrap();
+        let mut view = ws(&mut h.app).view.clone();
+        let rotors = on_model::rotors(&mut h.app, &mut view, &id);
+        assert_eq!(rotors.len(), 1);
+        assert_eq!(rotors[0].body_names(), ["BladeA", "BladeB", "Fins"]);
+        // Half a second at 60 rpm is half a turn: each blade's centre goes where the other's was.
+        let origin = on_model::origin(&mut h.app, &mut view, &id).unwrap();
+        let moves = rotors[0].moves_at(origin, 0.5);
+        let (_, m) = moves.iter().find(|(name, _)| name == "BladeA").unwrap();
+        let moved = solidcraft_engine::doc::apply_point(m, solidcore_record::Vec3::new(-50.0, 0.0, 40.0));
+        // Within a cell: the axis is the middle of the region's cells.
+        assert!((moved.x - 50.0).abs() < 10.0 && moved.y.abs() < 10.0 && (moved.z - 40.0).abs() < 1e-9, "{moved:?}");
+        // A whole turn brings it back.
+        let (_, m) = rotors[0].moves_at(origin, 1.0).into_iter().find(|(name, _)| name == "BladeA").unwrap();
+        let back = solidcraft_engine::doc::apply_point(&m, solidcore_record::Vec3::new(-50.0, 0.0, 40.0));
+        assert!((back.x + 50.0).abs() < 1e-6 && back.y.abs() < 1e-6, "{back:?}");
+    }
+
+    #[test]
+    fn playback_runs_through_a_runs_frames_on_its_own_clock_and_loops() {
+        let frames = [(5, 0.0), (6, 4.0), (7, 8.0)];
+        let mut play = Playback { playing: true, ..Playback::default() };
+        // The first frame starts the clock; then 0.2 s a frame at 1×.
+        assert_eq!(advance(&mut play, &frames, 100.0), 0);
+        let mut now = 100.0;
+        let mut shown = Vec::new();
+        for _ in 0..70 {
+            now += 0.2;
+            shown.push(advance(&mut play, &frames, now));
+        }
+        // Past 4 s the second frame, past 8 s the third, and past 12 s it starts again.
+        assert_eq!(shown.get(18), Some(&0), "{shown:?}");
+        assert_eq!(shown.get(20), Some(&1), "{shown:?}");
+        assert_eq!(shown.get(40), Some(&2), "{shown:?}");
+        assert_eq!(shown.get(60), Some(&0), "{shown:?}");
+        // Started from the last frame, it holds that one: a run with only a start and an end.
+        let mut held = Playback { playing: true, time: 8.0, from: 8.0, ..Playback::default() };
+        let mut t = 0.0;
+        let kept: Vec<usize> = (0..100)
+            .map(|_| {
+                t += 0.2;
+                advance(&mut held, &frames, t)
+            })
+            .collect();
+        assert!(kept.iter().all(|&k| k == 2), "{kept:?}");
+        assert!(held.time >= 8.0 && held.time < 12.0, "{}", held.time);
+        // A run with one frame keeps that frame, and its clock keeps going.
+        let one = [(3, 8.0)];
+        let mut settled = Playback { playing: true, time: 8.0, from: 8.0, ..Playback::default() };
+        let mut t = 0.0;
+        for _ in 0..100 {
+            t += 0.2;
+            assert_eq!(advance(&mut settled, &one, t), 0);
+        }
+        assert!((settled.time - 8.0 - 99.0 * 0.2).abs() < 1e-6, "{}", settled.time);
+        // A stall (the window hidden) moves the clock a quarter second, not the whole gap.
+        let before = play.time;
+        advance(&mut play, &frames, now + 60.0);
+        assert!((play.time - before - 0.25).abs() < 1e-9, "{}", play.time);
+        // At 2× the run's time goes twice as fast.
+        play.speed = 2.0;
+        let before = play.time;
+        advance(&mut play, &frames, now + 60.2);
+        assert!((play.time - before - 0.4).abs() < 1e-9, "{}", play.time);
+    }
+
+    /// The frame row's slider leaves room for Play and the speed after it: a run of many frames
+    /// once pushed them past the window's right edge, where nobody could press Play.
+    #[test]
+    fn the_frame_row_keeps_play_and_its_speed_inside_the_page() {
+        let ctx = egui::Context::default();
+        let frames: Vec<(usize, f64)> = (0..20u32).map(|k| (k as usize, f64::from(k) * 0.05)).collect();
+        let mut view = ViewState::default();
+        let width = 1200.0;
+        let input = egui::RawInput { screen_rect: Some(egui::Rect::from_min_size(egui::Pos2::ZERO, egui::vec2(width, 600.0))), ..Default::default() };
+        for _ in 0..2 {
+            // No renderer takes the frame's textures: drop them, as egui asks.
+            let mut output = ctx.run_ui(input.clone(), |ui| {
+                frame_stepper(ui, &mut view, &frames, 0, true);
+            });
+            output.textures_delta.clear();
+        }
+        for name in ["multiphysics:frame_slider", "multiphysics:frame_play", "multiphysics:frame_speed_menu"] {
+            let rect = crate::scenario::rect_of(name).unwrap_or_else(|| panic!("{name} not drawn"));
+            assert!(rect.right() <= width && rect.width() > 0.0, "{name} at {rect:?}");
+        }
+    }
+
+    #[test]
     fn porous_media_from_the_insert_menu_opens_the_model_panel() {
         let mut h = harness();
         h.app.run("solid.box", json!({"length":100,"width":40,"height":40,"center":[50,20,20],"body_name":"Duct"})).unwrap();
@@ -5458,6 +5831,11 @@ mod tests {
         shell::select(state, shell::Node::CutPlots);
         h.frames(3);
         assert_eq!(ws(&mut h.app).selected_artifact, 2);
+        // A view of the flow, its swirl, goes back to the last flow frame: the thermal field has
+        // no flow.
+        ws(&mut h.app).view.wanted_field = Some("vorticity_per_s".into());
+        h.frames(3);
+        assert_eq!(ws(&mut h.app).selected_artifact, 1);
     }
 
     #[test]

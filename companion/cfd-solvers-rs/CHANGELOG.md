@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- `turning_parts_v1`, optional `motion: "turning"` and `parts` on a rotating region: the named
+  surface bodies and porous blocks move through the grid step by step instead of standing still
+  in a turning frame. Each step turns a body's triangles to Ω·t and holds the cells inside the
+  turned surface at Ω×r by a strong implicit drag; a turned porous block keeps its drag on the
+  air's velocity relative to it. The flow is the transient one, with the wakes the parts shed
+  into the still air around them. A lumped part (a plate thinner than a cell) cannot step
+  through the grid: it stays and its walls move at Ω×r, exact for a disc round about the axis.
+  Not with `thermal` or cut cells yet.
+- `les_v1`, optional `turbulence` ({`model`: `smagorinsky` | `wale` | `mixing_length`, constants})
+  on `collocated_flow3d`: an eddy viscosity from the resolved velocity every step, added to the
+  molecular one in momentum diffusion; field files gain `eddy_viscosity_m2_per_s`.
+- `bounded_convection_v1`, optional `config.bounded_convection`: second-order momentum
+  convection by deferred correction, the upwind cell's value extrapolated to the face along its
+  gradient and held between the two cells' values. Upwind alone smears a vortex out within a few
+  cells.
+- `motion_frames_v1`, optional `motion_frames` {`from_step`, `every_steps`, `fields`}: a compact
+  series of frames for playback, `flow_motion.json`, the chosen cell fields as 16-bit integers of
+  each frame's own scale, base64 encoded, in the cell order of the run's field files. At most
+  400 frames.
 - `rotating_rings_v1`, optional `radii` [inner, outer] (m) on a rotating region: only the cells
   of the region's block whose centre lies that far from the axis turn, so a ring of a rotor
   (a scanner's gantry, a drum) turns while the still bore inside it and the housing around it

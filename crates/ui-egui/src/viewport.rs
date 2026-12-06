@@ -478,6 +478,12 @@ pub struct ViewportState {
     pub(crate) joint_handles: Option<crate::joint_handles::Mode>,
     /// A joint drag drawn by moving its bodies on the GPU (`viewport_joint_motions.rs`).
     pub(crate) joint_motions: Option<joint_motions::DragMotions>,
+    /// Bodies this frame draws turned, by name, with the move (world coordinates, after their
+    /// placement): set by a page that animates them, such as a Multiphysics run's rotor played
+    /// back, just before it draws the view, and cleared by it after. Display only: the model,
+    /// picks and the ground shadow keep the bodies where they are. A joint drag's moves come
+    /// first.
+    pub display_motions: Vec<(String, solidcraft_engine::doc::Mat)>,
     /// A free part being dragged to a new place (#2804).
     pub(crate) occurrence_drag: Option<crate::occurrence_drag::Drag>,
     /// Extrude by pulling a face or profile.
@@ -7717,9 +7723,21 @@ pub(crate) fn model_frame(
         }),
         sky: sky_uniform(crate::safe_graphics::dark_parts_shading(app), crate::safe_graphics::material_finish(app), cam.up),
         moving,
-        motions: joint_motions::motions(app),
+        motions: frame_motions(app),
         ground: joint_motions::ground(app),
     }
+}
+
+/// The moves this frame draws bodies by: a joint drag's, else the page's display motions.
+fn frame_motions(app: &SolveApp) -> crate::gpu::Motions {
+    let dragged = joint_motions::motions(app);
+    if !dragged.is_empty() || app.viewport.display_motions.is_empty() {
+        return dragged;
+    }
+    let arena = app.viewport.palette.lock().unwrap_or_else(|e| e.into_inner());
+    // Three rows of the move, single precision, as the motion table takes it.
+    let rows = |m: &solidcraft_engine::doc::Mat| -> crate::gpu::MotionRows { std::array::from_fn(|r| std::array::from_fn(|c| m[c][r] as f32)) };
+    crate::gpu::Motions::new(app.viewport.display_motions.iter().map(|(name, m)| (arena.motion(name), rows(m))))
 }
 
 fn show_view(app: &mut SolveApp, ui: &mut egui::Ui) {

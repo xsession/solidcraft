@@ -174,6 +174,34 @@ air cell does not, as the next section explains.
     which part warms which, and that the turning rotor cools every part by tens of kelvin by
     sweeping its air past them.
 
+## Watch it turn
+
+The study so far is a frozen rotor: the parts stay where they are and the ring's air is solved
+as it turns with them, which gives the temperatures but only one settled state of the air. To
+see the air move, with the wakes the tube, the detector arc and the cooler shed into the still
+air of the housing and the bore, let the parts move through it:
+
+1. Open the study's **Rotating** node and set the rotor to **Moving through the air** (or
+   build the gantry again with `ct_gantry_example.py work/ --moving`). Set it back to **Frozen
+   rotor** for temperatures.
+2. Run it. The run turns each part through the grid at every step, with a turbulence model
+   (large-eddy simulation, WALE) and second-order convection, so vortices are not smeared out
+   within a few cells. It solves the flow alone: a moving solid would carry its heat, so the
+   temperatures stay with the frozen rotor.
+3. Open **Results ▸ Animation**, pick `vorticity_per_s` as the cut's field, look along the axis
+   (the front view) and press **Play**.
+
+The run keeps a series of frames over its last turn, as many as fit in a run's 16 MiB (some
+three dozen for this grid), at screen precision. Each frame is the air as the run had it then,
+and the parts are drawn where they were at that frame's time. **Speed** plays the run's time at
+¼ to 2 times; the series loops.
+
+!!! note "What the frames show"
+    The grid is coarse for a 2 m gantry, so the large-eddy simulation resolves the large
+    vortices (the wakes of the parts, the shear layer between the ring and the still air) and
+    models the smaller ones by the eddy viscosity. The parts are staircases of cells that step
+    from cell to cell as they turn: at most half a cell a step, which sets the step's length.
+
 ## Check the step
 
 A step of 16 ms is nine times the automatic one. Run the turning study again with a step of

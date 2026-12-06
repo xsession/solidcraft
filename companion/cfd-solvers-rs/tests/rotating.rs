@@ -2,7 +2,10 @@
 //! settles into exact solid-body rotation with p = ½Ω²r²; a rotor in a partial region stirs
 //! the fluid in its direction of turn; a ring region (`rotating_rings_v1`) turns its ring and
 //! leaves the still post inside it and the walls around it still; porous blades on a ring
-//! stir it as solid ones do; bad regions are refused.
+//! stir it as solid ones do; parts that turn through the grid (`turning_parts_v1`) carry the
+//! air at their own speed where they are at each step, leave wakes the bounded convection
+//! (`bounded_convection_v1`) keeps sharper than upwind, and fill a playback series
+//! (`motion_frames_v1`) that decodes to the run's fields; bad regions are refused.
 use cfd_solvers::fvm::{PressureBoundaryType, VelocityBoundaryType};
 use cfd_solvers::{case::rotating::RotatingRegion, case::*, core::Vec3};
 use std::sync::atomic::{AtomicUsize, Ordering};
@@ -55,7 +58,7 @@ fn closed_box(n: usize, side: f64, steps: usize, dt: f64) -> CollocatedFlowCase 
 }
 
 fn region(name: &str, min: [usize; 3], max: [usize; 3], centre: Vec3, rpm: f64) -> RotatingRegion {
-    RotatingRegion { name: name.into(), min, max, axis_point: centre, axis: Vec3::new(0.0, 0.0, 1.0), rpm, radii: None }
+    RotatingRegion { name: name.into(), min, max, axis_point: centre, axis: Vec3::new(0.0, 0.0, 1.0), rpm, radii: None, motion: Default::default(), parts: vec![] }
 }
 
 /// Cell velocities and pressures of the last VTU frame, in cell order.
@@ -274,4 +277,152 @@ fn bad_rotating_regions_are_refused() {
     let mut extra = json.clone();
     extra["rotating_regions"][0]["slip"] = serde_json::json!(true);
     assert!(serde_json::from_value::<CollocatedFlowCase>(extra).is_err());
+}
+
+/// A closed box surface from `low` to `high`, triangles wound counter-clockwise from outside.
+fn block(name: &str, low: [f64; 3], high: [f64; 3]) -> SurfaceBody {
+    let v = |i: usize| [if i & 1 == 0 { low[0] } else { high[0] }, if i & 2 == 0 { low[1] } else { high[1] }, if i & 4 == 0 { low[2] } else { high[2] }];
+    let quads = [[0, 2, 3, 1], [4, 5, 7, 6], [0, 1, 5, 4], [2, 6, 7, 3], [0, 4, 6, 2], [1, 3, 7, 5]];
+    let triangles = quads.iter().flat_map(|q| [[q[0], q[1], q[2]], [q[0], q[2], q[3]]]).collect();
+    SurfaceBody { name: name.into(), vertices: (0..8).map(v).collect(), triangles, lumped: false }
+}
+
+/// Decodes one field of one frame of `flow_motion.json`.
+fn motion_field(doc: &serde_json::Value, frame: usize, field: usize) -> Vec<f64> {
+    let f = &doc["frames"][frame];
+    let text = f["data"][field].as_str().unwrap().as_bytes();
+    let alphabet = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut bytes = vec![];
+    for chunk in text.chunks(4) {
+        let mut n = 0u32;
+        let mut real = 0;
+        for (k, c) in chunk.iter().enumerate() {
+            if *c != b'=' {
+                n |= (alphabet.iter().position(|a| a == c).unwrap() as u32) << (18 - 6 * k);
+                real += 1;
+            }
+        }
+        bytes.extend_from_slice(&n.to_be_bytes()[1..real]);
+    }
+    let scale = f["scales"][field].as_f64().unwrap();
+    bytes.chunks(2).map(|b| f64::from(i16::from_le_bytes([b[0], b[1]])) / 32767.0 * scale).collect()
+}
+
+/// A blade on a ring that turns through the grid: a 20 × 20 × 1 box, side 0.2 m, a still post
+/// in the middle and a 4 × 2-cell blade at 0.04 to 0.08 m from the axis, turning at 2 rad/s.
+fn turning_blade(steps: usize, bounded: bool) -> CollocatedFlowCase {
+    let (n, side) = (20, 0.2);
+    let h = side / n as f64;
+    let mut case = closed_box(n, side, steps, 0.005);
+    case.config.bounded_convection = bounded;
+    case.obstacles.push(GridObstacle { name: "post".into(), min: [9, 9, 0], max: [11, 11, 1] });
+    case.bodies.push(block("blade", [0.14, 0.09, 0.0], [0.18, 0.11, h]));
+    let mut r = region("rotor", [1, 1, 0], [n - 1, n - 1, 1], Vec3::new(0.1, 0.1, 0.0), 2.0 * RPM_ONE_RAD);
+    r.radii = Some([0.02, 0.09]);
+    r.motion = rotating::RegionMotion::Turning;
+    r.parts = vec!["blade".into()];
+    case.rotating_regions.push(r);
+    case
+}
+
+#[test]
+fn a_turning_blade_carries_the_air_where_it_is_and_fills_a_playback_series() {
+    let scratch = Scratch::new();
+    // 160 steps of 5 ms at 2 rad/s: 1.6 rad, past a quarter turn.
+    let mut case = turning_blade(160, true);
+    case.turbulence = Some(cfd_solvers::fvm::TurbulenceConfig { model: cfd_solvers::fvm::TurbulenceModel::Wale, ..Default::default() });
+    case.motion_frames = Some(MotionFrames { from_step: 40, every_steps: 40, fields: vec!["velocity_m_per_s".into(), "eddy_viscosity_m2_per_s".into()] });
+    let manifest = Case::CollocatedFlow3d(case).run(&scratch.0).unwrap();
+    for capability in ["turning_parts_v1", "les_v1", "motion_frames_v1", "bounded_convection_v1"] {
+        assert!(manifest.capabilities.iter().any(|c| c == capability), "{capability}");
+    }
+    let (u, _) = fields(&scratch.0);
+    let (n, h, omega, angle) = (20usize, 0.01, 2.0, 1.6f64);
+    // Field files hold the fluid cells, x fastest: the 2 × 2 post's cells are not among them.
+    let post = |i: usize, j: usize| (9..11).contains(&i) && (9..11).contains(&j);
+    let at = |x: f64, y: f64| {
+        let (i, j) = ((x / h) as usize, (y / h) as usize);
+        u[(0..j * n + i).filter(|c| !post(c % n, c / n)).count()]
+    };
+    // The blade's middle, 0.06 m out, turned by 1.6 rad: the air there moves with it at Ω r.
+    let (x, y) = (0.1 + 0.06 * angle.cos(), 0.1 + 0.06 * angle.sin());
+    let carried = at(x, y);
+    let exact = Vec3::new(-(y - 0.1), x - 0.1, 0.0) * omega;
+    assert!((carried - exact).norm() < 0.1 * exact.norm(), "{carried:?} vs {exact:?}");
+    // Where the blade started, it has gone: the air there is slower than the blade was.
+    let left = at(0.165, 0.105).norm();
+    assert!(left < 0.6 * omega * 0.065, "{left}");
+    // The series: frames at steps 40, 80, 120 and 160, decoding to the last field file.
+    let doc: serde_json::Value = serde_json::from_slice(&std::fs::read(scratch.0.join("flow_motion.json")).unwrap()).unwrap();
+    assert_eq!(doc["schema"], "cfd-solvers-rs/flow-motion/1");
+    let steps: Vec<u64> = doc["frames"].as_array().unwrap().iter().map(|f| f["step"].as_u64().unwrap()).collect();
+    assert_eq!(steps, [40, 80, 120, 160]);
+    assert_eq!(doc["cells"].as_u64(), Some(u.len() as u64));
+    assert_eq!(doc["turning"][0]["parts"], serde_json::json!(["blade"]));
+    let last = motion_field(&doc, 3, 0);
+    let scale = doc["frames"][3]["scales"][0].as_f64().unwrap();
+    for (c, v) in u.iter().enumerate() {
+        for a in 0..3 {
+            assert!((last[3 * c + a] - v.component(a)).abs() <= scale / 32767.0, "cell {c}");
+        }
+    }
+    // The turbulence model's eddy viscosity: never negative, and non-zero in the blade's shear.
+    let nu_t = motion_field(&doc, 3, 1);
+    assert!(nu_t.iter().all(|v| *v >= 0.0) && nu_t.iter().any(|v| *v > 0.0));
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(scratch.0.join("rotating_regions.json")).unwrap()).unwrap();
+    assert_eq!(report["regions"][0]["model"], "turning_parts");
+}
+
+/// Upwind convection smears the blade's wake out; the bounded correction keeps it: the air
+/// behind the blade turns faster, as the shear layer stays thin.
+#[test]
+fn the_bounded_convection_keeps_a_turning_blades_wake_sharper_than_upwind() {
+    let scratch = Scratch::new();
+    let peak = |bounded: bool, name: &str| {
+        let dir = scratch.0.join(name);
+        // Air's viscosity: at a cell Reynolds number of about 100, upwind's own diffusion,
+        // u·h/2, is fifty times the air's.
+        let mut case = turning_blade(160, bounded);
+        case.config.kinematic_viscosity = 1.5e-5;
+        Case::CollocatedFlow3d(case).run(&dir).unwrap();
+        let text = std::fs::read_to_string(dir.join("flow_000160.vtu")).unwrap();
+        let start = text.find("Name=\"vorticity_per_s\"").unwrap();
+        let body = &text[start..];
+        let body = &body[body.find('>').unwrap() + 1..body.find("</DataArray>").unwrap()];
+        let values: Vec<f64> = body.split_whitespace().map(|v| v.parse().unwrap()).collect();
+        let w: Vec<f64> = values.chunks(3).map(|w| Vec3::new(w[0], w[1], w[2]).norm()).collect();
+        let total: f64 = w.iter().map(|v| v * v).sum();
+        (w.iter().fold(0.0, |a: f64, b| a.max(*b)), total)
+    };
+    let (upwind, bounded) = (peak(false, "upwind"), peak(true, "bounded"));
+    eprintln!("peak, enstrophy: upwind {upwind:?}, bounded {bounded:?}");
+    assert!(bounded.1 > 1.05 * upwind.1, "{upwind:?} {bounded:?}");
+}
+
+#[test]
+fn turning_parts_are_refused_where_they_cannot_turn() {
+    let scratch = Scratch::new();
+    let run = |case: CollocatedFlowCase, name: &str| Case::CollocatedFlow3d(case).run(&scratch.0.join(name));
+    let mut none = turning_blade(2, false);
+    none.rotating_regions[0].parts.clear();
+    assert!(run(none, "none").is_err());
+    let mut grid = turning_blade(2, false);
+    grid.rotating_regions[0].parts = vec!["post".into()];
+    assert!(run(grid, "grid").is_err());
+    let mut twice = turning_blade(2, false);
+    let mut other = twice.rotating_regions[0].clone();
+    other.name = "other".into();
+    other.min = [0, 0, 0];
+    other.max = [1, 1, 1];
+    twice.rotating_regions.push(other);
+    assert!(run(twice, "twice").is_err());
+    assert!(run(turning_blade(2, false), "ok").is_ok());
+    // A lumped part (a plate thinner than a cell) stays where it is, its walls moving at Ω×r:
+    // with nothing else to stir it, the air starts to turn.
+    let mut plate = turning_blade(20, false);
+    plate.bodies[0].lumped = true;
+    let dir = scratch.0.join("lumped");
+    Case::CollocatedFlow3d(plate).run(&dir).unwrap();
+    let fastest = fields(&dir).0.iter().map(|u| u.norm()).fold(0.0, f64::max);
+    assert!(fastest > 1e-3, "{fastest}");
 }

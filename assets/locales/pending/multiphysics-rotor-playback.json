@@ -1,0 +1,12 @@
+{
+  "en": {
+    "multiphysics.frame_pause": "Pause",
+    "multiphysics.frame_play": "Play",
+    "multiphysics.frame_speed": "Speed",
+    "multiphysics.model_rotating_frame": "Frozen rotor",
+    "multiphysics.model_rotating_motion_hint": "Frozen rotor keeps the parts still and solves the air in their turning frame, with heat: one settled state. Moving through the air turns the parts step by step, so the run shows the wakes and vortices they shed and keeps frames to play back; it solves the flow alone, with a turbulence model.",
+    "multiphysics.model_rotating_moving": "Moving through the air",
+    "multiphysics.rotor_playback_note": "While it plays, the rotor's parts turn at the run's speed. This run kept them still and solved the air in their turning frame (a frozen rotor), so the air shown is one settled state; for the air's own motion, set the region to Moving through the air.",
+    "multiphysics.turning_playback_note": "The run moved the rotor's parts through the air: each frame is the air as the run had it then, wakes and vortices included, with the parts where they were."
+  }
+}

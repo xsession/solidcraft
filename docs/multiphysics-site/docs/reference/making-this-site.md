@@ -115,3 +115,12 @@ left behind, and the plan joins it as a second take after the first one's `until
 
 Settings are changed by their commands, with the agent cursor gliding to each one's button, and
 panels are opened by clicking: a panel then shows each value as it is set.
+
+`tools/ct_gantry_animation.py captions.srt` records the turning gantry played back on the
+Animation page (the vorticity of its air, looking along the axis, as the parts move through it),
+in an app opened on a design whose study moves its parts (`ct_gantry_example.py --moving`) and
+has a kept run: run it in the app, Load results, and Save first. It
+picks the flow frame and the vorticity by name (the pickers' items are
+`dialog:list:multiphysics_artifact:<file>` and `dialog:list:multiphysics_slice_field:<field>`), and
+scrolls the page's frame row out from under the menu bar before it presses Play: a click there
+would open the Results menu instead.

@@ -84,16 +84,17 @@ class Gantry(Demo):
         self.click("multiphysics:load_results")
         time.sleep(4)
 
-    def show_view(self, sid, view):
+    def show_view(self, sid, view, index=0):
         """Save a result view and apply it from the Parts panel, which sets the cut plot; then
-        scroll the cut plot page down to the plot and fit the model in it."""
+        scroll the cut plot page down to the plot and fit the model in it. `index`: its place in
+        the study's saved views (the first saved is 0)."""
         self.run("multiphysics.view.save", {"id": sid, "view": view})
         # The Parts panel takes a moment to fill after its row is picked, and a click on its views
         # before then is lost: wait for the button, and pick it again until the cut plot shows.
         for _ in range(3):
             self.tree("multiphysics:tree:tree_parts")
             time.sleep(2)
-            self.click("multiphysics:view_apply:0")
+            self.click(f"multiphysics:view_apply:{index}")
             time.sleep(2)
             if self.app.handles("multiphysics:range_mode:locked"):
                 break

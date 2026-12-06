@@ -431,6 +431,7 @@ pub(super) fn rotating_panel(app: &mut SolveApp, state: &mut State, study: &Stud
             ));
         }
         let mut remove = false;
+        let mut toggle = false;
         ui.horizontal_wrapped(|ui| {
             ui.label(text);
             ui.label(RichText::new(region.bodies.join(", ")).small().color(t.text_dim));
@@ -438,10 +439,39 @@ pub(super) fn rotating_panel(app: &mut SolveApp, state: &mut State, study: &Stud
             crate::scenario::publish_target(&format!("multiphysics:model_rotating_remove:{}", region.name), response.rect);
             remove = response.clicked();
         });
+        // Frozen (the parts still, the air solved in their turning frame; heat too) or moving
+        // through the air (the flow's own wakes and vortices, the flow alone).
+        ui.horizontal_wrapped(|ui| {
+            for (moving, label) in [(false, "multiphysics.model_rotating_frame"), (true, "multiphysics.model_rotating_moving")] {
+                let response = crate::ui_kit::choice_chip(
+                    ui,
+                    &format!("multiphysics_model_rotating_motion_{}_{moving}", region.name),
+                    tr(label),
+                    region.turning == moving,
+                );
+                crate::scenario::publish_target(
+                    &format!("multiphysics:model_rotating_motion:{}:{}", region.name, if moving { "moving" } else { "frame" }),
+                    response.rect,
+                );
+                toggle |= response.clicked() && region.turning != moving;
+            }
+        });
         if remove {
             let mut rest = rows.clone();
             rest.remove(k);
             send(app, state, rest);
+            return;
+        }
+        if toggle {
+            let mut all = rows.clone();
+            if let Some(row) = all.get_mut(k).and_then(Value::as_object_mut) {
+                if region.turning {
+                    row.remove("turning");
+                } else {
+                    row.insert("turning".into(), json!(true));
+                }
+            }
+            send(app, state, all);
             return;
         }
     }
@@ -474,6 +504,7 @@ pub(super) fn rotating_panel(app: &mut SolveApp, state: &mut State, study: &Stud
         narrow_field(ui, &mut tool.rotating_outer, "multiphysics:model_rotating_outer");
     });
     ui.label(RichText::new(tr("multiphysics.model_rotating_ring_hint")).small().color(t.text_dim));
+    ui.label(RichText::new(tr("multiphysics.model_rotating_motion_hint")).small().color(t.text_dim));
     let picked = selected_bodies(app);
     let tool = &state.model_ui;
     let rpm = tool.rotating_rpm.trim().parse::<f64>().ok().filter(|v| v.is_finite() && *v != 0.0);

@@ -59,6 +59,14 @@ pub struct CollocatedIncompressibleConfig {
     /// for parity with the C++ cfd_solvers.
     #[serde(default)]
     pub scaled_momentum: bool,
+    /// Bounded second-order momentum convection by deferred correction
+    /// (`bounded_convection_v1`): the implicit operator stays upwind, and the right-hand side
+    /// takes the difference to the upwind cell's value extrapolated to the face by its
+    /// gradient, held between the two cells' values so no new extremes appear. Upwind alone
+    /// smears a vortex out within a few cells; this keeps wakes and shed vortices. Off by
+    /// default for parity with the C++ cfd_solvers.
+    #[serde(default)]
+    pub bounded_convection: bool,
 }
 impl Default for CollocatedIncompressibleConfig {
     fn default() -> Self {
@@ -78,6 +86,7 @@ impl Default for CollocatedIncompressibleConfig {
             velocity_relaxation: 0.7,
             pressure_relaxation: 0.3,
             convection_scheme: FaceInterpolationScheme::Upwind,
+            bounded_convection: false,
             include_convection: true,
             temporal_scheme: TemporalScheme::Euler,
             crank_nicolson_off_centering: 1.0,
@@ -161,6 +170,9 @@ pub struct CollocatedIncompressible<'a> {
     /// The velocity the implicit drag pulls toward: zero, or a porous zone's own velocity
     /// when it turns with a rotating frame (the drag is then −β(u − target)).
     drag_target: Vec<Vec3>,
+    /// Per-cell turbulent (eddy) kinematic viscosity added to the molecular one in momentum
+    /// diffusion; empty: none.
+    eddy_viscosity: Vec<f64>,
     amg: Option<Box<AmgCycle<'a>>>,
     momentum_results: [IterativeSolverResult; 3],
     time: f64,
@@ -234,6 +246,7 @@ impl<'a> CollocatedIncompressible<'a> {
             body_acceleration: vec![Vec3::ZERO; n],
             implicit_drag: vec![0.0; n],
             drag_target: vec![Vec3::ZERO; n],
+            eddy_viscosity: Vec::new(),
             amg: None,
             momentum_results: [empty_result(); 3],
             time: 0.0,
@@ -414,6 +427,16 @@ impl<'a> CollocatedIncompressible<'a> {
         self.drag_target.extend_from_slice(target);
         Ok(())
     }
+    /// Per-cell eddy viscosity (m²/s) of a turbulence model, added to the molecular viscosity
+    /// in momentum diffusion: a face takes the mean of its two cells, a wall face its cell's.
+    /// An empty slice removes it.
+    pub fn set_eddy_viscosity(&mut self, nu_t: &[f64]) -> Result<()> {
+        require(nu_t.is_empty() || nu_t.len() == self.mesh.cell_count(), "eddy viscosity size")?;
+        require(nu_t.iter().all(|v| v.is_finite() && *v >= 0.0), "eddy viscosity must be finite and non-negative")?;
+        self.eddy_viscosity.clear();
+        self.eddy_viscosity.extend_from_slice(nu_t);
+        Ok(())
+    }
     pub fn implicit_drag(&self) -> &[f64] {
         &self.implicit_drag
     }
@@ -459,8 +482,15 @@ impl<'a> CollocatedIncompressible<'a> {
                 let f = m.faces()[fi];
                 let relative = self.face_flux[fi] - self.convective_offset.get(fi).copied().unwrap_or(0.0);
                 let phi = if f.owner == c { relative } else { -relative };
-                let diff =
-                    self.config.kinematic_viscosity * decompose_face_area(m, fi)?.orthogonal_metric;
+                let metric = decompose_face_area(m, fi)?.orthogonal_metric;
+                // Without a turbulence model keep the original expression (bit-identical).
+                let diff = if self.eddy_viscosity.is_empty() {
+                    self.config.kinematic_viscosity * metric
+                } else {
+                    let own = self.eddy_viscosity.get(f.owner).copied().unwrap_or(0.0);
+                    let nu_t = f.neighbour.map_or(own, |nb| 0.5 * (own + self.eddy_viscosity.get(nb).copied().unwrap_or(0.0)));
+                    (self.config.kinematic_viscosity + nu_t) * metric
+                };
                 if let Some(neighbour) = f.neighbour {
                     let other = if f.owner == c { neighbour } else { f.owner };
                     let enter = if self.config.include_convection {
@@ -535,6 +565,11 @@ impl<'a> CollocatedIncompressible<'a> {
                 old_action[axis] = spatial.apply(&component)?;
             }
         }
+        let correction = if self.config.bounded_convection && self.config.include_convection {
+            self.convection_correction()?
+        } else {
+            Vec::new()
+        };
         for c in 0..n {
             let vol = m.cells()[c].volume;
             let temporal = if bdf {
@@ -544,6 +579,9 @@ impl<'a> CollocatedIncompressible<'a> {
             };
             let body = if balanced { Vec3::ZERO } else { self.body_acceleration[c] * vol };
             let mut full = temporal * (vol / self.config.dt) + boundary_rhs[c] - gp[c] * vol + body;
+            if let Some(extra) = correction.get(c) {
+                full += *extra;
+            }
             let pull = self.drag_target.get(c).copied().unwrap_or(Vec3::ZERO);
             if pull != Vec3::ZERO {
                 full += pull * (self.implicit_drag.get(c).copied().unwrap_or(0.0) * vol);
@@ -635,6 +673,39 @@ impl<'a> CollocatedIncompressible<'a> {
         }
         self.momentum_operator = Some(a);
         Ok(())
+    }
+    /// The deferred correction of [`CollocatedIncompressibleConfig::bounded_convection`], per
+    /// cell: −Σ φ_out (u_f − u_upwind), with u_f the upwind cell's value extrapolated to the
+    /// face along its least-squares gradient and held between the face's two cell values.
+    fn convection_correction(&self) -> Result<Vec<Vec3>> {
+        let m = &self.mesh;
+        let n = m.cell_count();
+        let mut gradients: [Vec<Vec3>; 3] = std::array::from_fn(|_| Vec::new());
+        for (axis, slot) in gradients.iter_mut().enumerate() {
+            let values: Vec<f64> = self.velocity.iter().map(|u| u.component(axis)).collect();
+            *slot = crate::fvm::operators::least_squares_gradient_scalar(m, &values, &[])?;
+        }
+        let mut out = vec![Vec3::ZERO; n];
+        for (fi, f) in m.faces().iter().enumerate() {
+            let Some(nb) = f.neighbour else { continue };
+            let phi = self.face_flux[fi] - self.convective_offset.get(fi).copied().unwrap_or(0.0);
+            if phi == 0.0 || !phi.is_finite() {
+                continue;
+            }
+            let (up, down) = if phi > 0.0 { (f.owner, nb) } else { (nb, f.owner) };
+            let d = f.center - m.cells()[up].center;
+            let (uu, ud) = (self.velocity[up], self.velocity[down]);
+            let value = |a: usize| {
+                let (lo, hi) = (uu.component(a).min(ud.component(a)), uu.component(a).max(ud.component(a)));
+                (uu.component(a) + gradients[a][up].dot(d)).clamp(lo, hi) - uu.component(a)
+            };
+            let delta = Vec3::new(value(0), value(1), value(2));
+            // φ is the flux out of the owner: the owner loses φ·δ, the neighbour gains it.
+            out[f.owner] -= delta * phi;
+            out[nb] += delta * phi;
+        }
+        require(out.iter().all(|v| v.is_finite()), "convection correction became nonfinite")?;
+        Ok(out)
     }
     /// PISO: H(u)/a_P = (b - Σ_{N≠P} a_N u_N) / a_P with the corrected velocity, so the
     /// next pressure corrector sees the neighbour velocity corrections. Without this

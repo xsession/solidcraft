@@ -226,6 +226,12 @@ fn producer_admission_preserves_legacy_runs_and_requires_obstacle_capability() {
     assert!(validate_producer(&run.manifest, &enclosure.case).is_err());
     run.manifest["capabilities"] = json!([7]);
     assert!(validate_producer(&run.manifest, &a.case).is_err());
+    // As many capabilities as a producer may list, and one more.
+    let many: Vec<String> = (0..MAX_CAPABILITIES).map(|k| format!("feature_{k}_v1")).chain(["grid_obstacles_v1".into()]).collect();
+    run.manifest["capabilities"] = json!(many[1..]);
+    validate_producer(&run.manifest, &enclosure.case).expect("the most capabilities a producer may list");
+    run.manifest["capabilities"] = json!(many);
+    assert!(validate_producer(&run.manifest, &enclosure.case).is_err());
     run.manifest["capabilities"] = json!(["grid_obstacles_v1"]);
     run.manifest["rust_port_version"] = json!("999.0.0");
     assert!(validate_producer(&run.manifest, &a.case).is_err());

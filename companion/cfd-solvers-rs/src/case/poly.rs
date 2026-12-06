@@ -270,6 +270,14 @@ pub struct CollocatedFlowCase {
     /// (`skip_initial_frame_v1`): a large grid's run then keeps one frame less.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub skip_initial_frame: bool,
+    /// A turbulence model for large-eddy simulation (`les_v1`): an eddy viscosity from the
+    /// resolved velocity each step (Smagorinsky or WALE), added to the molecular one. Absent:
+    /// laminar.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub turbulence: Option<crate::fvm::TurbulenceConfig>,
+    /// A compact series of frames for playback, `flow_motion.json` (`motion_frames_v1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub motion_frames: Option<super::motion::MotionFrames>,
 }
 
 /// Values for each background-grid face of one exterior patch, taken from another run
@@ -385,6 +393,8 @@ impl Default for CollocatedFlowCase {
             dust: None,
             results_only: false,
             skip_initial_frame: false,
+            turbulence: None,
+            motion_frames: None,
         }
     }
 }
@@ -579,6 +589,15 @@ impl CollocatedFlowCase {
     }
 
     pub(super) fn run(&self, out: &Path, m: &mut RunManifest) -> Result<()> {
+        // Parts that turn through the grid are not solids of the mesh: run the case without
+        // them, and move them step by step.
+        match super::turning::TurningParts::split(self)? {
+            Some((still, parts)) => still.run_flow(out, m, parts),
+            None => self.run_flow(out, m, vec![]),
+        }
+    }
+
+    fn run_flow(&self, out: &Path, m: &mut RunManifest, parts: Vec<super::turning::Parts>) -> Result<()> {
         // The heat solve runs on the background grid, where a body face is between a fluid cell
         // and a solid one: flow through it would carry heat out of the solid. Closed conditions
         // (walls, slip) on body faces are fine; openings there are not yet.
@@ -689,6 +708,10 @@ impl CollocatedFlowCase {
         };
         let mut profiles = self.transferred_profiles(&mesh)?;
         let frame_flux = frames.rotate_walls(self, &mesh, &mut profiles)?;
+        let turning = if parts.is_empty() { None } else { Some(super::turning::TurningParts::new(self, &mesh, parts)?) };
+        if let Some(parts) = &turning {
+            parts.spin_walls(&mesh, &mut profiles)?;
+        }
         s.set_face_profiles(profiles)?;
         if !frames.is_empty() {
             s.set_convective_flux_offset(frame_flux)?;
@@ -722,10 +745,18 @@ impl CollocatedFlowCase {
         };
         // A porous zone that turns (a cooler's fins on a rotor) resists the air's motion
         // relative to it: the drag pulls toward the frame's velocity, −β(U − Ω×r).
+        let base_target: Vec<Vec3> = if porous.is_some() && !frames.is_empty() {
+            frame_velocity.iter().map(|v| v.unwrap_or(Vec3::ZERO)).collect()
+        } else {
+            vec![Vec3::ZERO; mesh.cell_count()]
+        };
         if porous.is_some() && !frames.is_empty() {
-            let target: Vec<Vec3> = frame_velocity.iter().map(|v| v.unwrap_or(Vec3::ZERO)).collect();
-            s.set_drag_target(&target)?;
+            s.set_drag_target(&base_target)?;
         }
+        let mut motion = match &self.motion_frames {
+            Some(spec) => Some(super::motion::MotionSeries::new(spec)?),
+            None => None,
+        };
         let mut last = None;
         let steady = self.method == FlowMethod::Simple;
         let stem = if steady { "steady_iterations" } else { "flow" };
@@ -746,8 +777,24 @@ impl CollocatedFlowCase {
                         }
                         s.set_body_acceleration(&a)?;
                     }
-                    if let Some(beta) = &beta {
+                    if let Some(parts) = &turning {
+                        // The parts at their angle at the end of this step.
+                        let (pulled, toward) = parts.drag(self, &mesh, s.time() + self.config.dt, s.velocity())?;
+                        let mut drag = beta.clone().unwrap_or_else(|| vec![0.0; mesh.cell_count()]);
+                        let mut target = base_target.clone();
+                        for (c, b) in pulled.iter().enumerate() {
+                            if *b > 0.0 {
+                                drag[c] = *b;
+                                target[c] = toward[c];
+                            }
+                        }
+                        s.set_implicit_drag(&drag)?;
+                        s.set_drag_target(&target)?;
+                    } else if let Some(beta) = &beta {
                         s.set_implicit_drag(beta)?;
+                    }
+                    if let Some(model) = self.turbulence {
+                        s.set_eddy_viscosity(&crate::fvm::eddy_viscosity(&mesh, s.velocity(), model)?)?;
                     }
                     let r = match self.method {
                         FlowMethod::Simple => s.iterate_simple()?,
@@ -818,6 +865,12 @@ impl CollocatedFlowCase {
                         ));
                     }
                 }
+                if let Some(model) = self.turbulence {
+                    data.push(DataArray::scalar("eddy_viscosity_m2_per_s", crate::fvm::eddy_viscosity(&mesh, s.velocity(), model)?));
+                }
+                if let Some(series) = motion.as_mut() {
+                    series.offer(i, s.time(), &data)?;
+                }
                 Ok((
                     if steady { i as f64 } else { s.time() },
                     data,
@@ -867,7 +920,18 @@ impl CollocatedFlowCase {
         if let Some(zones) = &porous {
             zones.write_report(self, &mesh, &relative(s.velocity()), out, m)?;
         }
-        if !frames.is_empty() {
+        let turned = turning.as_ref().map(|t| t.report(s.time())).unwrap_or_default();
+        if let Some(series) = &motion {
+            series.write(out, m, turned.clone())?;
+        }
+        if !turned.is_empty() {
+            let mut report = frames.report(&mesh, s.velocity());
+            if let Some(rows) = report.get_mut("regions").and_then(serde_json::Value::as_array_mut) {
+                rows.extend(turned);
+            }
+            std::fs::write(out.join("rotating_regions.json"), serde_json::to_vec_pretty(&report)?)?;
+            m.files.push("rotating_regions.json".into());
+        } else if !frames.is_empty() {
             let report = frames.report(&mesh, s.velocity());
             std::fs::write(out.join("rotating_regions.json"), serde_json::to_vec_pretty(&report)?)?;
             m.files.push("rotating_regions.json".into());

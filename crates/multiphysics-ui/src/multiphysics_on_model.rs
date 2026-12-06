@@ -53,6 +53,154 @@ pub(super) enum Plot {
     Flow,
 }
 
+/// A rotating region of the study's case, as playback turns it: the parts it turns, its axis and
+/// speed, and where its air turns.
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Rotor {
+    /// The design's bodies that turn: the region's parts, and the porous bodies (a cooler's fin
+    /// block) whose centre lies in its ring.
+    bodies: Vec<String>,
+    /// 0: x, 1: y, 2: z.
+    axis: usize,
+    /// A point of the axis, in the case (m).
+    point: [f64; 3],
+    /// Turning about +`axis` by the right-hand rule, rad/s (negative the other way).
+    omega: f64,
+    /// The region's box in the case (m), and the radii from the axis between which its air turns.
+    min: [f64; 3],
+    max: [f64; 3],
+    radii: Option<[f64; 2]>,
+}
+
+/// The axes across `axis`, in the order a turn about +`axis` takes the first towards the second.
+fn across(axis: usize) -> (usize, usize) {
+    match axis {
+        0 => (1, 2),
+        1 => (2, 0),
+        _ => (0, 1),
+    }
+}
+
+impl Rotor {
+    /// The angle it has turned through after `time` seconds of the run.
+    pub(super) fn angle(&self, time: f64) -> f64 {
+        let angle = self.omega * time;
+        if angle.is_finite() { angle.rem_euclid(std::f64::consts::TAU) } else { 0.0 }
+    }
+
+    /// Whether a cell centred at `centre` (case m) is one whose air turns.
+    fn holds(&self, centre: [f64; 3]) -> bool {
+        if (0..3).any(|a| centre[a] < self.min[a] || centre[a] > self.max[a]) {
+            return false;
+        }
+        let (i, j) = across(self.axis);
+        let r = (centre[i] - self.point[i]).hypot(centre[j] - self.point[j]);
+        self.radii.is_none_or(|[inner, outer]| r >= inner && r <= outer)
+    }
+
+    /// `p` turned through `angle` about the axis; `point` is a point of the axis in the same units.
+    fn turn(&self, p: [f64; 3], point: [f64; 3], angle: f64) -> [f64; 3] {
+        let (i, j) = across(self.axis);
+        let (sin, cos) = angle.sin_cos();
+        let (a, b) = (p[i] - point[i], p[j] - point[j]);
+        let mut q = p;
+        q[i] = point[i] + a * cos - b * sin;
+        q[j] = point[j] + a * sin + b * cos;
+        q
+    }
+
+    /// Its bodies with the move that turns them through `angle`, for a domain starting at
+    /// `origin` in the design (mm).
+    fn body_moves(&self, origin: [f64; 3], angle: f64) -> Vec<(String, solidcraft_engine::doc::Mat)> {
+        let point = add_scaled(origin, self.point, 1000.0);
+        // Column-major, as the design's placements are: each column the image of an axis, the
+        // last the image of the origin.
+        let at = |p: [f64; 3]| self.turn(p, point, angle);
+        let o = at([0.0; 3]);
+        let column = |k: usize| {
+            let mut e = [0.0; 3];
+            e[k] = 1.0;
+            let v = sub(at(e), o);
+            [v[0], v[1], v[2], 0.0]
+        };
+        let m = [column(0), column(1), column(2), [o[0], o[1], o[2], 1.0]];
+        self.bodies.iter().map(|body| (body.clone(), m)).collect()
+    }
+}
+
+/// The study's rotors, read from its case and model once per design and study: none for a study
+/// without rotating regions.
+pub(super) fn rotors(app: &mut SolveApp, view: &mut ViewState, id: &str) -> Vec<Rotor> {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    (std::sync::Arc::as_ptr(&app.session.doc) as usize, id).hash(&mut h);
+    let key = h.finish();
+    if let Some((known, rotors)) = &view.rotors
+        && *known == key
+    {
+        return rotors.clone();
+    }
+    let origin = origin(app, view, id);
+    let rotors = read_rotors(app, id, origin);
+    view.rotors = Some((key, rotors.clone()));
+    rotors
+}
+
+fn read_rotors(app: &SolveApp, id: &str, origin: Option<[f64; 3]>) -> Vec<Rotor> {
+    let Some(study) = app.session.doc.multiphysics.study(id) else { return Vec::new() };
+    let Some(model) = study.model.as_ref() else { return Vec::new() };
+    if model.rotating.is_empty() {
+        return Vec::new();
+    }
+    let Ok(scene) = solidcraft_engine::multiphysics::case_scene::scene(&study.case) else { return Vec::new() };
+    let rows = study.case.get("rotating_regions").and_then(serde_json::Value::as_array).cloned().unwrap_or_default();
+    // The porous bodies' centres (design mm), from their exact boxes.
+    let state = app.session.world_state().ok();
+    let centre = |name: &str| -> Option<[f64; 3]> {
+        let part = state.as_ref()?.bodies.iter().find(|b| b.name == name)?;
+        let b = part.body.exact_bounds().ok()?;
+        Some([(b.min.x + b.max.x) * 0.5, (b.min.y + b.max.y) * 0.5, (b.min.z + b.max.z) * 0.5])
+    };
+    let mut rotors = Vec::new();
+    for region in &scene.rotating {
+        let Some(spec) = model.rotating.iter().find(|r| r.name == region.name) else { continue };
+        // The axis the case gives, as one of the three (a model study's axes are).
+        let Some((axis, sign)) = (0..3).map(|a| (a, region.axis[a])).max_by(|a, b| a.1.abs().total_cmp(&b.1.abs())).map(|(a, v)| (a, v.signum()))
+        else {
+            continue;
+        };
+        let radii = rows
+            .iter()
+            .find(|row| row["name"].as_str() == Some(region.name.as_str()))
+            .and_then(|row| serde_json::from_value::<[f64; 2]>(row["radii"].clone()).ok());
+        let mut rotor = Rotor {
+            bodies: spec.bodies.clone(),
+            axis,
+            point: region.axis_point,
+            omega: region.rpm * std::f64::consts::TAU / 60.0 * sign,
+            min: region.min,
+            max: region.max,
+            radii,
+        };
+        if !rotor.omega.is_finite() || rotor.omega == 0.0 {
+            continue;
+        }
+        // A porous body in the ring turns with it: the case turns its cells' air as the ring's.
+        if let Some(origin) = origin {
+            for porous in &model.porous {
+                if !rotor.bodies.contains(&porous.body)
+                    && let Some(c) = centre(&porous.body)
+                    && rotor.holds([0, 1, 2].map(|a| (c[a] - origin[a]) / 1000.0))
+                {
+                    rotor.bodies.push(porous.body.clone());
+                }
+            }
+        }
+        rotors.push(rotor);
+    }
+    rotors
+}
+
 /// The result's velocity field: a three-component field, preferring one named for velocity.
 pub(super) fn vector_field(grid: &BoxGrid) -> Option<usize> {
     let vectors = || grid.fields.iter().enumerate().filter(|(_, f)| f.components == 3);
@@ -83,6 +231,16 @@ fn arr(v: Vec3) -> [f64; 3] {
 }
 fn vec(a: [f64; 3]) -> Vec3 {
     Vec3::new(a[0], a[1], a[2])
+}
+
+#[cfg(test)]
+impl Rotor {
+    pub(super) fn body_names(&self) -> &[String] {
+        &self.bodies
+    }
+    pub(super) fn moves_at(&self, origin: [f64; 3], time: f64) -> Vec<(String, solidcraft_engine::doc::Mat)> {
+        self.body_moves(origin, self.angle(time))
+    }
 }
 
 #[cfg(test)]
@@ -265,8 +423,25 @@ pub(super) fn show(
     if rect.width() < 8.0 || rect.height() < 8.0 {
         return 0;
     }
+    // On the Animation page a run's rotors turn with its time: their bodies in the view, at the
+    // shown frame's time when the run kept frames of its parts moving. The air is drawn as the
+    // run has it: never turned for show.
+    let spins: Vec<(Rotor, f64)> = if view.animating {
+        let time = view.play.frame_time.unwrap_or(view.play.time);
+        rotors(app, view, &id)
+            .into_iter()
+            .map(|rotor| {
+                let angle = rotor.angle(time);
+                (rotor, angle)
+            })
+            .collect()
+    } else {
+        Vec::new()
+    };
     let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+    app.viewport.display_motions = spins.iter().flat_map(|(rotor, angle)| rotor.body_moves(origin, *angle)).collect();
     crate::viewport::show(app, &mut child);
+    app.viewport.display_motions.clear();
     // The design's camera is framed for the design view: frame the model once in this one.
     // Framed once the view is (nearly) all on screen, so the fit uses its real size.
     if view.model_framed.as_deref() != Some(id.as_str()) && rect.height() >= full.height() * 0.9 {
@@ -313,7 +488,7 @@ pub(super) fn show(
             }
             crate::scenario::publish_count("multiphysics:slice_on_model_cells", visible as f64);
             if view.model_vectors {
-                let arrows = arrows(&painter, grid, axis, coordinate, origin, &to_screen);
+                let arrows = arrows(&painter, grid, axis, coordinate, &|p| to_screen(add_scaled(origin, p, 1000.0)));
                 crate::scenario::publish_count("multiphysics:model_vectors_drawn", arrows as f64);
             }
             if let Some(pos) = clicked {
@@ -437,7 +612,7 @@ fn arrows(
     grid: &BoxGrid,
     axis: usize,
     coordinate: f64,
-    origin: [f64; 3],
+    // A point in the case (m) on screen.
     to_screen: &dyn Fn([f64; 3]) -> Option<egui::Pos2>,
 ) -> usize {
     let Some(field) = vector_field(grid) else { return 0 };
@@ -469,7 +644,7 @@ fn arrows(
             continue;
         }
         let tip = add_scaled(centre, *v, size * room / largest);
-        let (Some(a), Some(b)) = (to_screen(add_scaled(origin, centre, 1000.0)), to_screen(add_scaled(origin, tip, 1000.0))) else { continue };
+        let (Some(a), Some(b)) = (to_screen(centre), to_screen(tip)) else { continue };
         let along = b - a;
         let pixels = along.length();
         if pixels < 1.0 {

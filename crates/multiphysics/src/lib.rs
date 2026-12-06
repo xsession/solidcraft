@@ -29,6 +29,7 @@ pub mod grouping;
 pub mod mesh_diagnostics;
 pub mod model;
 pub mod modules;
+pub mod motion;
 mod obstacles;
 pub mod parts;
 pub mod report;
@@ -56,6 +57,8 @@ pub const MAX_CASE_BYTES: usize = 2 * 1024 * 1024;
 pub const MAX_ARTIFACT_BYTES: usize = 8 * 1024 * 1024;
 pub const MAX_RUN_BYTES: usize = 16 * 1024 * 1024;
 pub const MAX_ARTIFACTS: usize = 128;
+/// The most capability names a run's producer may list (the companion lists 33 in 0.19.0).
+pub const MAX_CAPABILITIES: usize = 64;
 const MAX_PROJECT_BYTES: usize = 64 * 1024 * 1024;
 const MAX_DEPTH: usize = 32;
 const MAX_NODES: usize = 200_000;
@@ -710,7 +713,7 @@ pub fn validate_producer(manifest: &Value, input_case: &Value) -> Result<()> {
     }
     let capabilities = match manifest.get("capabilities") {
         None => None,
-        Some(Value::Array(values)) if values.len() <= 32 => {
+        Some(Value::Array(values)) if values.len() <= MAX_CAPABILITIES => {
             let mut names = BTreeSet::new();
             for value in values {
                 let name = value.as_str().ok_or_else(|| Error::Invalid("producer capability must be text".into()))?;
@@ -721,7 +724,7 @@ pub fn validate_producer(manifest: &Value, input_case: &Value) -> Result<()> {
             }
             Some(names)
         }
-        Some(_) => return Err(Error::Invalid("producer capabilities must be an array of at most 32 names".into())),
+        Some(_) => return Err(Error::Invalid(format!("producer capabilities must be an array of at most {MAX_CAPABILITIES} names"))),
     };
     for requirement in airflow::requirements(input_case) {
         let version_ok = version.is_some_and(|version| requirement.versions.contains(&version));

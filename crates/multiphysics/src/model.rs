@@ -15,8 +15,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
-use crate::case_scene::{self, ImportOptions, PATCHES, Representation, RoleInput};
+use crate::case_scene::{self, ImportOptions, PATCHES, Representation, RoleInput, index3};
 use crate::{Error, Result};
+use serde_json::json;
 
 /// The finest mesh level, and the one that gives the automatic cell size.
 pub const MAX_MESH_LEVEL: u8 = 7;
@@ -540,6 +541,13 @@ pub struct ModelRotating {
     /// designs save unchanged.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub radii_mm: Option<[f64; 2]>,
+    /// Move the parts through the air step by step, a transient run whose wakes and vortices
+    /// travel through the still air around the rotor, instead of standing them still in a
+    /// turning frame (companion `turning_parts_v1`). Such a run solves the flow alone, with a
+    /// turbulence model (LES) and a series of frames for playback; heat needs the frame.
+    /// Omitted when off, so older designs save unchanged.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub turning: bool,
 }
 
 /// A body of the design taken as a porous zone: the cells whose centres lie in its exact box
@@ -1861,6 +1869,9 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
     if link.analysis == Analysis::Internal && placed.is_empty() {
         notes.push("no face has a condition, so the fluid is sealed in; give an inlet and an outlet".into());
     }
+    if link.rotating.iter().any(|r| r.turning) {
+        turn_parts(&mut case, link, volume.fluid_cells, &mut notes)?;
+    }
     let issues = crate::validate_case(&case).err().map(|e| vec![e.to_string()]).unwrap_or_default();
     Ok(Built {
         digest: input.digest(stored)?,
@@ -1873,6 +1884,136 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
         notes,
         issues,
     })
+}
+
+/// How far the parts may turn in a step at the region's outer edge, in cells: a part's staircase
+/// then steps at most a cell at a time.
+const TURNING_CELLS_PER_STEP: f64 = 0.5;
+/// The most playback frames a run keeps.
+const MOST_TURNING_FRAMES: u64 = 48;
+/// The bytes a fluid cell takes in the run's last field file (grid and fields, as text), and
+/// one step in its diagnostics: what the run keeps besides the playback frames.
+const FIELD_BYTES_PER_CELL: usize = 450;
+const DIAGNOSTIC_BYTES_PER_STEP: usize = 1_400;
+
+/// Makes the regions that turn their parts move them through the grid: the flow alone (heat
+/// needs the frame), with an LES turbulence model and second-order convection, a step short
+/// enough for the parts to cross at most half a cell, no early stop, and a series of frames
+/// over the last turn for playback, as many as the run's size allows.
+fn turn_parts(case: &mut Value, link: &ModelLink, fluid_cells: usize, notes: &mut Vec<String>) -> Result<()> {
+    let nodes = case_scene::nodes(case)?;
+    let narrowest = nodes.iter().flat_map(|axis| axis.windows(2).map(|w| w[1] - w[0])).fold(f64::INFINITY, f64::min);
+    let porous: Vec<(String, [usize; 3], [usize; 3])> = case
+        .get("porous_blocks")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|b| Some((b["name"].as_str()?.to_owned(), index3(&b["min"])?, index3(&b["max"])?)))
+        .collect();
+    let bodies: Vec<String> =
+        case.get("bodies").and_then(Value::as_array).into_iter().flatten().filter_map(|b| b["name"].as_str().map(str::to_owned)).collect();
+    let mut fastest = 0.0f64;
+    let mut slowest_turn = 0.0f64;
+    let rows = case.get_mut("rotating_regions").and_then(Value::as_array_mut).ok_or_else(|| bad("the case has no rotating regions"))?;
+    for region in link.rotating.iter().filter(|r| r.turning) {
+        let row = rows
+            .iter_mut()
+            .find(|row| row["name"].as_str() == Some(region.name.as_str()))
+            .ok_or_else(|| bad(format!("rotating region {} is not in the case", region.name)))?;
+        let (Some(min), Some(max)) = (index3(&row["min"]), index3(&row["max"])) else {
+            return Err(bad(format!("rotating region {} has no cell range", region.name)));
+        };
+        let point = ["x", "y", "z"].map(|k| row["axis_point"][k].as_f64().unwrap_or(0.0));
+        let axis = usize::from(region.axis);
+        let across = |p: [f64; 3]| -> f64 { (0..3).filter(|a| *a != axis).map(|a| (p[a] - point[a]).powi(2)).sum::<f64>().sqrt() };
+        // The parts: the region's bodies, and porous blocks inside its block (and ring).
+        let mut parts: Vec<String> = region.bodies.iter().map(|b| case_scene::part_name(b)).filter(|name| bodies.contains(name)).collect();
+        for (name, low, high) in &porous {
+            let inside = (0..3).all(|a| min[a] <= low[a] && high[a] <= max[a]);
+            let centre = [0, 1, 2].map(|a| 0.5 * (nodes[a][low[a]] + nodes[a][high[a]]));
+            let ringed = region.radii_mm.is_none_or(|[inner, outer]| (inner / 1000.0..=outer / 1000.0).contains(&across(centre)));
+            if inside && ringed {
+                parts.push(name.clone());
+            }
+        }
+        if parts.is_empty() {
+            return Err(bad(format!("rotating region {}: none of its parts can turn through the grid", region.name)));
+        }
+        // The farthest any part reaches: the ring's outer radius, or the block's far corner.
+        let reach = region.radii_mm.map(|[_, outer]| outer / 1000.0).unwrap_or_else(|| {
+            let corners = (0..8).map(|k| [0, 1, 2].map(|a| nodes[a][if k >> a & 1 == 0 { min[a] } else { max[a] }]));
+            corners.map(across).fold(0.0, f64::max)
+        });
+        let omega = region.rpm.abs() * std::f64::consts::TAU / 60.0;
+        fastest = fastest.max(omega * reach);
+        slowest_turn = slowest_turn.max(60.0 / region.rpm.abs());
+        if let Some(object) = row.as_object_mut() {
+            object.insert("motion".into(), json!("turning"));
+            object.insert("parts".into(), json!(parts));
+        }
+    }
+    let object = case.as_object_mut().ok_or_else(|| bad("the case must be an object"))?;
+    // The flow alone: a moving solid would carry its heat.
+    if object.remove("thermal").is_some() {
+        notes.push("parts that move through the air are solved for the flow alone; for temperatures, turn them in the rotating frame".into());
+        if let Some(blocks) = object.get_mut("porous_blocks").and_then(Value::as_array_mut) {
+            for block in blocks.iter_mut().filter_map(Value::as_object_mut) {
+                block.remove("power_w");
+            }
+        }
+        if let Some(goals) = object.get_mut("goals").and_then(Value::as_array_mut) {
+            let before = goals.len();
+            goals.retain(|g| g["kind"].as_str().is_some_and(|k| !k.contains("temperature") && k != "patch_heat_out" && k != "equation"));
+            if goals.len() < before {
+                notes.push(format!("{} goals on heat (and equations) are left out", before - goals.len()));
+            }
+            if goals.is_empty() {
+                object.remove("goals");
+            }
+        }
+    }
+    // The whole run: a turn has no settled state to stop at.
+    object.remove("goal_control");
+    object.insert("turbulence".into(), json!({"model": "wale"}));
+    let config = object.entry("config").or_insert_with(|| json!({})).as_object_mut().ok_or_else(|| bad("config must be an object"))?;
+    config.insert("bounded_convection".into(), json!(true));
+    let dt = config.get("dt").and_then(Value::as_f64).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1e-2);
+    let steps = case["output"]["steps"].as_u64().unwrap_or(1).max(1);
+    let span = dt * steps as f64;
+    let mut dt = dt;
+    if fastest > 0.0 && fastest * dt > TURNING_CELLS_PER_STEP * narrowest {
+        dt = TURNING_CELLS_PER_STEP * narrowest / fastest;
+    }
+    let cells = case_scene::nodes(case)?.iter().map(|axis| axis.len().saturating_sub(1) as u64).product::<u64>().max(1);
+    let most = crate::MAX_STEPS.min(crate::MAX_WORK / cells).max(1);
+    let mut steps = (span / dt - 1e-9).ceil().max(1.0) as u64;
+    if steps > most {
+        notes.push(format!(
+            "moving the parts at most half a cell a step, the run's step limit ({most} steps) reaches {:.3} s of the {span:.3} s asked for",
+            most as f64 * dt
+        ));
+        steps = most;
+    }
+    case["config"]["dt"] = json!(dt);
+    // Frames over the last turn (or the run's second half, if shorter), as many as fit beside
+    // the last field file, the diagnostics and the manifest (which holds the case).
+    let case_bytes = serde_json::to_string(&*case).map(|s| s.len()).unwrap_or(0);
+    let kept = FIELD_BYTES_PER_CELL * fluid_cells + DIAGNOSTIC_BYTES_PER_STEP * steps as usize + case_bytes + 512 * 1024;
+    let per_frame = fluid_cells * 6 * 2 * 4 / 3 + 256;
+    // Within the run, and within one artifact's limit too.
+    let fit =
+        (crate::MAX_RUN_BYTES.saturating_sub(kept) / per_frame.max(1)).min(crate::MAX_ARTIFACT_BYTES.saturating_sub(64 * 1024) / per_frame.max(1));
+    let window = ((slowest_turn.min(0.5 * steps as f64 * dt)) / dt).floor().max(1.0) as u64;
+    let count = (fit as u64).min(MOST_TURNING_FRAMES).min(window + 1);
+    if count >= 2 {
+        let every = (window / (count - 1)).max(1);
+        let from = steps.saturating_sub(every * (count - 1)).max(1);
+        case["motion_frames"] = json!({"from_step": from, "every_steps": every, "fields": ["velocity_m_per_s", "vorticity_per_s"]});
+    } else {
+        notes.push("the grid is too large to keep frames for playback within the run's size; use larger cells".into());
+    }
+    case["output"] = json!({"steps": steps, "output_interval": steps});
+    Ok(())
 }
 
 #[cfg(test)]
@@ -2576,8 +2717,15 @@ mod tests {
 
         let mut turning = fan.clone();
         turning.internal_fans.clear();
-        turning.rotating =
-            vec![ModelRotating { name: "spin".into(), bodies: vec!["Rotor".into()], axis: 0, rpm: 600.0, margin_cells: 1, radii_mm: None }];
+        turning.rotating = vec![ModelRotating {
+            name: "spin".into(),
+            bodies: vec!["Rotor".into()],
+            axis: 0,
+            rpm: 600.0,
+            margin_cells: 1,
+            radii_mm: None,
+            turning: false,
+        }];
         let built = build(&channel(), &turning, &input).expect("a rotating region");
         let row = &built.case["rotating_regions"][0];
         assert_eq!((row["min"].clone(), row["max"].clone()), (serde_json::json!([9, 2, 2]), serde_json::json!([16, 8, 8])), "{row}");
@@ -2593,6 +2741,33 @@ mod tests {
         assert_eq!(built.case["rotating_regions"][0]["radii"], serde_json::json!([0.004, 0.009]));
         assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "rotating_rings_v1"));
         crate::airflow::validate(&built.case).expect("a valid ring");
+        // Moving through the air: the region turns its body through the grid; the run solves the
+        // flow alone, with LES and second-order convection, the parts crossing at most half a
+        // cell a step, and keeps frames over the last turn for playback.
+        turning.rotating[0].turning = true;
+        let built = build(&channel(), &turning, &input).expect("parts moving through the air");
+        let row = &built.case["rotating_regions"][0];
+        assert_eq!((row["motion"].as_str(), row["parts"].clone()), (Some("turning"), serde_json::json!([case_scene::part_name("Rotor")])), "{row}");
+        assert!(built.case.get("thermal").is_none() && built.case.get("goal_control").is_none());
+        assert_eq!((built.case["turbulence"]["model"].as_str(), built.case["config"]["bounded_convection"].as_bool()), (Some("wale"), Some(true)));
+        let narrowest = case_scene::nodes(&built.case)
+            .expect("nodes")
+            .iter()
+            .flat_map(|a| a.windows(2).map(|w| w[1] - w[0]).collect::<Vec<_>>())
+            .fold(f64::INFINITY, f64::min);
+        let dt = built.case["config"]["dt"].as_f64().unwrap_or(0.0);
+        assert!(dt > 0.0 && dt * omega * 0.009 <= 0.5 * narrowest * (1.0 + 1e-9), "{dt}");
+        let steps = built.case["output"]["steps"].as_u64().unwrap_or(0);
+        let frames = &built.case["motion_frames"];
+        let (from, every) = (frames["from_step"].as_u64().unwrap_or(0), frames["every_steps"].as_u64().unwrap_or(0));
+        // The frames end on the last step and span at most a turn, 0.1 s at 600 rpm.
+        assert!(every > 0 && from >= 1 && (steps - from).is_multiple_of(every), "{frames} of {steps}");
+        assert!((steps - from) as f64 * dt <= 0.1 + 1e-9 && steps - from >= every, "{frames} of {steps}");
+        for capability in ["turning_parts_v1", "les_v1", "bounded_convection_v1", "motion_frames_v1"] {
+            assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == capability), "{capability}");
+        }
+        crate::airflow::validate(&built.case).expect("a valid case of moving parts");
+        turning.rotating[0].turning = false;
         for bad in [[9.0, 4.0], [-1.0, 4.0], [0.0, f64::NAN]] {
             turning.rotating[0].radii_mm = Some(bad);
             assert!(turning.validate().is_err(), "{bad:?}");
