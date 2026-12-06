@@ -199,7 +199,8 @@ fn invalid_obstacle_domains_are_rejected_before_allocation_or_solving() {
     case = blocked_flow();
     case.mesh.dimensions = [usize::MAX, usize::MAX, 2];
     assert!(case.build_mesh().is_err());
-    case.mesh.dimensions = [64, 64, 64];
+    // One more row of cells than the 2^21 a grid with solids may have.
+    case.mesh.dimensions = [129, 128, 128];
     assert!(case.build_mesh().is_err());
     case = blocked_flow();
     case.mesh.xy_shear = 0.1;
@@ -851,6 +852,26 @@ mod conjugate_heat {
             report(&scratch.0.join("c"))["components"][0]["status"],
             "fail"
         );
+    }
+
+    /// A grid with solids past the old 32 768 cells (`large_solid_grids_v1`) runs, and its
+    /// heat leaves with the air as on a small grid.
+    #[test]
+    fn a_grid_with_solids_may_have_more_than_32768_cells() {
+        let scratch = Scratch::new();
+        let mut case = heated_channel(0.01, None);
+        case.mesh.dimensions = [48, 24, 32];
+        case.mesh.lengths = Vec3::new(0.12, 0.02, 0.01);
+        case.obstacles[0].min = [20, 0, 0];
+        case.obstacles[0].max = [28, 8, 32];
+        case.output = PolyOutput { steps: 3, output_interval: 3 };
+        let manifest = Case::CollocatedFlow3d(case).run(&scratch.0).unwrap();
+        assert!(manifest.capabilities.iter().any(|c| c == "large_solid_grids_v1"));
+        let r = report(&scratch.0);
+        assert_eq!(r["components"][0]["name"], "chip");
+        // The linear solve's tolerance on 36 864 cells leaves 1.3e-7.
+        assert!(r["relative_energy_imbalance"].as_f64().unwrap() < 1e-6, "{r}");
+        assert!((r["advected_heat_out_w"].as_f64().unwrap() - 0.01).abs() < 1e-8, "{r}");
     }
 
     #[test]

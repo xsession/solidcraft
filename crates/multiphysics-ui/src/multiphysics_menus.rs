@@ -90,8 +90,8 @@ fn reason(app: &SolveApp, state: &State, study: Option<&Study>, id: &str) -> Opt
         return None;
     }
     let Some(study) = study else { return Some("multiphysics.menu_needs_project") };
-    // A model study keeps its turning parts in its own settings, built or not.
-    if id == "rotating" && study.model.is_some() {
+    // A model study keeps its turning parts and porous bodies in its own settings, built or not.
+    if matches!(id, "rotating" | "porous") && study.model.is_some() {
         return None;
     }
     // Load results also keeps a finished run that is waiting.

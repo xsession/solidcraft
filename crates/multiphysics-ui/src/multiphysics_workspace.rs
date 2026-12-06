@@ -1635,8 +1635,9 @@ pub fn tick(app: &mut SolveApp, ctx: &egui::Context) {
         model_ui::climate_tick(app, &mut state);
         put_state(app, state);
     }
-    if peek(app).is_some_and(|state| state.export_busy() || inspection_busy(state) || !state.model_ui.climate_queue.is_empty() || state.model_ui.climate_watch.is_some())
-        || app.session.multiphysics_jobs().iter().any(|job| matches!(job.state.as_str(), "queued" | "running" | "cancelling"))
+    if peek(app).is_some_and(|state| {
+        state.export_busy() || inspection_busy(state) || !state.model_ui.climate_queue.is_empty() || state.model_ui.climate_watch.is_some()
+    }) || app.session.multiphysics_jobs().iter().any(|job| matches!(job.state.as_str(), "queued" | "running" | "cancelling"))
     {
         ctx.request_repaint_after(std::time::Duration::from_millis(100));
     }
@@ -2775,6 +2776,13 @@ fn results_artifacts(
         {
             state.selected_artifact = index;
         }
+    }
+    // A saved view that plots a temperature plots the run's thermal field, which a flow run with
+    // heat keeps apart from its flow frames.
+    if state.view.wanted_field.as_deref().is_some_and(|field| field.starts_with("temperature"))
+        && let Some(index) = run.artifacts.iter().position(|artifact| artifact.name == "thermal.vtu" && wanted(&artifact.name))
+    {
+        state.selected_artifact = index;
     }
     if !run.artifacts.get(state.selected_artifact).is_some_and(|artifact| wanted(&artifact.name))
         && let Some(index) = run.artifacts.iter().position(|artifact| wanted(&artifact.name))
@@ -4917,6 +4925,33 @@ mod tests {
         assert_eq!(case["goals"][0]["kind"], "solid_max_temperature");
     }
 
+    /// Insert → Porous media in a study of the model opens the model's porous panel, built or
+    /// not, and a picked body is made porous there.
+    #[test]
+    fn porous_media_from_the_insert_menu_opens_the_model_panel() {
+        let mut h = harness();
+        h.app.run("solid.box", json!({"length":100,"width":40,"height":40,"center":[50,20,20],"body_name":"Duct"})).unwrap();
+        h.app.run("solid.box", json!({"length":120,"width":32,"height":32,"center":[50,20,20],"operation":"cut"})).unwrap();
+        h.app.run("solid.box", json!({"length":20,"width":20,"height":20,"center":[50,20,20],"operation":"new","body_name":"Block"})).unwrap();
+        let reply = h.app.run("multiphysics.model.create", json!({"name":"Duct filter","cell_mm":4.0})).unwrap();
+        let id = reply["study"]["id"].as_str().unwrap().to_string();
+        switch(&mut h.app, "multiphysics").unwrap();
+        h.frames(3);
+        h.step(&json!({"click":{"handle":"multiphysics:menu:insert"}})).unwrap();
+        h.frames(2);
+        h.step(&json!({"click":{"handle":"multiphysics:menu:insert:porous"}})).unwrap();
+        h.frames(2);
+        assert!(crate::scenario::rect_of("multiphysics:model_porous_make").is_some(), "{:?}", ws(&mut h.app).error);
+        h.app.session.selection = vec![solidcraft_engine::Sel::Body { name: "Block".into() }];
+        h.frames(2);
+        material_library_text(&mut h, "multiphysics:model_porous_d", "25000");
+        h.step(&json!({"click":{"handle":"multiphysics:model_porous_make"}})).unwrap();
+        h.frames(2);
+        let porous = h.app.session.doc.multiphysics.study(&id).and_then(|s| s.model.clone()).unwrap().porous;
+        assert_eq!(porous.len(), 1, "{:?}", ws(&mut h.app).error);
+        assert_eq!((porous[0].body.as_str(), porous[0].viscous_resistance_per_m2), ("Block", 25000.0));
+    }
+
     /// The plots' range follows its mode: the data's, 2–98 %, around zero, or locked (starting
     /// from the range shown when it was locked).
     #[test]
@@ -5389,6 +5424,38 @@ mod tests {
             h.frames(3);
         }
         h.step(&json!({"click":{"handle":row}})).unwrap();
+        h.frames(3);
+        assert_eq!(ws(&mut h.app).selected_artifact, 2);
+
+        // A saved view that plots a temperature opens the run's thermal field, kept apart from
+        // the flow frames, instead of the final flow frame.
+        let files = ["flow_000000.vtu", "flow_000010.vtu", "thermal.vtu", "manifest.json"];
+        let manifest = json!({
+            "schema":"cfd-solvers-rs/run/1", "rust_port_version":mp::SOLVER_VERSION, "upstream_revision":mp::SOLVER_REVISION,
+            "backend":"native_rust_serial_cpu", "solver":"poisson1d", "complete_clone":false, "execution_completed":true,
+            "linear_solver_converged":null, "steady_state_converged":null, "case":study.case, "metrics":{"wall_time_s":0.01}, "files":files
+        });
+        let artifacts = files
+            .iter()
+            .map(|name| mp::Artifact {
+                name: (*name).into(),
+                text: if *name == "manifest.json" { manifest.to_string() } else { "x,phi\n0,0\n1,0\n".into() },
+            })
+            .collect();
+        let evidence = mp::RunEvidence {
+            id: "heat-run".into(),
+            study_revision: study.revision,
+            case_hash: mp::case_hash(&study.case).unwrap(),
+            input_case: study.case.clone(),
+            manifest,
+            artifacts,
+        };
+        let project = &mut Arc::make_mut(&mut h.app.session.doc).multiphysics;
+        Arc::make_mut(project).attach_evidence(&study.id, evidence).unwrap();
+        let state = ws(&mut h.app);
+        state.selected_run = Some("heat-run".into());
+        state.view.wanted_field = Some("temperature_c".into());
+        shell::select(state, shell::Node::CutPlots);
         h.frames(3);
         assert_eq!(ws(&mut h.app).selected_artifact, 2);
     }

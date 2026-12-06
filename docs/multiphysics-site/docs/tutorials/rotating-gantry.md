@@ -15,6 +15,12 @@ whole-body scanner (a 2 m housing, a 0.74 m bore); it is not any product's desig
     [`tools/ct_gantry_maps.py`](https://github.com/tangency-labs/solidcraft/blob/main/docs/multiphysics-site/tools/ct_gantry_maps.py)
     draws the maps below from two runs.
 
+!!! tip "Watch it built"
+    [`tools/ct_gantry_demo.py`](https://github.com/tangency-labs/solidcraft/blob/main/docs/multiphysics-site/tools/ct_gantry_demo.py)
+    builds this page's gantry and both studies in a running SolidCraft, from nothing to the
+    results, for a screen recording; [Making this site](../reference/making-this-site.md#the-gantry-tutorials-video)
+    says how.
+
 ## The gantry
 
 | Body | What it is | Size | Material | Heat |
@@ -176,6 +182,54 @@ than 0.8 K, the fan's flow by 0.1 %, the air's speed through the cooler by 1.2 %
 ratio by 0.006: the 16 ms step is enough for the parts and the cooler. The hottest air
 was 9 K warmer. It is one cell in the turning rotor's wake at one instant, and the wake moves it
 from step to step, so judge the air by a probe or a plot, not by its single hottest cell.
+
+## A detailed gantry
+
+[`tools/ct_gantry_detailed.py`](https://github.com/tangency-labs/solidcraft/blob/main/docs/multiphysics-site/tools/ct_gantry_detailed.py)
+builds the same gantry with 27 parts in place of 9:
+
+- **The detector** as twelve 80 × 60 mm modules along an arc 640 mm from the axis.
+- **The data acquisition** as three 40 mm boards, 35 mm apart.
+- **The generator** as a high-voltage tank and an inverter.
+- **More on the rotor:** a collimator, a counterweight, a power distribution unit and the rotor's
+  control board.
+- **Still parts in the housing's corners**, outside the turning ring: a drive motor (400 W), a
+  power supply (250 W) and the gantry's controller.
+
+The cooler and the fans are the simple gantry's. It gives off 4 170 W in all. On a grid of 40 × 18 × 40
+cells, still and at 60 rpm:
+
+| Hottest point | Still | 60 rpm | Change |
+|---|---|---|---|
+| Tube casing | 112 °C | 101 °C | −11 K |
+| High-voltage tank | 227 °C | 219 °C | −8 K |
+| Inverter | 275 °C | 270 °C | −6 K |
+| Rotor control board | 171 °C | 163 °C | −8 K |
+| Detector modules | 84–178 °C | 75–175 °C | −1 to −9 K |
+| Drive motor (still) | 1013 °C | 1011 °C | −1 K |
+| Power supply (still) | 642 °C | 641 °C | −1 K |
+| Air, hottest cell | 82 °C | 67 °C | −15 K |
+
+The energy balance closes to 10⁻⁶ W in both runs, and the fans give 0.73 m³/s. The pattern of
+the simple gantry holds: every part on the rotor runs cooler turning. The parts that stand still
+outside the ring gain nothing.
+
+Two of its numbers are not results; they show where a grid of 50 mm cells stops:
+
+- **A part that touches only air hardly sheds its heat.** The air is laminar, and heat crosses
+  from a wall to the first cell's centre by conduction alone, over half a cell: about
+  k / (Δ/2) = 0.026 / 0.025 ≈ 1 W/(m²·K), where a fan-cooled surface gives some 10 to 30. The
+  drive motor's 400 W over its 0.37 m² then needs a rise of some 1 000 K, which is what the run
+  shows. The parts on the rotor fare better only because they touch the aluminium disc, which
+  spreads their heat. Halving the cells doubles that coefficient; it does not make it right.
+- **A board thinner than a cell is taken by the cell it lies in.** The middle data acquisition
+  board (40 mm) lies wholly within one column of cells, and its neighbours each straddle two. It
+  reaches 137 °C and they reach 37 °C, for the same 100 W.
+
+`tools/refine_case.py` splits each cell of an exported case into 2³ (or 3³, 4³) cells, for a run
+of the solver companion on its own beyond the app's 32 768 cells (the companion takes grids with
+parts up to 2 097 152 cells). Split in two along each axis, the detailed gantry has 230 400 cells of 25 mm, and
+each of its 1 006 steps takes some 25 s on one core: some seven hours a run.
 
 ## Make it yours
 

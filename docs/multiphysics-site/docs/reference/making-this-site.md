@@ -79,7 +79,17 @@ python3 tools/climate_demo.py /path/to/universal-weather-node captions.srt
 python3 tools/make_demo_video.py plan.json climate-demo.mp4
 ```
 
-`tools/control.py` is the control-channel client the scripts share. Three things about driving the
+## The gantry tutorial's video
+
+The video of [tutorial 8](../tutorials/rotating-gantry.md) is made the same way, by
+`tools/ct_gantry_demo.py captions.srt`. It builds the gantry's bodies, then the study, the cooler and
+the rotor in their panels, runs the study still and turning, and shows each run's results and a
+cut through the parts. Each run takes some ten minutes. The script also writes
+`captions-waits.json`, the stretches spent waiting for a run, for the plan's `fast` list. With
+`DEMO_QUICK=1` every run is 0.1 s of air: a rehearsal of the clicks, minutes long. It was recorded at one point a pixel
+(SolidCraft started with `WINIT_X11_SCALE_FACTOR=1`); `DEMO_SCALE` gives the script another scale.
+
+`tools/control.py` is the control-channel client the scripts share. Some things about driving the
 window from a script:
 
 - **Handles are in screen points**, not pixels: on a display scaled 1.5 times, a 1920 × 1036 window
@@ -90,6 +100,18 @@ window from a script:
 - **A click needs a frame with the pointer over its control.** `Control.click` moves there, moves
   half a point more and only then presses. Where a click must open something, `Demo.click` takes
   `expect`, the control that should then show, and tries again until it does.
+- **Long lists keep their scroll.** An item of a long menu, or a row of the analysis tree, can be
+  drawn outside its list's visible part. `Gantry.menu_item` and `Gantry.tree` scroll the list until
+  the item lies inside it before clicking.
+- **Keep the screen awake.** The script's input reaches the app through the control channel, not
+  the window system, so the desktop counts the take as idle and blanks the screen. A window on a
+  blanked screen cannot show its frames: each frame waits seconds and is dropped (the app's log
+  says `Dropped frame with error: Timeout`), and clicks are lost. Run
+  `xset dpms force on; xset s reset` every 20 s for the length of the take.
+
+A take that goes wrong only at its end need not be made again: `ct_gantry_demo.py --ending
+<study id> ending.srt` records the turning run's cut and results once more, in the app the take
+left behind, and the plan joins it as a second take after the first one's `until`.
 
 Settings are changed by their commands, with the agent cursor gliding to each one's button, and
 panels are opened by clicking: a panel then shows each value as it is set.

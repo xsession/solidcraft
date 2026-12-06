@@ -489,6 +489,7 @@ impl Case {
                 "closed_air_fill_v1".into(),
                 "skip_initial_frame_v1".into(),
                 "porous_heat_v1".into(),
+                "large_solid_grids_v1".into(),
                 "face_heat_sources_v1".into(),
                 "goals_v3".into(),
                 "partial_cells_v1".into(),

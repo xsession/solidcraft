@@ -1518,6 +1518,12 @@ fn fluid_section(
     false
 }
 
+/// The Porous node of a study of the model (Insert → Porous bodies): its porous section alone.
+pub(super) fn porous_panel(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::Ui) {
+    let Some(link) = study.model.clone() else { return };
+    porous_section(app, state, study, &link, ui);
+}
+
 /// Bodies taken as porous zones (a catalyst brick, a filter): the picked body becomes one with
 /// the typed resistances. True when a change was sent (the study is built again).
 fn porous_section(
@@ -1545,8 +1551,14 @@ fn porous_section(
         });
     }
     let bodies = selected_bodies(app);
-    crate::ui_kit::row(ui, tr("multiphysics.model_porous_d"), |ui| crate::ui_kit::text_field(ui, &mut state.model_ui.porous_d, "1e6"));
-    crate::ui_kit::row(ui, tr("multiphysics.model_porous_c"), |ui| crate::ui_kit::text_field(ui, &mut state.model_ui.porous_c, "0"));
+    let (_, response) = crate::ui_kit::row(ui, tr("multiphysics.model_porous_d"), |ui| {
+        crate::ui_kit::text_field_reserving(ui, &mut state.model_ui.porous_d, "1e6", 0.0)
+    });
+    crate::scenario::publish_target("multiphysics:model_porous_d", response.rect);
+    let (_, response) = crate::ui_kit::row(ui, tr("multiphysics.model_porous_c"), |ui| {
+        crate::ui_kit::text_field_reserving(ui, &mut state.model_ui.porous_c, "0", 0.0)
+    });
+    crate::scenario::publish_target("multiphysics:model_porous_c", response.rect);
     let (_, response) = crate::ui_kit::row(ui, tr("multiphysics.model_porous_power"), |ui| {
         crate::ui_kit::text_field_reserving(ui, &mut state.model_ui.porous_w, tr("multiphysics.model_porous_power_none"), 0.0)
     });

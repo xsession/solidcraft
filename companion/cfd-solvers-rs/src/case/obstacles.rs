@@ -111,6 +111,10 @@ fn fill_sealed_pockets(
     Ok(filled)
 }
 
+/// The most cells a grid with solids may have (`large_solid_grids_v1`; 32 768 before): room for a
+/// detailed device's grid run on its own, still a bound on what a hostile case can allocate.
+pub const MAX_SOLID_GRID_CELLS: usize = 1 << 21;
+
 pub(super) fn layout(
     spec: &PolyMeshSpec,
     obstacles: &[GridObstacle],
@@ -124,8 +128,8 @@ pub(super) fn layout(
     let [nx, ny, nz] = spec.dimensions;
     let count = nx.checked_mul(ny).and_then(|v| v.checked_mul(nz));
     require(
-        count.is_some_and(|n| n > 0 && n <= 32_768),
-        "obstacle grid must contain 1..32768 cells",
+        count.is_some_and(|n| n > 0 && n <= MAX_SOLID_GRID_CELLS),
+        format!("obstacle grid must contain 1..{MAX_SOLID_GRID_CELLS} cells"),
     )?;
     require(
         spec.dimensions.iter().all(|&n| n > 0),

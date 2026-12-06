@@ -14,6 +14,9 @@
 - `skip_initial_frame_v1`, optional `skip_initial_frame` on `collocated_flow3d`: no field file
   for step 0, the starting state. Near the cell limit a frame is some 7 MB, so a run of the start
   and the end with heat came to over 20 MB; without the start it keeps under 16 MiB.
+- `large_solid_grids_v1`: a `collocated_flow3d` grid with obstacles or surface bodies may have up
+  to 2 097 152 cells (it was 32 768), for a detailed device's case run on its own; the app keeps
+  its own 32 768.
 - `porous_heat_v1`, optional `power_w` on a porous block: heat given to the air in its cells, by
   volume, for a finned heat exchanger (an oil cooler) whose fins are finer than the grid. Needs
   `thermal`. A porous block in a rotating region now resists the air's motion relative to the
