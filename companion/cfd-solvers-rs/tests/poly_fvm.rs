@@ -326,3 +326,94 @@ fn slip_boundaries_and_rhie_chow_are_pressure_sensitive() {
         .collect();
     assert!(flux_divergence_l2(&m, &flux).unwrap() < 1e-13);
 }
+
+/// A lid-driven box with an open side: the same steps with the diagonal and the multigrid
+/// pressure preconditioner give the same flow, the multigrid one in far fewer iterations.
+#[test]
+fn multigrid_pressure_preconditioner_matches_jacobi_in_fewer_iterations() {
+    let run = |kind, fixed: bool| {
+        let m = make_cartesian_hexa_mesh(24, 24, 6, 1.0, 1.0, 0.25).unwrap();
+        let mut s = CollocatedIncompressible::new(
+            m,
+            CollocatedIncompressibleConfig {
+                pressure_tolerance: 1e-10,
+                pressure_iterations: 4000,
+                // Relative to the flow through the cells, as the studies solve it.
+                piso_neighbour_update: true,
+                // One solve a step: the step's report then gives its iterations.
+                pressure_correctors: 1,
+                nonorthogonal_correctors: 0,
+                pressure_preconditioner: kind,
+                ..Default::default()
+            },
+        )
+        .unwrap();
+        for name in ["left", "bottom", "front", "back"] {
+            s.set_velocity_boundary(name, VelocityBoundaryType::FixedValue, Vec3::ZERO).unwrap();
+        }
+        s.set_velocity_boundary("top", VelocityBoundaryType::FixedValue, Vec3::new(1.0, 0.0, 0.0)).unwrap();
+        if fixed {
+            s.set_pressure_boundary("right", PressureBoundaryType::FixedValue, 0.0).unwrap();
+        } else {
+            s.set_velocity_boundary("right", VelocityBoundaryType::FixedValue, Vec3::ZERO).unwrap();
+        }
+        let mut iterations = 0;
+        for _ in 0..3 {
+            let info = s.step_piso().unwrap();
+            assert!(info.pressure.converged, "{kind:?}");
+            iterations = iterations.max(info.pressure.iterations);
+        }
+        (s.velocity().to_vec(), iterations)
+    };
+    for fixed in [true, false] {
+        let (uj, nj) = run(PressurePreconditionerKind::Jacobi, fixed);
+        let (um, nm) = run(PressurePreconditionerKind::Multigrid, fixed);
+        let worst = uj.iter().zip(&um).map(|(a, b)| (*a - *b).norm()).fold(0.0, f64::max);
+        assert!(worst < 1e-8, "fixed {fixed}: {worst}");
+        assert!(nm > 0 && 4 * nm < nj, "fixed {fixed}: {nm} against {nj}");
+    }
+}
+
+/// The cycle is a symmetric positive definite operator, as conjugate gradients needs, and
+/// refuses coefficients it cannot use instead of failing later.
+#[test]
+fn multigrid_cycle_is_symmetric_positive_and_refuses_bad_coefficients() {
+    use cfd_solvers::core::Preconditioner;
+    let m = make_cartesian_hexa_mesh(12, 10, 7, 1.2, 1.0, 0.7).unwrap();
+    let coefficients: Vec<f64> = m
+        .faces()
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            if f.neighbour.is_some() {
+                // Coefficients over three orders of magnitude, like air next to a turning part.
+                10f64.powi((i % 4) as i32 - 2)
+            } else if f.center.x < 1e-9 {
+                1.0
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    let mg = PressureMultigrid::new(&m, &coefficients).unwrap();
+    assert!(mg.level_count() >= 3, "{}", mg.level_count());
+    let n = m.cell_count();
+    let a: Vec<f64> = (0..n).map(|i| ((i * 37 % 101) as f64 - 50.0) / 50.0).collect();
+    let b: Vec<f64> = (0..n).map(|i| ((i * 61 % 89) as f64 - 44.0) / 44.0).collect();
+    let (mut za, mut zb) = (vec![0.0; n], vec![0.0; n]);
+    mg.apply(&a, &mut za).unwrap();
+    mg.apply(&b, &mut zb).unwrap();
+    let dot = |x: &[f64], y: &[f64]| x.iter().zip(y).map(|(p, q)| p * q).sum::<f64>();
+    let (ab, ba) = (dot(&a, &zb), dot(&b, &za));
+    assert!((ab - ba).abs() <= 1e-9 * ab.abs().max(1.0), "{ab} {ba}");
+    assert!(dot(&a, &za) > 0.0 && dot(&b, &zb) > 0.0);
+    assert!(mg.apply(&a[1..], &mut za).is_err());
+    let mut bad = coefficients.clone();
+    bad[3] = f64::NAN;
+    assert!(PressureMultigrid::new(&m, &bad).is_err());
+    assert!(PressureMultigrid::new(&m, &coefficients[1..]).is_err());
+    // Nothing coupled at all: the cycle leaves the cells alone instead of dividing by zero.
+    let none = PressureMultigrid::new(&m, &vec![0.0; m.face_count()]).unwrap();
+    none.apply(&a, &mut za).unwrap();
+    assert!(za.iter().all(|v| *v == 0.0));
+}

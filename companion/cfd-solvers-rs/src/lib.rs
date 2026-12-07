@@ -71,16 +71,19 @@ pub(crate) fn require(ok: bool, message: impl Into<String>) -> Result<()> {
         Err(SolverError::InvalidInput(message.into()))
     }
 }
+// Both run on every face and cell of a flow step: build the message only when the check fails.
 pub(crate) fn positive(x: f64, name: &str) -> Result<()> {
-    require(
-        x.is_finite() && x > 0.0,
-        format!("{name} must be positive and finite"),
-    )
+    if x.is_finite() && x > 0.0 {
+        Ok(())
+    } else {
+        Err(SolverError::InvalidInput(format!("{name} must be positive and finite")))
+    }
 }
 pub(crate) fn finite_slice(x: &[f64], name: &str) -> Result<()> {
-    require(
-        x.iter().all(|v| v.is_finite()),
-        format!("{name} contains nonfinite values"),
-    )
+    if x.iter().all(|v| v.is_finite()) {
+        Ok(())
+    } else {
+        Err(SolverError::InvalidInput(format!("{name} contains nonfinite values")))
+    }
 }
 pub const UPSTREAM_REVISION: &str = "7cceaaaddafaf2515e01a86406e13d6037fdbf9a";

@@ -135,6 +135,9 @@ pub const LES: Requirement = Requirement { capability: "les_v1", versions: &["0.
 pub const BOUNDED_CONVECTION: Requirement = Requirement { capability: "bounded_convection_v1", versions: &["0.19.0"] };
 /// A compact series of frames for playback (`motion_frames`, `flow_motion.json`).
 pub const MOTION_FRAMES: Requirement = Requirement { capability: "motion_frames_v1", versions: &["0.19.0"] };
+/// The pressure equation preconditioned by the built-in multigrid cycle
+/// (`config.pressure_preconditioner` `multigrid`).
+pub const MULTIGRID_PRESSURE: Requirement = Requirement { capability: "multigrid_pressure_v1", versions: &["0.19.0"] };
 /// Air no open side of the domain reaches is filled (`mesh.open_sides`).
 pub const CLOSED_AIR_FILL: Requirement = Requirement { capability: "closed_air_fill_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
@@ -280,6 +283,9 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     }
     if case.pointer("/mesh/open_sides").and_then(Value::as_array).is_some_and(|sides| !sides.is_empty()) {
         out.push(CLOSED_AIR_FILL);
+    }
+    if case.pointer("/config/pressure_preconditioner").and_then(Value::as_str) == Some("multigrid") {
+        out.push(MULTIGRID_PRESSURE);
     }
     if case.pointer("/config/piso_neighbour_update").and_then(Value::as_bool) == Some(true) {
         out.push(PISO_UPDATE);

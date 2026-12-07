@@ -1,5 +1,5 @@
-use super::{decompose_face_area, Face, PolyMesh};
-use crate::{core::Vec3, finite_slice, positive, require, Result};
+use super::{decompose_face_area, PolyMesh};
+use crate::{core::Vec3, finite_slice, positive, require, Result, SolverError};
 pub(crate) fn scalar_sizes(m: &PolyMesh, v: &[f64], b: &[f64]) -> Result<()> {
     require(
         v.len() == m.cell_count() && (b.is_empty() || b.len() == m.face_count()),
@@ -16,27 +16,30 @@ pub(crate) fn vector_sizes(m: &PolyMesh, v: &[Vec3], b: &[Vec3]) -> Result<()> {
         "FVM vector sizes/values",
     )
 }
-pub(crate) fn interpolation_weight(m: &PolyMesh, f: Face) -> Result<f64> {
-    let Some(n) = f.neighbour else {
-        return Ok(1.0);
-    };
-    let dof = (f.center - m.cells()[f.owner].center).norm();
-    let dnf = (m.cells()[n].center - f.center).norm();
-    positive(dof + dnf, "face interpolation distance")?;
-    Ok(dnf / (dof + dnf))
+pub(crate) fn interpolation_weight(m: &PolyMesh, fi: usize) -> Result<f64> {
+    let w = m.interpolation_weight(fi);
+    if w.is_finite() {
+        Ok(w)
+    } else {
+        Err(SolverError::InvalidInput(
+            "face interpolation distance must be positive and finite".into(),
+        ))
+    }
 }
-pub(crate) fn linear_scalar(m: &PolyMesh, f: Face, v: &[f64]) -> Result<f64> {
+pub(crate) fn linear_scalar(m: &PolyMesh, fi: usize, v: &[f64]) -> Result<f64> {
+    let f = m.faces()[fi];
     let Some(n) = f.neighbour else {
         return Ok(v[f.owner]);
     };
-    let w = interpolation_weight(m, f)?;
+    let w = interpolation_weight(m, fi)?;
     Ok(w * v[f.owner] + (1.0 - w) * v[n])
 }
-pub(crate) fn linear_vector(m: &PolyMesh, f: Face, v: &[Vec3]) -> Result<Vec3> {
+pub(crate) fn linear_vector(m: &PolyMesh, fi: usize, v: &[Vec3]) -> Result<Vec3> {
+    let f = m.faces()[fi];
     let Some(n) = f.neighbour else {
         return Ok(v[f.owner]);
     };
-    let w = interpolation_weight(m, f)?;
+    let w = interpolation_weight(m, fi)?;
     Ok(v[f.owner] * w + v[n] * (1.0 - w))
 }
 pub fn gauss_gradient_scalar(m: &PolyMesh, v: &[f64], b: &[f64]) -> Result<Vec<Vec3>> {
@@ -59,7 +62,7 @@ pub fn gauss_gradient_scalar_into(
             let value = if f.boundary() && !b.is_empty() {
                 b[fi]
             } else {
-                linear_scalar(m, f, v)?
+                linear_scalar(m, fi, v)?
             };
             sum += f.outward_area(c) * value;
         }
@@ -77,7 +80,7 @@ pub fn gauss_divergence_vector(m: &PolyMesh, v: &[Vec3], b: &[Vec3]) -> Result<V
             let value = if f.boundary() && !b.is_empty() {
                 b[fi]
             } else {
-                linear_vector(m, f, v)?
+                linear_vector(m, fi, v)?
             };
             sum += value.dot(f.outward_area(c));
         }
@@ -168,7 +171,7 @@ pub fn least_squares_gradient_scalar_into(
 ) -> Result<()> {
     scalar_sizes(m, v, b)?;
     require(r.len() == m.cell_count(), "least-squares output size")?;
-    for (c, out) in r.iter_mut().enumerate() {
+    crate::core::parallel_fill(r, |c, out| {
         let mut a = [[0.0; 3]; 3];
         let mut rhs = [0.0; 3];
         let center = m.cells()[c].center;
@@ -196,7 +199,7 @@ pub fn least_squares_gradient_scalar_into(
             }
         }
         *out = weighted_gradient_solve(a, rhs);
-    }
+    });
     require(r.iter().all(|v| v.is_finite()), "gradient became nonfinite")
 }
 pub fn corrected_face_normal_gradient_scalar(

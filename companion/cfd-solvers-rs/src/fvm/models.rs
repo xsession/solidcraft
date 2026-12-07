@@ -6,10 +6,13 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 fn nonnegative(v: f64, name: &str) -> Result<()> {
-    require(
-        v.is_finite() && v >= 0.0,
-        format!("{name} must be nonnegative and finite"),
-    )
+    if v.is_finite() && v >= 0.0 {
+        Ok(())
+    } else {
+        Err(SolverError::InvalidInput(format!(
+            "{name} must be nonnegative and finite"
+        )))
+    }
 }
 pub fn spalart_allmaras_eddy_viscosity(nu: f64, nu_tilde: f64, cv1: f64) -> Result<f64> {
     positive(nu, "molecular viscosity")?;

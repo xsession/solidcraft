@@ -501,6 +501,7 @@ impl Case {
                 "les_v1".into(),
                 "motion_frames_v1".into(),
                 "turning_parts_v1".into(),
+                "multigrid_pressure_v1".into(),
             ],
             complete_clone: false,
             execution_completed: false,

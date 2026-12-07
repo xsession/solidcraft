@@ -134,6 +134,18 @@ pub fn parallel_for(count: usize, f: impl Fn(usize) + Sync + Send) {
     (0..count).for_each(f);
 }
 
+/// `f(i, &mut out[i])` for every entry, on several threads when it pays. Each entry is
+/// computed on its own, so the result is the same on any number of threads.
+pub fn parallel_fill<T: Send>(out: &mut [T], f: impl Fn(usize, &mut T) + Sync + Send) {
+    #[cfg(feature = "parallel")]
+    if cpu_parallel_worthwhile(out.len()) {
+        use rayon::prelude::*;
+        out.par_iter_mut().enumerate().for_each(|(i, v)| f(i, v));
+        return;
+    }
+    out.iter_mut().enumerate().for_each(|(i, v)| f(i, v));
+}
+
 /// Serial sums are bit-identical to upstream's serial build; parallel sums reorder additions.
 pub fn parallel_sum(count: usize, f: impl Fn(usize) -> f64 + Sync + Send) -> f64 {
     #[cfg(feature = "parallel")]

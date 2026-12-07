@@ -260,7 +260,7 @@ pub fn enclosure_case(spec: &EnclosureSpec) -> Result<(Value, WizardReport)> {
         "solver": "collocated_flow3d",
         "method": "piso",
         "mesh": {"dimensions": dims, "lengths": {"x": size[0], "y": size[1], "z": size[2]}},
-        "config": {"density": AIR_DENSITY, "kinematic_viscosity": AIR_NU, "pressure_preconditioner": "jacobi",
+        "config": {"density": AIR_DENSITY, "kinematic_viscosity": AIR_NU, "pressure_preconditioner": "multigrid",
             "pressure_iterations": 4000, "pressure_tolerance": 1e-13},
     });
     let h_min = cell.iter().cloned().fold(f64::MAX, f64::min);

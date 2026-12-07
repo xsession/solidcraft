@@ -923,7 +923,7 @@ mod enclosure_wizard {
         let (case, report) = enclosure_case(&fan_spec()).expect("wizard");
         validate_case(&case).expect("admissible");
         let names: Vec<_> = airflow::requirements(&case).iter().map(|r| r.capability).collect();
-        assert_eq!(names, ["grid_obstacles_v1", "fan_curve_v1", "porous_blocks_v1", "conjugate_heat_v1", "goals_v1"]);
+        assert_eq!(names, ["grid_obstacles_v1", "fan_curve_v1", "porous_blocks_v1", "conjugate_heat_v1", "goals_v1", "multigrid_pressure_v1"]);
         let cells: u64 = report.dimensions.iter().product();
         assert!((2_000..=8_000).contains(&cells), "{report:?}");
         // Time step respects both Courant 0.5 at the fan's free-delivery speed and diffusion 0.05.

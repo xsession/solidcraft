@@ -15,6 +15,8 @@ pub enum PressurePreconditionerKind {
     None,
     Jacobi,
     ExternalAmg,
+    /// The built-in aggregation multigrid V-cycle ([`PressureMultigrid`]).
+    Multigrid,
 }
 #[derive(Clone, Copy, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
@@ -174,6 +176,9 @@ pub struct CollocatedIncompressible<'a> {
     /// diffusion; empty: none.
     eddy_viscosity: Vec<f64>,
     amg: Option<Box<AmgCycle<'a>>>,
+    /// The multigrid hierarchy and the face coefficients it was built for: the correctors
+    /// of one step share their coefficients, so they share one hierarchy.
+    multigrid: Option<(Vec<f64>, PressureMultigrid)>,
     momentum_results: [IterativeSolverResult; 3],
     time: f64,
     steps: usize,
@@ -248,6 +253,7 @@ impl<'a> CollocatedIncompressible<'a> {
             drag_target: vec![Vec3::ZERO; n],
             eddy_viscosity: Vec::new(),
             amg: None,
+            multigrid: None,
             momentum_results: [empty_result(); 3],
             time: 0.0,
             steps: 0,
@@ -746,26 +752,41 @@ impl<'a> CollocatedIncompressible<'a> {
                 continue;
             }
             let geom = decompose_face_area(m, fi)?;
-            let mobility = linear_scalar(m, f, &self.pressure_mobility)?;
+            let mobility = linear_scalar(m, fi, &self.pressure_mobility)?;
             let gf = if f.boundary() {
                 g[f.owner]
             } else {
-                linear_vector(m, f, &g)?
+                linear_vector(m, fi, &g)?
             };
             *r = mobility * gf.dot(geom.nonorthogonal_area);
         }
         Ok(out)
+    }
+    /// The diagonal of the pressure operator as a Jacobi preconditioner.
+    fn pressure_jacobi(&self) -> Result<JacobiPreconditioner> {
+        let m = &self.mesh;
+        let d: Vec<_> = (0..m.cell_count())
+            .map(|c| {
+                m.cell_faces()[c]
+                    .iter()
+                    .map(|&fi| self.pressure_face_coefficient[fi])
+                    .sum()
+            })
+            .collect();
+        JacobiPreconditioner::new(&d, 1e-30)
     }
     fn pressure_action(&self, x: &[f64], out: &mut [f64]) -> Result<()> {
         require(
             x.len() == self.mesh.cell_count() && out.len() == x.len(),
             "pressure action size",
         )?;
-        for (c, r) in out.iter_mut().enumerate() {
+        // Only the mesh and the coefficients go to the threads.
+        let (mesh, coefficients) = (&self.mesh, &self.pressure_face_coefficient);
+        crate::core::parallel_fill(out, |c, r| {
             let mut sum = 0.0;
-            for &fi in &self.mesh.cell_faces()[c] {
-                let f = self.mesh.faces()[fi];
-                let coeff = self.pressure_face_coefficient[fi];
+            for &fi in &mesh.cell_faces()[c] {
+                let f = mesh.faces()[fi];
+                let coeff = coefficients[fi];
                 if coeff <= 0.0 {
                     continue;
                 }
@@ -777,7 +798,7 @@ impl<'a> CollocatedIncompressible<'a> {
                 }
             }
             *r = sum;
-        }
+        });
         Ok(())
     }
     fn correct_pressure(&mut self, relaxation: f64) -> Result<(IterativeSolverResult, usize)> {
@@ -789,9 +810,18 @@ impl<'a> CollocatedIncompressible<'a> {
             }) {
                 0.0
             } else {
-                linear_scalar(m, f, &self.pressure_mobility)?
+                linear_scalar(m, fi, &self.pressure_mobility)?
                     * decompose_face_area(m, fi)?.orthogonal_metric
             };
+        }
+        if self.config.pressure_preconditioner == PressurePreconditionerKind::Multigrid
+            && self
+                .multigrid
+                .as_ref()
+                .is_none_or(|(built, _)| *built != self.pressure_face_coefficient)
+        {
+            let multigrid = PressureMultigrid::new(m, &self.pressure_face_coefficient)?;
+            self.multigrid = Some((self.pressure_face_coefficient.clone(), multigrid));
         }
         let hb = boundary_velocity_values_with(m, &self.h_by_a, &self.velocity_boundary, &self.profiles)?;
         let mut phi_h = face_flux_from_velocity(m, &self.h_by_a, &hb)?;
@@ -858,15 +888,7 @@ impl<'a> CollocatedIncompressible<'a> {
                     controls,
                 )?,
                 PressurePreconditionerKind::Jacobi => {
-                    let d: Vec<_> = (0..m.cell_count())
-                        .map(|c| {
-                            m.cell_faces()[c]
-                                .iter()
-                                .map(|&fi| self.pressure_face_coefficient[fi])
-                                .sum()
-                        })
-                        .collect();
-                    let jacobi = JacobiPreconditioner::new(&d, 1e-30)?;
+                    let jacobi = self.pressure_jacobi()?;
                     preconditioned_conjugate_gradient(
                         &rhs,
                         &mut p,
@@ -874,6 +896,36 @@ impl<'a> CollocatedIncompressible<'a> {
                         &jacobi,
                         controls,
                     )?
+                }
+                PressurePreconditionerKind::Multigrid => {
+                    let start = p.clone();
+                    let (_, multigrid) = self.multigrid.as_ref().ok_or_else(|| {
+                        SolverError::InvalidInput("pressure multigrid was not built".into())
+                    })?;
+                    // The hierarchy's fine level is this operator in compact rows: the
+                    // product is cheaper there than through the faces.
+                    let r = preconditioned_conjugate_gradient(
+                        &rhs,
+                        &mut p,
+                        |x, out| multigrid.apply_operator(x, out),
+                        multigrid,
+                        controls,
+                    )?;
+                    if r.converged {
+                        r
+                    } else {
+                        // Should the cycle not converge on some unusual operator, the diagonal
+                        // preconditioner is slower but no less reliable than before.
+                        p.copy_from_slice(&start);
+                        let jacobi = self.pressure_jacobi()?;
+                        preconditioned_conjugate_gradient(
+                            &rhs,
+                            &mut p,
+                            |x, out| self.pressure_action(x, out),
+                            &jacobi,
+                            controls,
+                        )?
+                    }
                 }
                 PressurePreconditionerKind::ExternalAmg => {
                     let cycle = self.amg.as_ref().ok_or_else(|| {
@@ -965,7 +1017,7 @@ impl<'a> CollocatedIncompressible<'a> {
         if f.boundary() {
             Ok(self.body_acceleration[f.owner])
         } else {
-            linear_vector(m, f, &self.body_acceleration)
+            linear_vector(m, fi, &self.body_acceleration)
         }
     }
     /// Balanced-force face flux of the body force, d_f (a_f · S), on pressure-driven faces.
@@ -977,7 +1029,7 @@ impl<'a> CollocatedIncompressible<'a> {
                 continue;
             }
             let f = m.faces()[fi];
-            let mobility = linear_scalar(m, f, &self.pressure_mobility)?;
+            let mobility = linear_scalar(m, fi, &self.pressure_mobility)?;
             *slot = mobility * self.face_body_force(fi)?.dot(f.area);
         }
         Ok(out)

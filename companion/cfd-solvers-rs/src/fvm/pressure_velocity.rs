@@ -241,14 +241,14 @@ pub fn rhie_chow_face_flux_with(
         let hf = if f.boundary() {
             hb[fi]
         } else {
-            linear_vector(m, f, h)?
+            linear_vector(m, fi, h)?
         };
-        let d = linear_scalar(m, f, mobility)?;
+        let d = linear_scalar(m, fi, mobility)?;
         let mut pressure_flux = 0.0;
         if let Some(n) = f.neighbour {
             pressure_flux = d * geom.orthogonal_metric * (p[n] - p[f.owner]);
             if include_nonorthogonal {
-                pressure_flux += d * linear_vector(m, f, &gp)?.dot(geom.nonorthogonal_area);
+                pressure_flux += d * linear_vector(m, fi, &gp)?.dot(geom.nonorthogonal_area);
             }
         } else if pressure_bc[f.patch.ok_or_else(|| {
             crate::SolverError::InvalidInput("boundary face without patch".into())

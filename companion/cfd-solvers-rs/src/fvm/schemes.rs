@@ -174,7 +174,7 @@ pub fn interpolate_scalar_to_faces_into(
             continue;
         };
         if scheme == FaceInterpolationScheme::Linear {
-            *r = linear_scalar(m, f, v)?;
+            *r = linear_scalar(m, fi, v)?;
             continue;
         }
         let (up, down) = if flux[fi] >= 0.0 {
@@ -255,7 +255,7 @@ pub fn interpolate_vector_to_faces(
                     f.neighbour.unwrap_or(f.owner)
                 }]
             } else {
-                linear_vector(m, f, v)?
+                linear_vector(m, fi, v)?
             };
         }
     } else {

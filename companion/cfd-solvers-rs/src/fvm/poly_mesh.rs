@@ -55,6 +55,10 @@ pub struct PolyMesh {
     patches: Vec<BoundaryPatch>,
     #[serde(skip)]
     cell_faces: Vec<Vec<usize>>,
+    /// Each face's owner weight for linear interpolation, fixed by the grid: computed once
+    /// here instead of on every face visit of every step. NaN on a degenerate internal face.
+    #[serde(skip)]
+    weights: Vec<f64>,
 }
 #[derive(Deserialize)]
 struct RawPolyMesh {
@@ -102,11 +106,28 @@ impl PolyMesh {
                 )?;
             }
         }
+        let weights = faces
+            .iter()
+            .map(|f| match f.neighbour {
+                None => 1.0,
+                Some(n) => {
+                    let dof = (f.center - cells[f.owner].center).norm();
+                    let dnf = (cells[n].center - f.center).norm();
+                    let sum = dof + dnf;
+                    if sum.is_finite() && sum > 0.0 {
+                        dnf / sum
+                    } else {
+                        f64::NAN
+                    }
+                }
+            })
+            .collect();
         Ok(Self {
             cells,
             faces,
             patches,
             cell_faces,
+            weights,
         })
     }
     pub fn cells(&self) -> &[PolyCell] {
@@ -120,6 +141,10 @@ impl PolyMesh {
     }
     pub fn cell_faces(&self) -> &[Vec<usize>] {
         &self.cell_faces
+    }
+    /// The owner weight of face `fi` for linear interpolation (1 on a boundary face).
+    pub(crate) fn interpolation_weight(&self, fi: usize) -> f64 {
+        self.weights.get(fi).copied().unwrap_or(f64::NAN)
     }
     pub fn cell_count(&self) -> usize {
         self.cells.len()

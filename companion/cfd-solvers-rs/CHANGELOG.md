@@ -2,6 +2,17 @@
 
 ## Unreleased
 
+- `multigrid_pressure_v1`, `config.pressure_preconditioner` `multigrid`: conjugate gradients on
+  the pressure equation preconditioned by an aggregation multigrid V-cycle (cells grouped with
+  their strongly coupled neighbours, level by level, Gauss-Seidel sweeps). About ten times fewer
+  iterations than `jacobi` on a study's grid, and the count hardly grows with the grid; should a
+  solve not converge, it is solved again with `jacobi`. The hierarchy is built once for the
+  correctors of a step.
+- Faster flow steps without changing results: face interpolation weights are kept with the
+  mesh instead of being recomputed on every visit, the per-face checks no longer format a
+  message unless they fail, and with `parallel` the pressure operator and the least-squares
+  gradient run on several threads (each cell on its own, so any number of threads gives the
+  same result).
 - `turning_parts_v1`, optional `motion: "turning"` and `parts` on a rotating region: the named
   surface bodies and porous blocks move through the grid step by step instead of standing still
   in a turning frame. Each step turns a body's triangles to Ω·t and holds the cells inside the
