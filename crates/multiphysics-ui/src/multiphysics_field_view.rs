@@ -10,7 +10,7 @@ use std::fmt;
 use std::sync::Arc;
 
 use egui::{Align2, FontId, Pos2, Sense, Shape, Stroke};
-use solidcore_record::Vec3;
+use solidcraft_engine::kernel::api::record::Vec3;
 use solidcraft_engine::multiphysics::vtk::{BoxGrid, SliceCell3d};
 use solidcraft_theme::Tokens;
 use solidcraft_viewport::vec::Bounds;

@@ -188,36 +188,17 @@ pub(super) fn pick(ui: &egui::Ui, body: &str) -> PartAction {
 }
 
 /// The part's context menu: on the selection when the part is in it, otherwise on the part.
-pub(super) fn menu(app: &SolveApp, ui: &mut egui::Ui, body: &str, actions: &mut Vec<PartAction>) {
+pub(super) fn menu(app: &SolveApp, m: &mut super::shell::MenuRows<PartAction>, body: &str) {
     let chosen = selected(app);
     let bodies = if chosen.iter().any(|b| b == body) { chosen } else { vec![body.to_string()] };
-    let item = |ui: &mut egui::Ui, key: &str| {
-        let picked = crate::ui_kit::button(ui, tr(key), crate::ui_kit::Button::Ghost).clicked();
-        if picked {
-            ui.close();
-        }
-        picked
-    };
-    if item(ui, "multiphysics.parts_select") {
-        actions.push(PartAction::Pick { body: body.to_string(), add: false });
-    }
-    if item(ui, "multiphysics.parts_hide") {
-        actions.push(PartAction::Hide(bodies.clone()));
-    }
-    if item(ui, "multiphysics.parts_isolate") {
-        actions.push(PartAction::Isolate(bodies.clone()));
-    }
+    m.row("multiphysics.parts_select", PartAction::Pick { body: body.to_string(), add: false });
+    m.row("multiphysics.parts_hide", PartAction::Hide(bodies.clone()));
+    m.row("multiphysics.parts_isolate", PartAction::Isolate(bodies.clone()));
     let all_ghosted = bodies.iter().all(|b| ghosted(app, b));
-    if item(ui, if all_ghosted { "multiphysics.parts_solid" } else { "multiphysics.parts_ghost" }) {
-        actions.push(PartAction::Ghost(bodies, !all_ghosted));
-    }
-    ui.separator();
-    if item(ui, "multiphysics.parts_show_all") {
-        actions.push(PartAction::ShowAll);
-    }
-    if item(ui, "multiphysics.parts_solid_all") {
-        actions.push(PartAction::SolidAll);
-    }
+    m.row(if all_ghosted { "multiphysics.parts_solid" } else { "multiphysics.parts_ghost" }, PartAction::Ghost(bodies, !all_ghosted));
+    m.sep();
+    m.row("multiphysics.parts_show_all", PartAction::ShowAll);
+    m.row("multiphysics.parts_solid_all", PartAction::SolidAll);
 }
 
 /// Do `action` through the commands, so it is the same from the tree, the table and a script.
@@ -371,7 +352,7 @@ pub(super) fn panel(app: &mut SolveApp, state: &mut State, study: &Study, ui: &m
                 if response.clicked() {
                     actions.push(pick(ui, body));
                 }
-                crate::ui_kit::Menu::context(&response, |ui| menu(app, ui, body, &mut actions));
+                super::shell::context_menu(&response, &mut actions, |m| menu(app, m, body));
                 ui.monospace(format!("{:.2}", row["power_w"].as_f64().unwrap_or(0.0)));
                 ui.monospace(celsius(row["limit_k"].as_f64()));
                 ui.monospace(celsius(row["result"]["max_temperature_k"].as_f64()));

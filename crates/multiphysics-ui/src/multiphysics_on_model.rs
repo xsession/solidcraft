@@ -6,7 +6,7 @@
 //! lands, never to decide the model.
 
 use serde_json::json;
-use solidcore_record::Vec3;
+use solidcraft_engine::kernel::api::record::Vec3;
 use solidcraft_engine::multiphysics::vtk::BoxGrid;
 use solidcraft_theme::Tokens;
 

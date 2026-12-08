@@ -126,7 +126,8 @@ fn input(session: &Session, link: &ModelLink) -> Result<ModelInput> {
             let found = match made {
                 Some(made) => made,
                 None => {
-                    let points: Vec<solidcore_record::Vec3> = centroids.into_iter().map(|p| solidcore_record::Vec3::new(p[0], p[1], p[2])).collect();
+                    let points: Vec<solidcraft_kernel::api::record::Vec3> =
+                        centroids.into_iter().map(|p| solidcraft_kernel::api::record::Vec3::new(p[0], p[1], p[2])).collect();
                     body.body.nearest_faces(&points).ok_or_else(|| bad("bodies", format!("{} has no exact faces", body.name)))?
                 }
             };
@@ -379,7 +380,7 @@ fn pick_face(session: &Session, link: &ModelLink, pick: ModelFacePick) -> Result
             }
             let (distance, index) = body
                 .body
-                .nearest_face(solidcore_record::Vec3::new(p[0], p[1], p[2]))
+                .nearest_face(solidcraft_kernel::api::record::Vec3::new(p[0], p[1], p[2]))
                 .ok_or_else(|| bad("face", format!("{} has no faces to pick", body.name)))?;
             let reach = (body.body.size() * 0.01).max(0.01);
             if distance > reach {
@@ -747,8 +748,9 @@ fn off_face(session: &Session, pick: &ModelFacePick, step_mm: f64) -> Result<[f6
         return Err(bad("face", "the point must be finite"));
     }
     let probe = (body.body.size() * 1e-4).max(1e-4);
-    let outside =
-        |q: [f64; 3]| matches!(body.body.classify_point(solidcore_record::Vec3::new(q[0], q[1], q[2])), Ok(solidcraft_kernel::PointClass::Outside));
+    let outside = |q: [f64; 3]| {
+        matches!(body.body.classify_point(solidcraft_kernel::api::record::Vec3::new(q[0], q[1], q[2])), Ok(solidcraft_kernel::PointClass::Outside))
+    };
     let mut direction = None;
     for (axis, sign) in [(0, 1.0), (0, -1.0), (1, 1.0), (1, -1.0), (2, 1.0), (2, -1.0)] {
         let mut ahead = p;

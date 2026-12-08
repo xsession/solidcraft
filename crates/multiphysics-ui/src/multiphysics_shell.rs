@@ -986,19 +986,12 @@ pub(super) fn ribbon_bar(app: &mut SolveApp, state: &mut State, studies: &[Study
                 more: commands
                     .iter()
                     .zip(texts.get(gi).into_iter().flatten())
-                    .map(|(command, &label)| ribbon::MoreRow {
-                        id: command.id,
-                        label,
-                        icon: command.icon,
-                        shortcut: "",
-                        enabled: command.enabled,
-                        checked: None,
-                        hint: None,
-                    })
+                    .map(|(command, &label)| crate::ui_kit::Item::action(command.id, label, command.icon).on(command.enabled))
                     .collect(),
             })
             .collect(),
         labels: true,
+        small_icons: false,
         accent,
         exit: false,
         reveal: None,
@@ -1006,7 +999,7 @@ pub(super) fn ribbon_bar(app: &mut SolveApp, state: &mut State, studies: &[Study
         handles: RIBBON_HANDLES,
     };
     let panel_rect = Rect::from_min_max(pos2(left, tab_row.bottom()), whole.max);
-    let drawn = ribbon::show(ui, &row, panel_rect, &mut |_, _| false);
+    let drawn = ribbon::show(ui, &row, panel_rect, &mut |_| None);
     let mut chosen = Vec::new();
     for button in &drawn.buttons {
         if let Some(command) = shown
@@ -1239,24 +1232,88 @@ pub(super) enum TreeAction {
 }
 
 /// A context-menu entry (kit ghost button) that closes the menu when chosen.
-fn menu_item(ui: &mut egui::Ui, key: &str) -> bool {
-    let chosen = crate::ui_kit::button(ui, tr(key), crate::ui_kit::Button::Ghost).clicked();
-    if chosen {
-        ui.close();
-    }
-    chosen
+/// A right-click menu's rows, each with what picking it does, shown through the kit's shared
+/// menu ([`crate::ui_kit::Menu::context_items`]). Row ids are the message keys (indexed where a
+/// key repeats), so the control channel's `menu:<id>` handles stay put across languages.
+pub(super) struct MenuRows<A> {
+    items: Vec<crate::ui_kit::Item>,
+    actions: Vec<(String, A)>,
 }
 
-/// A context-menu entry listed for orientation but not available, with the reason on hover.
-fn menu_item_off(ui: &mut egui::Ui, key: &str, why: &str) {
-    let response = ui.add_enabled_ui(false, |ui| crate::ui_kit::button(ui, tr(key), crate::ui_kit::Button::Ghost)).inner;
-    let _ = response.backing_on_hover_text(tr(why));
+impl<A> MenuRows<A> {
+    pub(super) fn new() -> Self {
+        MenuRows { items: Vec::new(), actions: Vec::new() }
+    }
+
+    fn id(&self, key: &str) -> String {
+        let taken = |id: &str| self.actions.iter().any(|(other, _)| other == id) || self.items.iter().any(|item| item.id == id);
+        if !taken(key) {
+            return key.to_string();
+        }
+        (2..).map(|n| format!("{key}:{n}")).find(|id| !taken(id)).unwrap_or_default()
+    }
+
+    /// A row labelled with the message `key`.
+    pub(super) fn row(&mut self, key: &str, action: A) {
+        self.text(key, tr(key), action);
+    }
+
+    /// A row with a literal `label` (a run's or a project's name), named `key` in handles.
+    pub(super) fn text(&mut self, key: &str, label: &str, action: A) {
+        let id = self.id(key);
+        self.items.push(crate::ui_kit::Item::action(&id, label, ""));
+        self.actions.push((id, action));
+    }
+
+    /// A row listed for orientation but not available, with the reason (`why`, a message key) on hover.
+    pub(super) fn off(&mut self, key: &str, why: &str) {
+        let id = self.id(key);
+        self.items.push(crate::ui_kit::Item::action(&id, tr(key), "").off_because(Some(tr(why).to_string())));
+    }
+
+    pub(super) fn sep(&mut self) {
+        self.items.push(crate::ui_kit::Item::sep());
+    }
+
+    /// A row opening `children`, each a literal label and its action.
+    pub(super) fn submenu(&mut self, key: &str, children: Vec<(String, A)>) {
+        let id = self.id(key);
+        let mut rows = Vec::new();
+        for (n, (label, action)) in children.into_iter().enumerate() {
+            let child = format!("{id}:{n}");
+            rows.push(crate::ui_kit::Item::action(&child, &label, ""));
+            self.actions.push((child, action));
+        }
+        self.items.push(crate::ui_kit::Item::submenu(&id, tr(key), "", rows));
+    }
+
+    /// Shows the rows as `response`'s right-click menu; the picked row's action.
+    pub(super) fn context(mut self, response: &egui::Response) -> Option<A> {
+        let picked = {
+            // Project, run and part names are shown as typed, not translated.
+            let _names = solidcraft_ui_text::resolved_labels();
+            crate::ui_kit::Menu::context_items(response, &self.items)?
+        };
+        let at = self.actions.iter().position(|(id, _)| *id == picked.id)?;
+        Some(self.actions.swap_remove(at).1)
+    }
+}
+
+/// `build`'s rows as `response`'s right-click menu, built only while that menu is asked for or
+/// open; the picked row's action goes to `actions`.
+pub(super) fn context_menu<A>(response: &egui::Response, actions: &mut Vec<A>, build: impl FnOnce(&mut MenuRows<A>)) {
+    if !crate::ui_kit::Menu::context_active(response) {
+        return;
+    }
+    let mut rows = MenuRows::new();
+    build(&mut rows);
+    actions.extend(rows.context(response));
 }
 
 /// The right-click menu of an Input data folder. Goals and Mesh carry the reference tree's own
 /// commands; other folders insert a feature of their type through the same dialog as the
 /// Insert menu.
-fn folder_menu(ui: &mut egui::Ui, study: &Study, folder: Node, actions: &mut Vec<TreeAction>) {
+fn folder_menu(m: &mut MenuRows<TreeAction>, study: &Study, folder: Node) {
     match folder {
         Node::Goals => {
             for (key, kind) in [
@@ -1266,42 +1323,26 @@ fn folder_menu(ui: &mut egui::Ui, study: &Study, folder: Node, actions: &mut Vec
                 ("multiphysics.tree_insert_volume_goals", "volume_goal"),
                 ("multiphysics.tree_insert_equation_goal", "equation_goal"),
             ] {
-                if menu_item(ui, key) {
-                    actions.push(TreeAction::InsertGoal(study.id.clone(), kind));
-                }
+                m.row(key, TreeAction::InsertGoal(study.id.clone(), kind));
             }
         }
         Node::Mesh => {
-            if menu_item(ui, "multiphysics.tree_global_mesh") {
-                actions.push(TreeAction::Select(study.id.clone(), Node::Mesh));
-            }
-            if menu_item(ui, "multiphysics.tree_insert_local_mesh") {
-                actions.push(TreeAction::Select(study.id.clone(), Node::Mesh));
-            }
-            if menu_item(ui, "multiphysics.tree_show_basic_mesh") {
-                actions.push(TreeAction::ShowBasicMesh(study.id.clone()));
-            }
-            ui.separator();
-            menu_item_off(ui, "multiphysics.tree_create_mesh", "multiphysics.tree_mesh_at_run");
-            ui.separator();
-            if menu_item(ui, "multiphysics.tree_delete_local_meshes") {
-                actions.push(TreeAction::Select(study.id.clone(), Node::Mesh));
-            }
+            m.row("multiphysics.tree_global_mesh", TreeAction::Select(study.id.clone(), Node::Mesh));
+            m.row("multiphysics.tree_insert_local_mesh", TreeAction::Select(study.id.clone(), Node::Mesh));
+            m.row("multiphysics.tree_show_basic_mesh", TreeAction::ShowBasicMesh(study.id.clone()));
+            m.sep();
+            m.off("multiphysics.tree_create_mesh", "multiphysics.tree_mesh_at_run");
+            m.sep();
+            m.row("multiphysics.tree_delete_local_meshes", TreeAction::Select(study.id.clone(), Node::Mesh));
             return;
         }
         _ => {
-            if menu_item(ui, "multiphysics.tree_insert") {
-                actions.push(TreeAction::Select(study.id.clone(), folder));
-            }
+            m.row("multiphysics.tree_insert", TreeAction::Select(study.id.clone(), folder));
         }
     }
-    ui.separator();
-    if menu_item(ui, "multiphysics.tree_hide_folder") {
-        actions.push(TreeAction::Hide(folder));
-    }
-    if menu_item(ui, "multiphysics.tree_customize") {
-        actions.push(TreeAction::Customize);
-    }
+    m.sep();
+    m.row("multiphysics.tree_hide_folder", TreeAction::Hide(folder));
+    m.row("multiphysics.tree_customize", TreeAction::Customize);
 }
 
 /// The list and index of a list item's pointer (`/list/3` → `/list`, 3).
@@ -1370,33 +1411,19 @@ pub(super) fn tree(app: &mut SolveApp, state: &mut State, studies: &[Study], ui:
             if response.clicked() {
                 actions.push(TreeAction::Select(study.id.clone(), Node::Project));
             }
-            crate::ui_kit::Menu::context(&response, |ui| {
-                if menu_item(ui, "multiphysics.tree_activate") {
-                    actions.push(TreeAction::Select(study.id.clone(), Node::Project));
+            context_menu(&response, &mut actions, |m| {
+                m.row("multiphysics.tree_activate", TreeAction::Select(study.id.clone(), Node::Project));
+                m.row("multiphysics.cmd_run", TreeAction::Run(study.id.clone()));
+                m.row("multiphysics.tree_clone_project", TreeAction::Clone(study.id.clone()));
+                m.sep();
+                m.row("multiphysics.cmd_general_settings", TreeAction::Select(study.id.clone(), Node::General));
+                m.row("multiphysics.cmd_calculation_control", TreeAction::Select(study.id.clone(), Node::Control));
+                if !study.runs.is_empty() {
+                    m.row("multiphysics.cmd_load_results", TreeAction::Select(study.id.clone(), Node::Results));
                 }
-                if menu_item(ui, "multiphysics.cmd_run") {
-                    actions.push(TreeAction::Run(study.id.clone()));
-                }
-                if menu_item(ui, "multiphysics.tree_clone_project") {
-                    actions.push(TreeAction::Clone(study.id.clone()));
-                }
-                ui.separator();
-                if menu_item(ui, "multiphysics.cmd_general_settings") {
-                    actions.push(TreeAction::Select(study.id.clone(), Node::General));
-                }
-                if menu_item(ui, "multiphysics.cmd_calculation_control") {
-                    actions.push(TreeAction::Select(study.id.clone(), Node::Control));
-                }
-                if !study.runs.is_empty() && menu_item(ui, "multiphysics.cmd_load_results") {
-                    actions.push(TreeAction::Select(study.id.clone(), Node::Results));
-                }
-                ui.separator();
-                if menu_item(ui, "multiphysics.tree_customize") {
-                    actions.push(TreeAction::Customize);
-                }
-                if menu_item(ui, "multiphysics.cmd_delete_project") {
-                    actions.push(TreeAction::Remove(study.id.clone()));
-                }
+                m.sep();
+                m.row("multiphysics.tree_customize", TreeAction::Customize);
+                m.row("multiphysics.cmd_delete_project", TreeAction::Remove(study.id.clone()));
             });
             if !active {
                 continue;
@@ -1411,13 +1438,9 @@ pub(super) fn tree(app: &mut SolveApp, state: &mut State, studies: &[Study], ui:
             } else if response.clicked() {
                 actions.push(TreeAction::Select(study.id.clone(), Node::Input));
             }
-            crate::ui_kit::Menu::context(&response, |ui| {
-                if menu_item(ui, "multiphysics.tree_edit_definition") {
-                    actions.push(TreeAction::Select(study.id.clone(), Node::Input));
-                }
-                if menu_item(ui, "multiphysics.tree_customize") {
-                    actions.push(TreeAction::Customize);
-                }
+            context_menu(&response, &mut actions, |m| {
+                m.row("multiphysics.tree_edit_definition", TreeAction::Select(study.id.clone(), Node::Input));
+                m.row("multiphysics.tree_customize", TreeAction::Customize);
             });
             if open {
                 for &folder in Node::INPUT {
@@ -1452,7 +1475,7 @@ pub(super) fn tree(app: &mut SolveApp, state: &mut State, studies: &[Study], ui:
                     } else if response.clicked() {
                         actions.push(TreeAction::Select(study.id.clone(), folder));
                     }
-                    crate::ui_kit::Menu::context(&response, |ui| folder_menu(ui, study, folder, &mut actions));
+                    context_menu(&response, &mut actions, |m| folder_menu(m, study, folder));
                     if folded || folder == Node::Coupling {
                         continue;
                     }
@@ -1468,7 +1491,7 @@ pub(super) fn tree(app: &mut SolveApp, state: &mut State, studies: &[Study], ui:
                                 actions.push(TreeAction::Part(super::parts_ui::pick(ui, body)));
                             }
                             let mut picked = Vec::new();
-                            crate::ui_kit::Menu::context(&response, |ui| super::parts_ui::menu(app, ui, body, &mut picked));
+                            context_menu(&response, &mut picked, |m| super::parts_ui::menu(app, m, body));
                             actions.extend(picked.into_iter().map(TreeAction::Part));
                         }
                         continue;
@@ -1481,13 +1504,9 @@ pub(super) fn tree(app: &mut SolveApp, state: &mut State, studies: &[Study], ui:
                         if response.clicked() {
                             actions.push(TreeAction::Select(study.id.clone(), Node::Mesh));
                         }
-                        crate::ui_kit::Menu::context(&response, |ui| {
-                            if menu_item(ui, "multiphysics.tree_edit_definition") {
-                                actions.push(TreeAction::Select(study.id.clone(), Node::Mesh));
-                            }
-                            if menu_item(ui, "multiphysics.tree_show_basic_mesh") {
-                                actions.push(TreeAction::ShowBasicMesh(study.id.clone()));
-                            }
+                        context_menu(&response, &mut actions, |m| {
+                            m.row("multiphysics.tree_edit_definition", TreeAction::Select(study.id.clone(), Node::Mesh));
+                            m.row("multiphysics.tree_show_basic_mesh", TreeAction::ShowBasicMesh(study.id.clone()));
                         });
                     }
                     for pointer in pointers {
@@ -1527,29 +1546,18 @@ pub(super) fn tree(app: &mut SolveApp, state: &mut State, studies: &[Study], ui:
             } else if response.clicked() && loaded.is_some() {
                 actions.push(TreeAction::Select(study.id.clone(), Node::Results));
             }
-            crate::ui_kit::Menu::context(&response, |ui| {
+            context_menu(&response, &mut actions, |m| {
                 for run in study.runs.iter().rev().take(16) {
                     let text = solidcraft_ui_text::format("multiphysics.tree_load_run", &[("run", &run.id)]);
-                    if crate::ui_kit::button(ui, text, crate::ui_kit::Button::Ghost).clicked() {
-                        actions.push(TreeAction::LoadRun(study.id.clone(), run.id.clone()));
-                        ui.close();
-                    }
+                    m.text("multiphysics.tree_load_run", &text, TreeAction::LoadRun(study.id.clone(), run.id.clone()));
                 }
                 if loaded.is_some() {
-                    ui.separator();
-                    if menu_item(ui, "multiphysics.tree_unload_results") {
-                        actions.push(TreeAction::Unload);
-                    }
-                    if menu_item(ui, "multiphysics.tree_summary") {
-                        actions.push(TreeAction::Select(study.id.clone(), Node::Report));
-                    }
-                    if menu_item(ui, "multiphysics.tree_compare") {
-                        actions.push(TreeAction::Select(study.id.clone(), Node::Compare));
-                    }
+                    m.sep();
+                    m.row("multiphysics.tree_unload_results", TreeAction::Unload);
+                    m.row("multiphysics.tree_summary", TreeAction::Select(study.id.clone(), Node::Report));
+                    m.row("multiphysics.tree_compare", TreeAction::Select(study.id.clone(), Node::Compare));
                 }
-                if menu_item(ui, "multiphysics.tree_customize") {
-                    actions.push(TreeAction::Customize);
-                }
+                m.row("multiphysics.tree_customize", TreeAction::Customize);
             });
             if open && let Some(run) = loaded {
                 for &folder in Node::RESULTS {
@@ -1588,13 +1596,11 @@ pub(super) fn tree(app: &mut SolveApp, state: &mut State, studies: &[Study], ui:
                     } else if response.clicked() {
                         actions.push(TreeAction::Select(study.id.clone(), opens(folder)));
                     }
-                    crate::ui_kit::Menu::context(&response, |ui| {
-                        if folder.available() && menu_item(ui, "multiphysics.tree_insert") {
-                            actions.push(TreeAction::Select(study.id.clone(), opens(folder)));
+                    context_menu(&response, &mut actions, |m| {
+                        if folder.available() {
+                            m.row("multiphysics.tree_insert", TreeAction::Select(study.id.clone(), opens(folder)));
                         }
-                        if menu_item(ui, "multiphysics.tree_hide_folder") {
-                            actions.push(TreeAction::Hide(folder));
-                        }
+                        m.row("multiphysics.tree_hide_folder", TreeAction::Hide(folder));
                     });
                     if folded {
                         continue;
@@ -1606,13 +1612,9 @@ pub(super) fn tree(app: &mut SolveApp, state: &mut State, studies: &[Study], ui:
                         if response.clicked() {
                             actions.push(TreeAction::Artifact(study.id.clone(), folder, run.id.clone(), index));
                         }
-                        crate::ui_kit::Menu::context(&response, |ui| {
-                            if menu_item(ui, "multiphysics.tree_show") {
-                                actions.push(TreeAction::Artifact(study.id.clone(), folder, run.id.clone(), index));
-                            }
-                            if menu_item(ui, "multiphysics.cmd_export_results") {
-                                actions.push(TreeAction::Select(study.id.clone(), Node::Report));
-                            }
+                        context_menu(&response, &mut actions, |m| {
+                            m.row("multiphysics.tree_show", TreeAction::Artifact(study.id.clone(), folder, run.id.clone(), index));
+                            m.row("multiphysics.cmd_export_results", TreeAction::Select(study.id.clone(), Node::Report));
                         });
                     }
                 }
@@ -1639,43 +1641,30 @@ fn opens(folder: Node) -> Node {
 /// and Delete act on list items only; removing a whole case entry could leave the case without
 /// a setting its solver requires.
 fn entry_menu(response: &egui::Response, study: &Study, studies: &[Study], folder: Node, pointer: &str, case: &Value, actions: &mut Vec<TreeAction>) {
-    crate::ui_kit::Menu::context(response, |ui| {
-        if menu_item(ui, "multiphysics.tree_edit_definition") {
-            actions.push(TreeAction::Entry(study.id.clone(), folder, pointer.to_string()));
-        }
-        ui.separator();
+    context_menu(response, actions, |m| {
+        m.row("multiphysics.tree_edit_definition", TreeAction::Entry(study.id.clone(), folder, pointer.to_string()));
+        m.sep();
         if list_item(pointer).is_some() {
-            if menu_item(ui, "multiphysics.tree_clone") {
-                actions.push(TreeAction::CloneItem(study.id.clone(), pointer.to_string()));
-            }
-            if menu_item(ui, "multiphysics.tree_delete") {
-                actions.push(TreeAction::DeleteItem(study.id.clone(), pointer.to_string()));
-            }
+            m.row("multiphysics.tree_clone", TreeAction::CloneItem(study.id.clone(), pointer.to_string()));
+            m.row("multiphysics.tree_delete", TreeAction::DeleteItem(study.id.clone(), pointer.to_string()));
         } else {
-            menu_item_off(ui, "multiphysics.tree_clone", "multiphysics.tree_items_only");
-            menu_item_off(ui, "multiphysics.tree_delete", "multiphysics.tree_items_only");
+            m.off("multiphysics.tree_clone", "multiphysics.tree_items_only");
+            m.off("multiphysics.tree_delete", "multiphysics.tree_items_only");
         }
-        ui.separator();
+        m.sep();
         let others: Vec<&Study> = studies.iter().filter(|other| other.id != study.id).take(16).collect();
         if others.is_empty() {
-            menu_item_off(ui, "multiphysics.tree_copy_to_project", "multiphysics.tree_no_other_project");
+            m.off("multiphysics.tree_copy_to_project", "multiphysics.tree_no_other_project");
         } else if let Some(value) = case.pointer(pointer) {
-            let _ = crate::ui_kit::Menu::button(ui, tr("multiphysics.tree_copy_to_project"), |ui| {
-                for other in others {
-                    if crate::ui_kit::button(ui, &other.name, crate::ui_kit::Button::Ghost).clicked() {
-                        actions.push(TreeAction::CopyTo(other.id.clone(), pointer.to_string(), value.clone()));
-                        ui.close();
-                    }
-                }
-            });
+            let targets = others
+                .into_iter()
+                .map(|other| (other.name.clone(), TreeAction::CopyTo(other.id.clone(), pointer.to_string(), value.clone())))
+                .collect();
+            m.submenu("multiphysics.tree_copy_to_project", targets);
         }
-        ui.separator();
-        if menu_item(ui, "multiphysics.tree_revert") {
-            actions.push(TreeAction::Revert(study.id.clone(), pointer.to_string()));
-        }
-        if menu_item(ui, "multiphysics.tree_copy_json") {
-            actions.push(TreeAction::Copy(case.pointer(pointer).map(pretty).unwrap_or_default()));
-        }
+        m.sep();
+        m.row("multiphysics.tree_revert", TreeAction::Revert(study.id.clone(), pointer.to_string()));
+        m.row("multiphysics.tree_copy_json", TreeAction::Copy(case.pointer(pointer).map(pretty).unwrap_or_default()));
     });
 }
 

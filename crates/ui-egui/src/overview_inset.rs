@@ -106,7 +106,12 @@ pub(crate) fn prepare(app: &mut SolveApp, ctx: &egui::Context, painter: &egui::P
     let cam = camera(&app.cam, &bounds, aspect);
     let vp = cam.view_proj_bounds(aspect, &solidcraft_engine::render::view_bounds(&bounds));
     let ppp = ctx.pixels_per_point();
-    let quality = FrameQuality { ssaa: 2.0, ao_samples: solidcraft_viewport_gpu::view::AO_SAMPLES, edge_px: solidcraft_viewport_gpu::view::EDGE_PX };
+    let quality = FrameQuality {
+        ssaa: 2.0,
+        ao_samples: solidcraft_viewport_gpu::view::AO_SAMPLES,
+        occlusion: false,
+        edge_px: solidcraft_viewport_gpu::view::EDGE_PX,
+    };
     let frame = std::sync::Arc::new(crate::viewport::model_frame(app, ctx, &cam, &vp, [rect.width() * ppp, rect.height() * ppp], quality, None));
     painter.add(egui_wgpu::Callback::new_paint_callback(
         rect,
@@ -121,7 +126,7 @@ pub fn paint(app: &mut SolveApp, ui: &mut egui::Ui, view: Rect) {
     app.viewport.inset = Some(rect);
     let t = Tokens::get();
     let painter = ui.painter_at(rect);
-    solidcraft_viewport_egui::paint_background(&painter, rect, t.viewport_top, t.viewport_bottom);
+    solidcraft_viewport_egui::paint_background(&painter, rect, t.viewport_top, t.viewport_middle, t.viewport_bottom);
     painter.add(egui_wgpu::Callback::new_paint_callback(rect, solidcraft_viewport_egui::InsetCallback { slot: SLOT, frame, draws: true }));
     let main = crate::viewport::projection(app, view);
     if let Some(corners) = inset.bounds.and_then(|bounds| footprint(&main, &inset, bounds.center())) {

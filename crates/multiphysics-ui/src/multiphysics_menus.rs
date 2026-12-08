@@ -167,26 +167,24 @@ pub(super) fn show(app: &mut SolveApp, state: &mut State, studies: &[Study], ui:
     egui::ScrollArea::horizontal().id_salt("multiphysics_menus").show(ui, |ui| {
         ui.horizontal(|ui| {
             for &(group, key) in GROUPS {
-                let response = crate::ui_kit::Menu::button(ui, tr(key), |ui| {
-                    egui::ScrollArea::vertical().max_height(ui.ctx().content_rect().height() * 0.75).show(ui, |ui| {
-                        for &(id, label) in items(group) {
-                            let why = reason(app, state, study, id);
-                            let identity = format!("multiphysics_menu_{group}_{id}");
-                            let mut item = crate::ui_kit::MenuItem::new(&identity, tr(label), node_for(id).map_or("settings", Node::icon));
-                            item.enabled = why.is_none();
-                            let response = item.show(ui);
-                            crate::scenario::publish_target(&format!("multiphysics:menu:{group}:{id}"), response.rect);
-                            if let Some(why) = why {
-                                response.clone().backing_on_hover_text(tr(why));
-                            }
-                            if response.clicked() {
-                                chosen = Some(id);
-                                ui.close();
-                            }
-                        }
-                    });
-                });
-                crate::scenario::publish_target(&format!("multiphysics:menu:{group}"), response.response.rect);
+                let response = crate::ui_kit::text_button(ui, tr(key), true);
+                crate::scenario::publish_target(&format!("multiphysics:menu:{group}"), response.rect);
+                let rows: Vec<crate::ui_kit::Item> = items(group)
+                    .iter()
+                    .map(|&(id, label)| {
+                        let why = reason(app, state, study, id).map(|why| tr(why).to_string());
+                        crate::ui_kit::Item::action(
+                            &format!("multiphysics_menu_{group}_{id}"),
+                            tr(label),
+                            node_for(id).map_or("settings", Node::icon),
+                        )
+                        .off_because(why)
+                        .alias(&format!("multiphysics:menu:{group}:{id}"))
+                    })
+                    .collect();
+                if let Some(picked) = crate::ui_kit::Menu::button_items(&response, &rows) {
+                    chosen = items(group).iter().map(|&(id, _)| id).find(|id| picked.id == format!("multiphysics_menu_{group}_{id}"));
+                }
             }
         });
     });

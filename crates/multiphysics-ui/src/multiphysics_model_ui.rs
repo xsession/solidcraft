@@ -1364,7 +1364,7 @@ pub(super) fn overlay(app: &mut SolveApp, state: &mut State, study: &Study, ui: 
     let t = Tokens::get();
     let proj = crate::viewport::projection(app, rect);
     let painter = ui.painter_at(rect);
-    let to_screen = |p: [f64; 3]| proj.to_screen(solidcore_record::Vec3::new(p[0], p[1], p[2]));
+    let to_screen = |p: [f64; 3]| proj.to_screen(solidcraft_engine::kernel::api::record::Vec3::new(p[0], p[1], p[2]));
     let domain: Option<[[f64; 3]; 2]> = serde_json::from_value(reply["domain_mm"].clone()).ok();
     if let Some([lo, hi]) = domain {
         let corner =

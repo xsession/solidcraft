@@ -8,6 +8,12 @@ license.workspace = true
 [lints]
 workspace = true
 
+[features]
+default = ["solidcore"]
+# solidcore, the kernel we ship (crates/kernel's `solidcore`), as the engine's own; off in the
+# kernel stub build (`cargo xtask kernel-stub`, docs/design/kernel-layer.md §3).
+solidcore = ["solidcraft-engine/solidcore", "solidcraft-ui-egui/solidcore"]
+
 [dependencies]
 # The app it is a workspace of: SolveApp, the UI kit, the viewport, the scenario handles. It
 # registers its hooks there (`multiphysics_workspace::register`), so editing this crate does not
@@ -17,7 +23,6 @@ solidcraft-engine = { workspace = true }
 solidcraft-theme = { workspace = true }
 solidcraft-ui-text = { workspace = true }
 solidcraft-viewport = { workspace = true }
-solidcore-record = { workspace = true }
 egui = { workspace = true }
 serde_json = { workspace = true }
 

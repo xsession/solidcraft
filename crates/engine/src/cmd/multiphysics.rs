@@ -448,15 +448,18 @@ fn view_apply(session: &mut Session, params: &Value) -> Result<Value> {
     let (kept, missing): (Vec<String>, Vec<String>) = view.ghosted.iter().cloned().partition(|g| names.contains(g.as_str()));
     let mut notes = Vec::new();
     if let Some(c) = &view.camera {
-        let up = crate::view::home_camera(session).map(|h| h.up).unwrap_or_default();
+        let home = crate::view::home_camera(session).ok();
+        let up = home.as_ref().map(|h| h.up).unwrap_or_default();
+        let frame = home.and_then(|h| h.frame);
         let camera = solidcraft_viewport::Camera {
-            target: solidcore_record::Vec3::new(c.target[0], c.target[1], c.target[2]),
+            target: solidcraft_kernel::api::record::Vec3::new(c.target[0], c.target[1], c.target[2]),
             yaw: c.yaw,
             pitch: c.pitch,
             distance: c.distance,
             fov: c.fov,
             roll: c.roll,
             up,
+            frame,
         };
         session.camera = Some(camera);
     }
@@ -601,15 +604,7 @@ fn verdict_picture(
             }
             None => (crate::view::colors::BODY, 0.25),
         };
-        scene.meshes.push(SceneMesh {
-            mesh,
-            color,
-            face_colors: Vec::new(),
-            opacity,
-            closed: body.is_closed(),
-            hatch: Default::default(),
-            values: None,
-        });
+        scene.meshes.push(SceneMesh { opacity, closed: body.is_closed(), ..SceneMesh::solid(mesh, color) });
     }
     if bounds.is_empty() {
         return None;

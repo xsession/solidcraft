@@ -18,7 +18,7 @@ use std::sync::Arc;
 
 use egui::{Align2, Color32, FontId, Pos2, Sense, Shape, Stroke};
 use serde_json::Value;
-use solidcore_record::Vec3;
+use solidcraft_engine::kernel::api::record::Vec3;
 use solidcraft_engine::multiphysics::case_scene::{self as cs, PATCHES, PartKind, PatchRole, Scene, Target};
 use solidcraft_theme::Tokens;
 use solidcraft_viewport::vec::Bounds;

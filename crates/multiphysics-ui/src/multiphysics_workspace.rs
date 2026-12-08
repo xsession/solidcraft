@@ -4890,7 +4890,7 @@ mod tests {
         let camera = app.cam;
         app.pending_fit = Some((
             camera,
-            solidcraft_engine::geom::Aabb3 { min: solidcore_record::Vec3::ZERO, max: solidcore_record::Vec3::new(1.0, 1.0, 1.0) },
+            solidcraft_engine::geom::Aabb3 { min: solidcraft_engine::kernel::api::record::Vec3::ZERO, max: solidcraft_engine::kernel::api::record::Vec3::new(1.0, 1.0, 1.0) },
             false,
             false,
         ));
@@ -5057,7 +5057,7 @@ mod tests {
         assert!(crate::scenario::rect_of("multiphysics:model_rebuild").is_some());
         // Select the duct's end face at x = 0 in the view and make it an inlet.
         h.app.session.selection =
-            vec![solidcraft_engine::Sel::Face { body: "Duct".into(), index: 0, point: solidcore_record::Vec3::new(0.0, 20.0, 2.0) }];
+            vec![solidcraft_engine::Sel::Face { body: "Duct".into(), index: 0, point: solidcraft_engine::kernel::api::record::Vec3::new(0.0, 20.0, 2.0) }];
         h.frames(2);
         h.step(&json!({"click":{"handle":"multiphysics:model_add_condition"}})).unwrap();
         h.frames(3);
@@ -5141,7 +5141,7 @@ mod tests {
         h.frames(3);
         let link = |h: &Harness| h.app.session.doc.multiphysics.study(&id).and_then(|s| s.model.clone()).unwrap();
         let face = |point: [f64; 3]| {
-            vec![solidcraft_engine::Sel::Face { body: "Duct".into(), index: 0, point: solidcore_record::Vec3::new(point[0], point[1], point[2]) }]
+            vec![solidcraft_engine::Sel::Face { body: "Duct".into(), index: 0, point: solidcraft_engine::kernel::api::record::Vec3::new(point[0], point[1], point[2]) }]
         };
         // Solid Materials is listed for a study of the model, and turns heat on.
         h.step(&json!({"click":{"handle":"multiphysics:tree:tree_solid_materials"}})).unwrap();
@@ -5221,12 +5221,12 @@ mod tests {
         let origin = on_model::origin(&mut h.app, &mut view, &id).unwrap();
         let moves = rotors[0].moves_at(origin, 0.5);
         let (_, m) = moves.iter().find(|(name, _)| name == "BladeA").unwrap();
-        let moved = solidcraft_engine::doc::apply_point(m, solidcore_record::Vec3::new(-50.0, 0.0, 40.0));
+        let moved = solidcraft_engine::doc::apply_point(m, solidcraft_engine::kernel::api::record::Vec3::new(-50.0, 0.0, 40.0));
         // Within a cell: the axis is the middle of the region's cells.
         assert!((moved.x - 50.0).abs() < 10.0 && moved.y.abs() < 10.0 && (moved.z - 40.0).abs() < 1e-9, "{moved:?}");
         // A whole turn brings it back.
         let (_, m) = rotors[0].moves_at(origin, 1.0).into_iter().find(|(name, _)| name == "BladeA").unwrap();
-        let back = solidcraft_engine::doc::apply_point(&m, solidcore_record::Vec3::new(-50.0, 0.0, 40.0));
+        let back = solidcraft_engine::doc::apply_point(&m, solidcraft_engine::kernel::api::record::Vec3::new(-50.0, 0.0, 40.0));
         assert!((back.x + 50.0).abs() < 1e-6 && back.y.abs() < 1e-6, "{back:?}");
     }
 
@@ -5994,7 +5994,7 @@ mod tests {
         put_state(&mut app, state);
         let before_case = app.session.doc.multiphysics.study(&id).unwrap().case.clone();
         let mut harness = harness();
-        harness.app = app;
+        *harness.app = app;
         harness.frames(3);
         harness.step(&json!({"click":{"handle":"multiphysics:slice_plane:1"}})).unwrap();
         assert_eq!(ws(&mut harness.app).view.slice_axis, 1);
@@ -6442,7 +6442,7 @@ mod tests {
         let camera = h.app.cam;
         let bounds = crate::viewport::model_bounds(&h.app);
         let centre = bounds.center();
-        h.app.cam.target = solidcore_record::Vec3::new(centre.x + (bounds.max.x - centre.x) * 0.45, centre.y, centre.z);
+        h.app.cam.target = solidcraft_engine::kernel::api::record::Vec3::new(centre.x + (bounds.max.x - centre.x) * 0.45, centre.y, centre.z);
         h.app.cam.distance *= 0.35;
         h.frames(3);
         shot(&mut h, "overview-inset", 0.0);
