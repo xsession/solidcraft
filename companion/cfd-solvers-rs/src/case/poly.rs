@@ -473,6 +473,7 @@ fn series(
         &std::cell::Cell::new(false),
         true,
         true,
+        &std::cell::RefCell::new(serde_json::Value::Null),
     )
 }
 
@@ -488,6 +489,7 @@ fn series_until(
     stop: &std::cell::Cell<bool>,
     fields: bool,
     start: bool,
+    goals: &std::cell::RefCell<serde_json::Value>,
 ) -> Result<()> {
     require(
         control.output_interval > 0,
@@ -495,9 +497,13 @@ fn series_until(
     )?;
     let mut frames = vec![];
     let mut reports = vec![];
+    let mut progress = Progress::new(out, control.steps);
     for i in 0..=control.steps {
         let (time, data, report, linear) = frame(i)?;
         require(time.is_finite(), "nonfinite output time")?;
+        if let Ok(goals) = goals.try_borrow() {
+            progress.step(i, time, &goals);
+        }
         if let Some(converged) = linear {
             m.linear_solver_converged = Some(converged);
             if !converged {
@@ -526,7 +532,58 @@ fn series_until(
     let file = format!("{stem}_diagnostics.json");
     std::fs::write(out.join(&file), serde_json::to_vec_pretty(&reports)?)?;
     m.files.push(file);
+    progress.finish();
     Ok(())
+}
+
+/// The running job's progress, for whoever watches the run (the app's solver monitor): the
+/// step, the step count, the simulated time and the goals' latest values, in `progress.json`
+/// beside the results. It is written at most four times a second, each time whole (written
+/// aside, then renamed over the old one, so a reader never sees half of it), and removed when
+/// the run finishes: it is no result.
+struct Progress {
+    path: std::path::PathBuf,
+    steps: usize,
+    started: std::time::Instant,
+    last: Option<std::time::Instant>,
+}
+
+impl Progress {
+    const FILE: &'static str = "progress.json";
+
+    fn new(out: &Path, steps: usize) -> Self {
+        Self {
+            path: out.join(Self::FILE),
+            steps,
+            started: std::time::Instant::now(),
+            last: None,
+        }
+    }
+
+    fn step(&mut self, step: usize, time: f64, goals: &serde_json::Value) {
+        let now = std::time::Instant::now();
+        if self.last.is_some_and(|last| now.duration_since(last).as_millis() < 250) && step < self.steps {
+            return;
+        }
+        self.last = Some(now);
+        let text = serde_json::json!({
+            "step": step,
+            "steps": self.steps,
+            "time_s": time,
+            "wall_s": now.duration_since(self.started).as_secs_f64(),
+            "goals": goals,
+        });
+        // Progress is a courtesy: a run never fails because it could not be reported.
+        let aside = self.path.with_extension("json.part");
+        if std::fs::write(&aside, text.to_string()).is_ok() {
+            let _ = std::fs::rename(&aside, &self.path);
+        }
+    }
+
+    fn finish(&self) {
+        let _ = std::fs::remove_file(&self.path);
+        let _ = std::fs::remove_file(self.path.with_extension("json.part"));
+    }
 }
 impl PolyScalarCase {
     pub(super) fn run(&self, out: &Path, m: &mut RunManifest) -> Result<()> {
@@ -738,6 +795,8 @@ impl CollocatedFlowCase {
         let mut monitor = super::goals::GoalMonitor::new(self, &mesh)?;
         let fixed_pressure = super::goals::fixed_pressure_lookup(self, &mesh);
         let stop = std::cell::Cell::new(false);
+        // The goals' latest values, for the progress file while the run goes on.
+        let latest_goals = std::cell::RefCell::new(serde_json::Value::Null);
         let porous = if self.porous_blocks.is_empty() {
             None
         } else {
@@ -833,6 +892,9 @@ impl CollocatedFlowCase {
                                 goals.stopped_at = Some(i);
                                 stop.set(true);
                             }
+                            if let Ok(mut latest) = latest_goals.try_borrow_mut() {
+                                *latest = goals.latest();
+                            }
                         }
                     }
                     if let Some(fans) = internal_fans.as_mut() {
@@ -887,6 +949,7 @@ impl CollocatedFlowCase {
             &stop,
             !self.results_only,
             !self.skip_initial_frame,
+            &latest_goals,
         )?;
         if let Some((r, linear)) = last {
             m.metrics

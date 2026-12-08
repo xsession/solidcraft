@@ -534,6 +534,25 @@ impl GoalMonitor {
         Ok(done && self.control.stop_when_converged && step >= self.control.min_steps)
     }
 
+    /// Each goal's latest value, for the running job's progress file: name, value, unit and
+    /// whether it has settled.
+    pub fn latest(&self) -> serde_json::Value {
+        let goals: Vec<serde_json::Value> = self
+            .goals
+            .iter()
+            .enumerate()
+            .map(|(i, g)| {
+                serde_json::json!({
+                    "name": g.name,
+                    "value": self.values.get(i).and_then(|v| v.last()).copied().filter(|v| v.is_finite()),
+                    "unit": g.kind.unit(),
+                    "converged": self.converged.get(i).copied().unwrap_or(false),
+                })
+            })
+            .collect();
+        serde_json::Value::Array(goals)
+    }
+
     pub fn write(&self, out: &Path, m: &mut RunManifest) -> Result<()> {
         let mut columns: Vec<(&str, Vec<f64>)> =
             vec![("step", self.steps.iter().map(|s| *s as f64).collect())];

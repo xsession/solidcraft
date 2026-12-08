@@ -719,10 +719,13 @@ fn probe_marker(ui: &mut egui::Ui, painter: &egui::Painter, view: &ViewState, gr
     let Some(probe) = &view.model_probe else { return };
     let t = Tokens::get();
     let field = grid.fields.get(view.slice_field).map(|f| f.name.as_str()).unwrap_or_default();
-    let unit = post::unit_hint(field).map(|u| format!(" {u}")).unwrap_or_default();
+    let unit = post::unit_hint(field);
     let value = probe.cell.and_then(|cell| grid.value(view.slice_field, cell));
     let text = match value {
-        Some(value) => format!("{field} = {value:.4e}{unit}"),
+        Some(value) => match unit.and_then(|unit| super::shown_value(view, value, unit)) {
+            Some((shown, unit)) => format!("{field} = {} {unit}", super::readable(shown)),
+            None => format!("{field} = {value:.4e}{}", unit.map(|u| format!(" {u}")).unwrap_or_default()),
+        },
         None => tr("multiphysics.probe_no_fluid").to_string(),
     };
     if let Some(at) = to_screen(probe.at_mm) {

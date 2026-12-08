@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 64 64">
+  <title>Local mesh</title>
+  <path d="M8.51 18.75L28 30L28 52.5L8.51 41.25Z" fill="#328bd3"/>
+  <path d="M47.49 18.75L28 30L28 52.5L47.49 41.25Z" fill="#236ead"/>
+  <path d="M28 7.5L47.49 18.75L28 30L8.51 18.75Z" fill="#b9ddf8"/>
+  <path d="M28 7.5L47.49 18.75L47.49 41.25L28 52.5L8.51 41.25L8.51 18.75Z M8.51 18.75L28 30L47.49 18.75 M28 30L28 52.5 M8.51 18.75L47.49 18.75 M8.51 18.75L28 52.5L47.49 18.75" fill="none" stroke="#34465b" stroke-width="2.55" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M40.5 36L55.5 36A3.5 3.5 0 0 1 59 39.5L59 54.5A3.5 3.5 0 0 1 55.5 58L40.5 58A3.5 3.5 0 0 1 37 54.5L37 39.5A3.5 3.5 0 0 1 40.5 36Z" fill="#236ead" stroke="#ffffff" stroke-width="2.2" stroke-linejoin="round" stroke-linecap="round"/>
+  <path d="M44.33 39.5L44.33 54.5 M51.67 39.5L51.67 54.5 M40.5 43.33L55.5 43.33 M40.5 50.67L55.5 50.67" fill="none" stroke="#ffffff" stroke-width="2.2" stroke-linecap="round"/>
+</svg>

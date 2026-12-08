@@ -22,15 +22,17 @@ struct FakeHost {
     requests: Arc<Mutex<Vec<FrozenRun>>>,
     outcome: Arc<Mutex<Option<Outcome>>>,
     cancellations: Arc<AtomicUsize>,
+    progress: Arc<Mutex<Option<JobProgress>>>,
 }
 struct FakeJob {
     outcome: Arc<Mutex<Option<Outcome>>>,
     cancellations: Arc<AtomicUsize>,
+    progress: Arc<Mutex<Option<JobProgress>>>,
 }
 impl Host for FakeHost {
     fn start(&self, request: FrozenRun) -> std::result::Result<Box<dyn Job>, String> {
         self.requests.lock().unwrap().push(request);
-        Ok(Box::new(FakeJob { outcome: self.outcome.clone(), cancellations: self.cancellations.clone() }))
+        Ok(Box::new(FakeJob { outcome: self.outcome.clone(), cancellations: self.cancellations.clone(), progress: self.progress.clone() }))
     }
 }
 impl Job for FakeJob {
@@ -39,6 +41,9 @@ impl Job for FakeJob {
     }
     fn cancel(&mut self) {
         self.cancellations.fetch_add(1, Ordering::SeqCst);
+    }
+    fn progress(&self) -> Option<JobProgress> {
+        self.progress.lock().unwrap().clone()
     }
 }
 fn evidence(request: &FrozenRun) -> RunEvidence {
@@ -138,6 +143,21 @@ fn results_keep_only_current_evidence_and_artifacts_survive_reopen() {
     assert!(s.multiphysics_jobs()[0].stale);
     assert!(s.execute("multiphysics.run.keep", &json!({"job_id":job["id"]})).is_err());
     assert_eq!(s.doc.multiphysics.study(&id).unwrap().runs.len(), 1);
+}
+#[test]
+fn running_jobs_report_the_solvers_progress_until_they_end() {
+    let (mut s, host, id) = setup();
+    s.execute("multiphysics.run.start", &json!({"id":id})).unwrap();
+    s.poll_multiphysics_jobs();
+    assert_eq!(s.multiphysics_jobs()[0].progress, None);
+    let goal = GoalProgress { name: "Outlet flow".into(), value: Some(0.25), unit: "m^3/s".into(), converged: false };
+    let progress = JobProgress { step: 40, steps: 200, goals: vec![goal] };
+    *host.progress.lock().unwrap() = Some(progress.clone());
+    s.poll_multiphysics_jobs();
+    assert_eq!(s.multiphysics_jobs()[0].progress, Some(progress));
+    complete(&mut s, &host);
+    assert_eq!(s.multiphysics_jobs()[0].state, "succeeded");
+    assert_eq!(s.multiphysics_jobs()[0].progress, None);
 }
 #[test]
 fn cancellation_rejects_late_completion_and_document_replacement_retires_workers() {

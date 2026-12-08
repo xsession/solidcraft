@@ -61,4 +61,6 @@ The scalar operator is `-div(k grad u) + c u = f`; Robin assembly adds `alpha*u`
 
 Physical API fields use SI units when their names or upstream contracts specify SI. Optical geometric lengths use metres, while optical wavelength/material/thin-film interfaces explicitly use nanometres. Euler examples are nondimensional reference problems. LBM uses lattice units; its exported quantities are named accordingly and no physical-unit conversion is inferred. Maxwell energy is field energy per transverse area, and 2D acoustic energy is per out-of-plane depth.
 
+While a `collocated_flow3d` or poly-mesh time series runs, `progress.json` in the output directory says how far it has come: `{"step", "steps", "time_s", "wall_s", "goals"}`, where `goals` lists each goal's `name`, latest `value`, `unit` and whether it has `converged` (empty for a case without goals). It is rewritten whole at most four times a second (written aside, then renamed), is no artifact, and is removed when the series finishes.
+
 The `manifest.json` records the exact resolved input, port version, source revision, backend, metrics and artifact list. There is no HTTP service, CAD study adapter, arbitrary commercial-project importer or general restart loader in this release.

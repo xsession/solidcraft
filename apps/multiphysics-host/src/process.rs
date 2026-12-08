@@ -9,7 +9,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use serde_json::Value;
 use solidcraft_engine::multiphysics::{Artifact, RunEvidence, validate_artifact_name, validate_evidence, validate_producer};
-use solidcraft_engine::multiphysics_jobs::{FrozenRun, Host, Job, Outcome};
+use solidcraft_engine::multiphysics_jobs::{FrozenRun, Host, Job, JobProgress, Outcome};
 
 // The manifest embeds the authored case and can be pretty-printed. Bound the raw
 // file by the domain artifact limit; validate_evidence checks its compact JSON
@@ -18,6 +18,10 @@ const MAX_MANIFEST_BYTES: usize = solidcraft_engine::multiphysics::MAX_ARTIFACT_
 const MAX_ARTIFACT_BYTES: usize = 16 << 20;
 const MAX_ARTIFACTS: usize = 128;
 const MAX_STDERR_BYTES: usize = 16 << 10;
+/// The solver's progress file is a few hundred bytes; anything larger is not read.
+const MAX_PROGRESS_BYTES: u64 = 64 << 10;
+/// How often the worker reads the progress file.
+const PROGRESS_INTERVAL: Duration = Duration::from_millis(250);
 static NEXT_DIRECTORY: AtomicU64 = AtomicU64::new(1);
 
 /// Host configuration is application state, never a field in an imported study.
@@ -69,6 +73,7 @@ struct ProcessJob {
     receiver: Mutex<mpsc::Receiver<Outcome>>,
     cancelled: Arc<AtomicBool>,
     finished: bool,
+    progress: Arc<Mutex<Option<JobProgress>>>,
 }
 
 impl Host for ProcessHost {
@@ -76,15 +81,17 @@ impl Host for ProcessHost {
         let host = self.clone();
         let cancelled = Arc::new(AtomicBool::new(false));
         let worker_cancelled = cancelled.clone();
+        let progress = Arc::new(Mutex::new(None));
+        let worker_progress = progress.clone();
         let (sender, receiver) = mpsc::channel();
         std::thread::Builder::new()
             .name("solidcraft-multiphysics".into())
             .spawn(move || {
-                let outcome = host.run(request, &worker_cancelled);
+                let outcome = host.run(request, &worker_cancelled, &worker_progress);
                 let _ = sender.send(outcome);
             })
             .map_err(|error| format!("cannot start solver worker: {error}"))?;
-        Ok(Box::new(ProcessJob { receiver: Mutex::new(receiver), cancelled, finished: false }))
+        Ok(Box::new(ProcessJob { receiver: Mutex::new(receiver), cancelled, finished: false, progress }))
     }
 }
 
@@ -108,6 +115,13 @@ impl Job for ProcessJob {
     fn cancel(&mut self) {
         self.cancelled.store(true, Ordering::Release);
     }
+
+    fn progress(&self) -> Option<JobProgress> {
+        if self.finished {
+            return None;
+        }
+        self.progress.lock().ok().and_then(|progress| progress.clone())
+    }
 }
 
 impl Drop for ProcessJob {
@@ -117,14 +131,14 @@ impl Drop for ProcessJob {
 }
 
 impl ProcessHost {
-    fn run(&self, request: FrozenRun, cancelled: &AtomicBool) -> Outcome {
-        match self.run_inner(request, cancelled) {
+    fn run(&self, request: FrozenRun, cancelled: &AtomicBool, progress: &Mutex<Option<JobProgress>>) -> Outcome {
+        match self.run_inner(request, cancelled, progress) {
             Ok(outcome) => outcome,
             Err(error) => Outcome::Failed(error),
         }
     }
 
-    fn run_inner(&self, request: FrozenRun, cancelled: &AtomicBool) -> Result<Outcome, String> {
+    fn run_inner(&self, request: FrozenRun, cancelled: &AtomicBool, progress: &Mutex<Option<JobProgress>>) -> Result<Outcome, String> {
         if cancelled.load(Ordering::Acquire) {
             return Ok(Outcome::Cancelled);
         }
@@ -173,7 +187,16 @@ impl ProcessHost {
             }
         }
         let started = Instant::now();
+        let mut read_progress = started;
         let status = loop {
+            if read_progress.elapsed() >= PROGRESS_INTERVAL {
+                read_progress = Instant::now();
+                if let Some(latest) = read_progress_file(&output)
+                    && let Ok(mut shared) = progress.lock()
+                {
+                    *shared = Some(latest);
+                }
+            }
             if cancelled.load(Ordering::Acquire) {
                 terminate(&mut child);
                 return Ok(Outcome::Cancelled);
@@ -211,6 +234,26 @@ impl ProcessHost {
         }
         Ok(Outcome::Completed(evidence))
     }
+}
+
+/// The solver's `progress.json`, if it has written one: the step, the step count and the
+/// goals' latest values. A missing, oversized or unreadable file is no progress, never an error;
+/// the solver renames each version into place whole, so a read never sees half of one.
+fn read_progress_file(output: &Path) -> Option<JobProgress> {
+    let path = output.join("progress.json");
+    let metadata = fs::symlink_metadata(&path).ok()?;
+    if !metadata.is_file() || metadata.len() > MAX_PROGRESS_BYTES {
+        return None;
+    }
+    let progress: JobProgress = serde_json::from_slice(&fs::read(&path).ok()?).ok()?;
+    let mut progress = progress;
+    progress.goals.truncate(32);
+    for goal in &mut progress.goals {
+        goal.name = goal.name.chars().take(80).collect();
+        goal.unit = goal.unit.chars().take(16).collect();
+        goal.value = goal.value.filter(|value| value.is_finite());
+    }
+    (progress.steps > 0 && progress.step <= progress.steps).then_some(progress)
 }
 
 fn terminate(child: &mut Child) {

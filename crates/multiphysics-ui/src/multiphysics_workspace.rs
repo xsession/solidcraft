@@ -124,6 +124,11 @@ pub struct ViewState {
     line_samples: usize,
     compare_run: Option<String>,
     goal_index: Option<usize>,
+    /// Result values shown in pascals and degrees Celsius instead of the solver's own units
+    /// (kinematic pressure, kelvin): a display choice for this session, never saved.
+    engineering_units: bool,
+    /// The shown study's fluid density (kg/m³), for pressure in pascals.
+    density: Option<f64>,
     #[cfg(not(target_arch = "wasm32"))]
     show_3d: bool,
     /// For a study of the loaded model: the cut plot drawn over the model in the 3-D view.
@@ -257,6 +262,8 @@ impl Default for ViewState {
             line_samples: 100,
             compare_run: None,
             goal_index: None,
+            engineering_units: false,
+            density: None,
             #[cfg(not(target_arch = "wasm32"))]
             show_3d: false,
             #[cfg(not(target_arch = "wasm32"))]
@@ -1944,6 +1951,9 @@ fn poll_inspection(app: &SolveApp, state: &mut State) {
             state.slice_field = 0;
             state.slice_layer = MIDDLE_LAYER;
             state.field_3d = Default::default();
+            // A run of a study of the loaded model opens drawn on the model in the 3-D view,
+            // where the person knows the parts; the flat slice stays a click away.
+            state.on_model = app.session.doc.multiphysics.study(&job.key.study).is_some_and(|study| study.model.is_some());
         }
         state.inspected = Some(Inspected { key: job.key, outcome });
     }
@@ -2269,7 +2279,92 @@ fn result_summary(state: &State, study: &Study, ui: &mut egui::Ui) {
         }));
     }
     ui.separator();
+    if fan_section(run, ui) {
+        ui.separator();
+    }
     ui.label(tr("multiphysics.result_scope"));
+}
+
+/// The run's fans against their curves, under a heading; whether it drew anything.
+fn fan_section(run: &solidcraft_engine::multiphysics::RunEvidence, ui: &mut egui::Ui) -> bool {
+    let fans = fan_checks(run);
+    if fans.is_empty() {
+        return false;
+    }
+    ui.strong(tr("multiphysics.fan_check"));
+    for (ok, text) in fans {
+        let colour = if ok { Tokens::get().form_success } else { Tokens::get().warning };
+        ui.add(egui::Label::new(RichText::new(text).color(colour)).wrap());
+    }
+    true
+}
+
+/// Each fan's operating point against its curve, as a line to read and whether it is sound.
+/// A fan's curve is never extrapolated, so a flow past either end of it holds the end's
+/// pressure rise: the result then does not describe that fan. A negative flow is air going
+/// through it against its direction. Fans come from `internal_fans.json` (fans inside the
+/// domain) and `fan_operating_point.json` (a fan on an inlet).
+fn fan_checks(run: &solidcraft_engine::multiphysics::RunEvidence) -> Vec<(bool, String)> {
+    let mut fans: Vec<Value> = Vec::new();
+    if let Some(report) = artifact_text(run, "internal_fans.json").and_then(|text| serde_json::from_str::<Value>(text).ok()) {
+        fans.extend(report.get("fans").and_then(Value::as_array).into_iter().flatten().take(16).cloned());
+    }
+    if let Some(point) = artifact_text(run, "fan_operating_point.json").and_then(|text| serde_json::from_str::<Value>(text).ok()) {
+        let mut fan = point.clone();
+        if fan.get("name").is_none() {
+            fan["name"] = point.get("patch").cloned().unwrap_or(Value::Null);
+        }
+        if fan.get("pressure_rise_pa").is_none() {
+            fan["pressure_rise_pa"] = point.get("curve_pressure_rise_pa").cloned().unwrap_or(Value::Null);
+        }
+        fans.push(fan);
+    }
+    let mut lines = Vec::new();
+    for fan in &fans {
+        let name = fan.get("name").and_then(Value::as_str).unwrap_or("").chars().take(80).collect::<String>();
+        let Some(flow) = fan.get("volume_flow_m3_per_s").and_then(Value::as_f64).filter(|v| v.is_finite()) else { continue };
+        let curve: Vec<f64> = fan
+            .get("curve")
+            .and_then(Value::as_array)
+            .into_iter()
+            .flatten()
+            .filter_map(|point| point.get("volume_flow_m3_per_s").and_then(Value::as_f64))
+            .filter(|v| v.is_finite())
+            .collect();
+        let (Some(low), Some(high)) =
+            (curve.iter().copied().reduce(f64::min), curve.iter().copied().reduce(f64::max))
+        else {
+            continue;
+        };
+        let rise = fan.get("pressure_rise_pa").and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(0.0);
+        let args = |extra: &[(&str, &str)]| -> Vec<(String, String)> {
+            let mut all = vec![
+                ("fan".to_string(), name.clone()),
+                ("flow".to_string(), readable(flow)),
+                ("low".to_string(), readable(low)),
+                ("high".to_string(), readable(high)),
+                ("rise".to_string(), readable(rise)),
+            ];
+            all.extend(extra.iter().map(|(k, v)| ((*k).to_string(), (*v).to_string())));
+            all
+        };
+        let text = |key: &str, extra: &[(&str, &str)]| {
+            let owned = args(extra);
+            let pairs: Vec<(&str, &str)> = owned.iter().map(|(k, v)| (k.as_str(), v.as_str())).collect();
+            solidcraft_ui_text::format(key, &pairs)
+        };
+        if flow < 0.0 {
+            lines.push((false, text("multiphysics.fan_backwards", &[])));
+        } else if flow > high {
+            let times = if high > 0.0 { readable((flow / high * 10.0).round() / 10.0) } else { "∞".into() };
+            lines.push((false, text("multiphysics.fan_past_curve", &[("times", &times)])));
+        } else if flow < low {
+            lines.push((false, text("multiphysics.fan_below_curve", &[])));
+        } else {
+            lines.push((true, text("multiphysics.fan_on_curve", &[])));
+        }
+    }
+    lines
 }
 
 fn apply(app: &mut SolveApp, state: &mut State, study: &Study) {
@@ -2645,9 +2740,13 @@ fn jobs(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::Ui)
             });
             if active {
                 ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
-                let seconds = (now - started).max(0.0) as u64;
-                let elapsed = format!("{}:{:02}", seconds / 60, seconds % 60);
-                ui.label(RichText::new(solidcraft_ui_text::format("multiphysics.job_elapsed", &[("time", &elapsed)])).color(t.text_dim));
+                let seconds = (now - started).max(0.0);
+                let elapsed = clock(seconds);
+                if let Some(progress) = job.progress.as_ref().filter(|p| p.steps > 0) {
+                    job_progress(ui, &job.id, progress, seconds, &elapsed, state.view.engineering_units);
+                } else {
+                    ui.label(RichText::new(solidcraft_ui_text::format("multiphysics.job_elapsed", &[("time", &elapsed)])).color(t.text_dim));
+                }
                 if button(ui, "multiphysics.cancel_job", &format!("multiphysics:cancel_job:{}", job.id), job.state != "cancelling").clicked() {
                     command(app, state, "multiphysics.run.cancel", json!({"job_id":job.id}));
                 }
@@ -2677,6 +2776,71 @@ fn jobs(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::Ui)
             ui.label(tr("multiphysics.no_jobs"));
         }
     });
+}
+
+/// A duration as minutes and seconds (`3:07`), or hours too from an hour (`1:02:07`).
+fn clock(seconds: f64) -> String {
+    let seconds = if seconds.is_finite() { seconds.max(0.0).round() as u64 } else { 0 };
+    if seconds >= 3600 {
+        format!("{}:{:02}:{:02}", seconds / 3600, seconds / 60 % 60, seconds % 60)
+    } else {
+        format!("{}:{:02}", seconds / 60, seconds % 60)
+    }
+}
+
+/// How far a running solve has come: the step out of the most it takes, a bar, the time so far
+/// and about how long is left (from the pace so far), and each goal's latest value. Goals may
+/// settle and end the run before its last step, so the time left is the most it will take.
+fn job_progress(
+    ui: &mut egui::Ui,
+    id: &str,
+    progress: &solidcraft_engine::multiphysics_jobs::JobProgress,
+    seconds: f64,
+    elapsed: &str,
+    celsius: bool,
+) {
+    let t = Tokens::get();
+    let fraction = (progress.step as f64 / progress.steps as f64).clamp(0.0, 1.0);
+    crate::ui_kit::progress(ui, &format!("multiphysics_job:{id}"), fraction as f32);
+    let step = solidcraft_ui_text::format(
+        "multiphysics.job_step",
+        &[("step", &progress.step.to_string()), ("steps", &progress.steps.to_string())],
+    );
+    let mut line = format!("{step} · {}", solidcraft_ui_text::format("multiphysics.job_elapsed", &[("time", elapsed)]));
+    // A pace needs a few steps and a few seconds behind it before it means anything.
+    if progress.step >= 3 && seconds >= 2.0 && progress.step < progress.steps {
+        let left = seconds * (progress.steps - progress.step) as f64 / progress.step as f64;
+        line = format!("{line} · {}", solidcraft_ui_text::format("multiphysics.job_left", &[("time", &clock(left))]));
+    }
+    ui.label(RichText::new(line).color(t.text_dim));
+    if progress.goals.is_empty() {
+        return;
+    }
+    egui::Grid::new(("multiphysics_job_goals", id)).num_columns(3).spacing([t.space_12, t.space_2]).show(ui, |ui| {
+        for goal in &progress.goals {
+            ui.add(egui::Label::new(solver_name(&goal.name, false)).extend());
+            let unit = unit_text(&goal.unit);
+            let shown = goal.value.map(|value| if celsius { engineering(value, &unit, None).unwrap_or((value, "")) } else { (value, "") });
+            let text = match shown {
+                None => "–".to_string(),
+                Some((value, "")) if unit.is_empty() => readable(value),
+                Some((value, "")) => format!("{} {unit}", readable(value)),
+                Some((value, converted)) => format!("{} {converted}", readable(value)),
+            };
+            ui.add(egui::Label::new(RichText::new(text).monospace()).extend());
+            if goal.converged {
+                ui.add(egui::Label::new(RichText::new(tr("multiphysics.goal_settled")).color(t.text_dim)).extend());
+            } else {
+                ui.label("");
+            }
+            ui.end_row();
+        }
+    });
+}
+
+/// A solver unit as people write it: `m3/s` as `m³/s`, `m2` as `m²`.
+fn unit_text(unit: &str) -> String {
+    unit.replace("^", "").replace("m3", "m³").replace("m2", "m²")
 }
 
 /// The category of a template name such as `"Battery · four-cell series pack cycle"`.
@@ -2813,6 +2977,10 @@ fn results(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::
     let all = focus == shell::Node::Results;
     if focus == shell::Node::Report {
         result_summary(state, study, ui);
+        ui.separator();
+    } else if all && fan_section(run, ui) {
+        // A fan off its curve or running backwards makes every other result doubtful: it is
+        // said where the results open, not only in the report.
         ui.separator();
     }
     post_processing(app, state, study, run, focus, ui);
@@ -3130,7 +3298,9 @@ fn part_centre(app: &mut SolveApp, view: &mut ViewState) -> Option<[f64; 3]> {
 #[cfg(not(target_arch = "wasm32"))]
 fn slice_view(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, grid: &solidcraft_engine::multiphysics::vtk::BoxGrid) {
     let previous_axis = view.slice_axis;
-    let model_study = view.selected.as_ref().and_then(|id| app.session.doc.multiphysics.study(id)).is_some_and(|s| s.model.is_some());
+    let shown_study = view.selected.as_ref().and_then(|id| app.session.doc.multiphysics.study(id));
+    view.density = shown_study.and_then(|s| s.case.pointer("/config/density")).and_then(Value::as_f64).filter(|d| d.is_finite() && *d > 0.0);
+    let model_study = shown_study.is_some_and(|s| s.model.is_some());
     if !model_study {
         view.on_model = false;
     }
@@ -3420,6 +3590,23 @@ pub(crate) fn readable(value: f64) -> String {
     format!("{value:.decimals$}")
 }
 
+/// A value in a solver unit as pascals or degrees Celsius: kelvin less 273.15, and kinematic
+/// pressure (m²/s², pressure over density) times the fluid's density. `None` for any other
+/// unit, or kinematic pressure with no density known.
+fn engineering(value: f64, unit: &str, density: Option<f64>) -> Option<(f64, &'static str)> {
+    match unit {
+        "K" => Some((value - 273.15, "°C")),
+        _ if unit.starts_with("m²/s² (kinematic)") => density.map(|density| (value * density, "Pa")),
+        _ => None,
+    }
+}
+
+/// A value as the person chose to see it: in pascals and degrees Celsius when they asked and the
+/// unit converts, else as the solver gave it (`None`).
+fn shown_value(view: &ViewState, value: f64, unit: &str) -> Option<(f64, &'static str)> {
+    if view.engineering_units { engineering(value, unit, view.density) } else { None }
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn tick_label(value: f64) -> String {
     if value != 0.0 && !(1e-3..1e4).contains(&value.abs()) { format!("{value:.2e}") } else { format!("{value}") }
@@ -3427,15 +3614,24 @@ fn tick_label(value: f64) -> String {
 
 /// A continuous gradient bar with nice tick values, the range ends and the unit.
 #[cfg(not(target_arch = "wasm32"))]
-fn field_legend(ui: &mut egui::Ui, view: &ViewState, low: f64, high: f64, unit: Option<&str>, visible: usize) {
+fn field_legend(ui: &mut egui::Ui, view: &mut ViewState, low: f64, high: f64, unit: Option<&str>, visible: usize) {
     let t = Tokens::get();
     let scale = view.color_scale;
+    let convertible = unit.is_some_and(|unit| engineering(0.0, unit, Some(1.0)).is_some());
+    let (low, high, unit) = match unit.and_then(|unit| shown_value(view, low, unit).zip(shown_value(view, high, unit))) {
+        Some(((low, unit), (high, _))) => (low, high, Some(unit)),
+        None => (low, high, unit),
+    };
     let legend = ui.vertical(|ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(tr("multiphysics.slice_value_range")).backing_on_hover_text(tr("multiphysics.slice_units"));
             ui.label(format!("{} … {}", readable(low), readable(high)));
             if let Some(unit) = unit {
                 ui.monospace(format!("[{unit}]"));
+            }
+            if convertible {
+                let response = crate::ui_kit::checkbox(ui, tr("multiphysics.units_engineering"), &mut view.engineering_units);
+                crate::scenario::publish_target("multiphysics:units_engineering", response.rect);
             }
             ui.monospace(format!("{}: {visible}", tr("multiphysics.slice_cells")));
             ui.label(RichText::new(tr(&format!("multiphysics.range_{}", view.range_mode.key()))).small().color(t.text_dim));
@@ -4714,6 +4910,51 @@ mod tests {
         assert_eq!(solver_name("goals_converged", false), "Goals converged");
     }
 
+    /// A run's fans are checked against their curves: one far past its curve's end, one going
+    /// backwards and one on its curve each say so, and nothing is said for a run with no fans.
+    #[test]
+    fn fans_are_checked_against_their_curves() {
+        let curve = json!([{"volume_flow_m3_per_s":0.0,"pressure_rise_pa":80.0},{"volume_flow_m3_per_s":0.02,"pressure_rise_pa":0.0}]);
+        let report = json!({"fans":[
+            {"name":"Past","volume_flow_m3_per_s":14.0,"pressure_rise_pa":0.0,"curve":curve},
+            {"name":"Back","volume_flow_m3_per_s":-0.5,"pressure_rise_pa":80.0,"curve":curve},
+            {"name":"Fine","volume_flow_m3_per_s":0.01,"pressure_rise_pa":40.0,"curve":curve},
+        ]});
+        let run = |artifacts: Vec<solidcraft_engine::multiphysics::Artifact>| solidcraft_engine::multiphysics::RunEvidence {
+            id: "r".into(),
+            study_revision: 1,
+            case_hash: String::new(),
+            input_case: json!({}),
+            manifest: json!({}),
+            artifacts,
+        };
+        let checks = fan_checks(&run(vec![solidcraft_engine::multiphysics::Artifact { name: "internal_fans.json".into(), text: report.to_string() }]));
+        assert_eq!(checks.iter().map(|(ok, _)| *ok).collect::<Vec<_>>(), [false, false, true]);
+        assert!(checks[0].1.contains("700 times") && checks[0].1.contains("0.02000 m³/s"), "{}", checks[0].1);
+        assert!(checks[1].1.contains("backwards through Back"), "{}", checks[1].1);
+        assert!(checks[2].1.starts_with("Fine: 0.01000 m³/s at 40 Pa"), "{}", checks[2].1);
+        assert!(fan_checks(&run(vec![])).is_empty());
+    }
+
+    /// Pa and °C are a display choice: kelvin and kinematic pressure convert, other units and a
+    /// pressure with no density stay as the solver gave them; the monitor's clock and units read
+    /// as people write them.
+    #[test]
+    fn results_show_in_pascals_and_celsius_only_when_asked() {
+        assert_eq!(engineering(300.0, "K", None), Some((300.0 - 273.15, "°C")));
+        assert_eq!(engineering(10.0, "m²/s² (kinematic)", Some(1.2)), Some((12.0, "Pa")));
+        assert_eq!(engineering(10.0, "m²/s² (kinematic)", None), None);
+        assert_eq!(engineering(3.0, "m/s", Some(1.2)), None);
+        let mut view = ViewState::default();
+        assert_eq!(shown_value(&view, 300.0, "K"), None);
+        view.engineering_units = true;
+        assert_eq!(shown_value(&view, 273.15, "K"), Some((0.0, "°C")));
+        assert_eq!(clock(187.4), "3:07");
+        assert_eq!(clock(3727.0), "1:02:07");
+        assert_eq!(clock(f64::NAN), "0:00");
+        assert_eq!(unit_text("m3/s"), "m³/s");
+    }
+
     /// Each result label names its own value: the component table's headers once sat one column
     /// over (a power read as a mean temperature) and Minimum and Maximum were swapped.
     #[test]
@@ -5548,7 +5789,7 @@ mod tests {
                         let cell = egui::Rect::from_min_size(rect.min + egui::vec2(x * 20.0, y * 10.0), egui::vec2(20.0, 10.0));
                         ui.painter().rect_filled(cell, 0.0, scale_color(view.color_scale, *value, low, high));
                     }
-                    field_legend(ui, &view, low, high, Some("K"), values.len());
+                    field_legend(ui, &mut view, low, high, Some("K"), values.len());
                 });
             crate::ui_kit::test_textures_update(&mut textures, &output.textures_delta);
             output.textures_delta.clear();

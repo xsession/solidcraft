@@ -685,7 +685,7 @@ fn groups(app: &SolveApp, state: &State, study: Option<&Study>, tab: usize) -> V
             "multiphysics.group_mesh",
             vec![
                 cmd("mesh", "multiphysics.tree_global_mesh", "mesh_body", has_study),
-                cmd("local_mesh", "multiphysics.menu_local_mesh", "mesh_body", has_study),
+                cmd("local_mesh", "multiphysics.menu_local_mesh", "mesh_local", has_study),
             ],
         ),
         (
@@ -1159,6 +1159,12 @@ pub(super) fn start_run(app: &mut SolveApp, state: &mut State, study: &Study) {
         return;
     }
     let study = &app.session.doc.multiphysics.study(&study.id).cloned().unwrap_or_else(|| study.clone());
+    // Bringing a study of the model up to date makes a new revision of it. A draft with no
+    // edits of its own follows it; one that names the old revision would read as a conflict
+    // and refuse this Run (a second click worked only because the draft had caught up).
+    if state.drafts.get(&study.id).is_some_and(|draft| !draft.dirty() && draft.expected_revision != study.revision) {
+        state.drafts.insert(study.id.clone(), Draft::from_study(study));
+    }
     let report = state.study_preflight(&app.session.doc.multiphysics.clone(), study);
     let ready =
         Readiness::for_study(study, state.drafts.get(&study.id), app.session.multiphysics_host_available(), report.errors.is_empty()).can_run();
@@ -2406,6 +2412,9 @@ fn wizard(app: &mut SolveApp, state: &mut State, ctx: &egui::Context, graphics: 
                 }
             }
         });
+        // The page's own layout leaves the cursor where its content ends; the buttons go below
+        // the whole fixed body, at the same place on every page.
+        ui.advance_cursor_after_rect(Rect::from_min_size(top, vec2(width, height)));
         let valid = wizard.candidate.as_ref().map(solidcraft_engine::multiphysics::validate_case);
         if let Some(Err(e)) = &valid {
             ui.colored_label(Tokens::get().form_error, e.to_string());
@@ -2414,7 +2423,11 @@ fn wizard(app: &mut SolveApp, state: &mut State, ctx: &egui::Context, graphics: 
             ui.colored_label(Tokens::get().form_error, e);
         }
         ui.separator();
-        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+        // One row the height of a button: a right-to-left layout on its own takes every point
+        // of height left below it, centres the buttons in it and stretches the window to the
+        // bottom of the screen.
+        let row = vec2(ui.available_width(), Tokens::get().control_height);
+        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
             if button(ui, "multiphysics.cancel_draft", "multiphysics:wizard_cancel", true).clicked() {
                 cancel = true;
             }

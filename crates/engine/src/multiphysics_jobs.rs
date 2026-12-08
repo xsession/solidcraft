@@ -25,6 +25,31 @@ pub trait Host: Send + Sync {
 pub trait Job: Send + Sync {
     fn poll(&mut self) -> Option<Outcome>;
     fn cancel(&mut self);
+    /// How far the running solver has come, when it says.
+    fn progress(&self) -> Option<JobProgress> {
+        None
+    }
+}
+
+/// How far a running solve has come: the step it is on, how many steps it takes at most, and
+/// its goals' latest values. A solver with goals may finish early, when they settle.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct JobProgress {
+    pub step: u64,
+    pub steps: u64,
+    #[serde(default)]
+    pub goals: Vec<GoalProgress>,
+}
+
+/// One goal's latest value in a running solve.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct GoalProgress {
+    pub name: String,
+    pub value: Option<f64>,
+    #[serde(default)]
+    pub unit: String,
+    #[serde(default)]
+    pub converged: bool,
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, JsonSchema)]
@@ -37,6 +62,9 @@ pub struct JobSnapshot {
     pub message: String,
     pub stale: bool,
     pub evidence: Option<Arc<RunEvidence>>,
+    /// How far the solve has come while it runs; cleared when it ends.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub progress: Option<JobProgress>,
 }
 impl JobSnapshot {
     pub fn active(&self) -> bool {
@@ -100,9 +128,15 @@ impl Session {
     }
     pub fn poll_multiphysics_jobs(&mut self) {
         for entry in &mut self.multiphysics_jobs.entries {
-            let Some(outcome) = entry.handle.as_mut().and_then(|job| job.poll()) else { continue };
+            let Some(outcome) = entry.handle.as_mut().and_then(|job| job.poll()) else {
+                if let Some(progress) = entry.handle.as_ref().and_then(|job| job.progress()) {
+                    entry.snapshot.progress = Some(progress);
+                }
+                continue;
+            };
             let cancelling = entry.snapshot.state == "cancelling";
             entry.handle = None;
+            entry.snapshot.progress = None;
             match outcome {
                 Outcome::Cancelled => {
                     entry.snapshot.state = "cancelled".into();
@@ -204,6 +238,7 @@ impl Session {
             message: "Numerical worker started".into(),
             stale: false,
             evidence: None,
+            progress: None,
         };
         self.multiphysics_jobs.entries.push(Entry {
             snapshot: snapshot.clone(),

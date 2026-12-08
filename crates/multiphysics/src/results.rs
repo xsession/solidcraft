@@ -267,7 +267,7 @@ pub fn legend_ticks(min: f64, max: f64, target: usize) -> Vec<f64> {
 /// carries no unit. Flow `pressure` is kinematic (pressure divided by density).
 pub fn unit_hint(name: &str) -> Option<&'static str> {
     let lower = name.to_ascii_lowercase();
-    if lower == "pressure" || lower == "p" || lower == "kinematic_pressure" {
+    if lower == "pressure" || lower == "p" || lower.starts_with("kinematic_pressure") {
         return Some("m²/s² (kinematic)");
     }
     const SUFFIXES: &[(&str, &str)] = &[
@@ -1331,6 +1331,7 @@ mod tests {
         assert_eq!(unit_hint("temperature_K"), Some("K"));
         assert_eq!(unit_hint("max_temperature_k"), Some("K"));
         assert_eq!(unit_hint("pressure"), Some("m²/s² (kinematic)"));
+        assert_eq!(unit_hint("kinematic_pressure_m2_per_s2"), Some("m²/s² (kinematic)"));
         assert_eq!(unit_hint("joule_heat_W_m3"), Some("W/m³"));
         assert_eq!(unit_hint("E_V_per_m"), Some("V/m"));
         assert_eq!(unit_hint("velocity"), None);

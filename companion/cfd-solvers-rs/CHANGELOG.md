@@ -2,6 +2,7 @@
 
 ## Unreleased
 
+- A running time series writes `progress.json` in its output directory: the step, the step count, the simulated and wall time and each goal's latest value, for a watching app's run monitor. It is removed when the series finishes.
 - `multigrid_pressure_v1`, `config.pressure_preconditioner` `multigrid`: conjugate gradients on
   the pressure equation preconditioned by an aggregation multigrid V-cycle (cells grouped with
   their strongly coupled neighbours, level by level, Gauss-Seidel sweeps). About ten times fewer
