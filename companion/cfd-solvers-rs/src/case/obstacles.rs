@@ -13,6 +13,9 @@ pub(super) struct SolidLayout {
     /// Sealed air pockets the plates of lumped bodies closed off and that were filled with
     /// the solid around them: their cells and that solid's index.
     pub filled_pockets: Vec<(usize, usize)>,
+    /// Per face of the background grid, the lumped body whose plate crosses it, whatever the
+    /// cells on either side hold ([`plate_crossings`]); empty when no plate was looked for.
+    pub plates: Vec<Option<usize>>,
 }
 
 /// The largest sealed pocket filled, as a share of the fluid cells.
@@ -29,9 +32,9 @@ fn fill_sealed_pockets(
     bodies: &[super::bodies::SurfaceBody],
     boxes: usize,
     solid: &mut [Option<usize>],
-) -> Result<Vec<(usize, usize)>> {
+) -> Result<(Vec<(usize, usize)>, Vec<Option<usize>>)> {
     if !bodies.iter().any(|b| b.lumped) && spec.open_sides.is_empty() {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), Vec::new()));
     }
     require(
         spec.open_sides.len() <= EXTERIOR.len()
@@ -45,7 +48,8 @@ fn fill_sealed_pockets(
             .and_then(|p| base.patches().get(p))
             .is_some_and(|p| spec.open_sides.iter().any(|s| *s == p.name))
     };
-    let plates = plate_faces(&base, bodies, boxes, solid);
+    let crossings = plate_crossings(&base, bodies, boxes);
+    let plates = plate_faces(&crossings, &base, solid);
     let n = base.cell_count();
     let mut region = vec![usize::MAX; n];
     // Per region: its cells, whether it reaches the domain's side, whether it reaches an open
@@ -108,7 +112,7 @@ fn fill_sealed_pockets(
         }
         filled.push((cells.len(), s));
     }
-    Ok(filled)
+    Ok((filled, crossings))
 }
 
 /// The most cells a grid with solids may have (`large_solid_grids_v1`; 32 768 before): room for a
@@ -193,7 +197,7 @@ pub(super) fn layout(
             }
         }
     }
-    let filled_pockets = fill_sealed_pockets(spec, bodies, obstacles.len(), &mut solid)?;
+    let (filled_pockets, plates) = fill_sealed_pockets(spec, bodies, obstacles.len(), &mut solid)?;
     let names = obstacles
         .iter()
         .map(|o| o.name.clone())
@@ -203,6 +207,7 @@ pub(super) fn layout(
         cell_solid: solid,
         names,
         filled_pockets,
+        plates,
     })
 }
 
@@ -226,6 +231,7 @@ pub(super) fn build(
     let SolidLayout {
         cell_solid: solid,
         names,
+        plates: crossings,
         ..
     } = layout(spec, obstacles, bodies)?;
     let count = solid.len();
@@ -291,7 +297,7 @@ pub(super) fn build(
         }
     }
     let mut faces = Vec::new();
-    let plates = plate_faces(&base, bodies, obstacles.len(), &solid);
+    let plates = plate_faces(&crossings, &base, &solid);
     for (fi, f) in base.faces().iter().enumerate() {
         let owner = retained.get(f.owner).copied().flatten();
         let neighbour = f.neighbour.and_then(|n| retained.get(n).copied().flatten());
@@ -678,9 +684,14 @@ pub(super) fn write_report(
     };
     let background: usize = case.mesh.dimensions.iter().product();
     let mut bodies = vec![];
+    // The solids' layout, worked out once for both sections below that need it.
+    let report_layout = if !case.cut_cells && (!case.bodies.is_empty() || !case.mesh.open_sides.is_empty()) {
+        Some(layout(&case.mesh, &case.obstacles, &case.bodies)?)
+    } else {
+        None
+    };
     // The staircase statistics describe whole-cell bodies; cut cells report their own above.
-    if !case.bodies.is_empty() && !case.cut_cells {
-        let layout = layout(&case.mesh, &case.obstacles, &case.bodies)?;
+    if let (false, Some(layout)) = (case.bodies.is_empty(), report_layout.as_ref()) {
         let [nx, ny, _] = case.mesh.dimensions;
         let (xs, ys, zs) = (case.mesh.nodes(0), case.mesh.nodes(1), case.mesh.nodes(2));
         let width = |v: &[f64], i: usize| v.get(i + 1).zip(v.get(i)).map_or(0.0, |(b, a)| b - a);
@@ -742,8 +753,8 @@ pub(super) fn write_report(
             object.insert("surface_bodies".into(), serde_json::Value::Array(bodies));
         }
     }
-    if !case.cut_cells && (case.bodies.iter().any(|b| b.lumped) || !case.mesh.open_sides.is_empty()) {
-        let layout = layout(&case.mesh, &case.obstacles, &case.bodies)?;
+    let sealing = case.bodies.iter().any(|b| b.lumped) || !case.mesh.open_sides.is_empty();
+    if let (true, Some(layout)) = (sealing, report_layout.as_ref()) {
         let pockets: Vec<serde_json::Value> = layout
             .filled_pockets
             .iter()
@@ -790,8 +801,8 @@ pub(super) fn fluid_face_origins(
     if obstacles.is_empty() && bodies.is_empty() {
         return Ok((0..base.face_count()).map(|f| (f, false)).collect());
     }
-    let cell_solid = layout(spec, obstacles, bodies)?.cell_solid;
-    let plates = plate_faces(&base, bodies, obstacles.len(), &cell_solid);
+    let SolidLayout { cell_solid, plates: crossings, .. } = layout(spec, obstacles, bodies)?;
+    let plates = plate_faces(&crossings, &base, &cell_solid);
     let solid: Vec<bool> = cell_solid.iter().map(Option::is_some).collect();
     let fluid = |c: usize| solid.get(c) == Some(&false);
     let mut origins = Vec::new();
@@ -814,13 +825,21 @@ pub(super) fn fluid_face_origins(
 /// per face of `base`, the solid whose surface crosses the line between the two cells' centres
 /// through the face's centre, along the face's axis. Such a face is a wall of that solid in the
 /// flow, on both sides; conduction through it is the energy equation's own (`case::partial`).
+/// `crossings` are [`plate_crossings`]' of `base`: a face is kept where both its cells are fluid.
+pub(super) fn plate_faces(crossings: &[Option<usize>], base: &PolyMesh, cell_solid: &[Option<usize>]) -> Vec<Option<usize>> {
+    let fluid = |c: usize| cell_solid.get(c) == Some(&None);
+    base.faces()
+        .iter()
+        .enumerate()
+        .map(|(fi, f)| crossings.get(fi).copied().flatten().filter(|_| fluid(f.owner) && f.neighbour.is_some_and(fluid)))
+        .collect()
+}
+
+/// Per inner face of `base`, the first `lumped` body (in order) whose surface crosses the line
+/// between the two cells' centres through the face's centre, along the face's axis, whatever the
+/// cells hold: worked out once for a layout and narrowed to the fluid's faces by [`plate_faces`].
 /// Grid boxes come first among the solids, so body `bi` is solid `boxes + bi`.
-pub(super) fn plate_faces(
-    base: &PolyMesh,
-    bodies: &[super::bodies::SurfaceBody],
-    boxes: usize,
-    cell_solid: &[Option<usize>],
-) -> Vec<Option<usize>> {
+fn plate_crossings(base: &PolyMesh, bodies: &[super::bodies::SurfaceBody], boxes: usize) -> Vec<Option<usize>> {
     let mut out = vec![None; base.face_count()];
     let coord = |v: Vec3, a: usize| match a {
         0 => v.x,
@@ -840,7 +859,7 @@ pub(super) fn plate_faces(
         let bins: [Bins; 3] = [0, 1, 2].map(|axis| Bins::new(body, axis, lo, hi));
         for (fi, f) in base.faces().iter().enumerate() {
             let Some(q) = f.neighbour else { continue };
-            if out[fi].is_some() || cell_solid.get(f.owner) != Some(&None) || cell_solid.get(q) != Some(&None) {
+            if out[fi].is_some() {
                 continue;
             }
             let normal = [f.area.x.abs(), f.area.y.abs(), f.area.z.abs()];
@@ -921,11 +940,16 @@ pub(super) fn fluid_regions(mesh: &PolyMesh) -> Vec<(usize, Vec3, Vec3)> {
 
 /// A body's triangles binned by their shadow on the plane across one axis: a uniform grid over
 /// the body's box in that plane, each bin listing the triangles whose shadow's box overlaps it.
+/// The lists are one array, bin after bin (`start` holds where each begins), and the grid has
+/// about as many bins as the body has triangles: a plate of a few triangles is not spread over
+/// thousands of empty lists. Every test against a bin's triangles is exact, so the bin size
+/// changes how many are tried, never the answer.
 struct Bins {
     lo: [f64; 2],
     step: [f64; 2],
     n: [usize; 2],
-    cells: Vec<Vec<u32>>,
+    start: Vec<usize>,
+    items: Vec<u32>,
 }
 
 impl Bins {
@@ -934,27 +958,51 @@ impl Bins {
     fn new(body: &super::bodies::SurfaceBody, axis: usize, lo: [f64; 3], hi: [f64; 3]) -> Self {
         let [b, c] = [(axis + 1) % 3, (axis + 2) % 3];
         let span = [hi[b] - lo[b], hi[c] - lo[c]];
-        let n = span.map(|s| if s > 0.0 && s.is_finite() { Self::SIDE } else { 1 });
+        let side = ((body.triangles.len() as f64).sqrt().ceil() as usize).clamp(1, Self::SIDE);
+        let n = span.map(|s| if s > 0.0 && s.is_finite() { side } else { 1 });
         let step = [0, 1].map(|k| if n[k] > 1 { span[k] / n[k] as f64 } else { 1.0 });
-        let mut bins = Self { lo: [lo[b], lo[c]], step, n, cells: vec![Vec::new(); n[0] * n[1]] };
-        for (ti, t) in body.triangles.iter().enumerate() {
-            let points = t.map(|i| body.vertices.get(i).copied().unwrap_or([f64::NAN; 3]));
-            let (mut l, mut h) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
-            for p in &points {
-                for (k, a) in [b, c].into_iter().enumerate() {
-                    l[k] = l[k].min(p[a]);
-                    h[k] = h[k].max(p[a]);
+        let mut bins = Self { lo: [lo[b], lo[c]], step, n, start: vec![0; n[0] * n[1] + 1], items: Vec::new() };
+        // Each triangle's range of bins, or `None` for one with a coordinate that is not finite.
+        let ranges: Vec<Option<[usize; 4]>> = body
+            .triangles
+            .iter()
+            .map(|t| {
+                let points = t.map(|i| body.vertices.get(i).copied().unwrap_or([f64::NAN; 3]));
+                let (mut l, mut h) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+                for p in &points {
+                    for (k, a) in [b, c].into_iter().enumerate() {
+                        l[k] = l[k].min(p[a]);
+                        h[k] = h[k].max(p[a]);
+                    }
                 }
-            }
-            if !(l[0].is_finite() && l[1].is_finite() && h[0].is_finite() && h[1].is_finite()) {
-                continue;
-            }
-            let (i0, j0) = (bins.index(0, l[0]), bins.index(1, l[1]));
-            let (i1, j1) = (bins.index(0, h[0]), bins.index(1, h[1]));
+                (l[0].is_finite() && l[1].is_finite() && h[0].is_finite() && h[1].is_finite())
+                    .then(|| [bins.index(0, l[0]), bins.index(1, l[1]), bins.index(0, h[0]), bins.index(1, h[1])])
+            })
+            .collect();
+        // Count each bin's triangles, turn the counts into where each list starts, then fill.
+        for [i0, j0, i1, j1] in ranges.iter().flatten().copied() {
             for j in j0..=j1 {
                 for i in i0..=i1 {
-                    if let Some(cell) = bins.cells.get_mut(j * bins.n[0] + i) {
-                        cell.push(ti as u32);
+                    if let Some(count) = bins.start.get_mut(j * n[0] + i + 1) {
+                        *count += 1;
+                    }
+                }
+            }
+        }
+        for k in 1..bins.start.len() {
+            bins.start[k] += bins.start[k - 1];
+        }
+        bins.items = vec![0; bins.start.last().copied().unwrap_or(0)];
+        let mut next = bins.start.clone();
+        for (ti, range) in ranges.iter().enumerate() {
+            let Some([i0, j0, i1, j1]) = *range else { continue };
+            for j in j0..=j1 {
+                for i in i0..=i1 {
+                    if let Some(at) = next.get_mut(j * n[0] + i) {
+                        if let Some(slot) = bins.items.get_mut(*at) {
+                            *slot = ti as u32;
+                        }
+                        *at += 1;
                     }
                 }
             }
@@ -970,6 +1018,10 @@ impl Bins {
 
     /// The triangles that may cover the point.
     fn near(&self, pb: f64, pc: f64) -> &[u32] {
-        self.cells.get(self.index(1, pc) * self.n[0] + self.index(0, pb)).map_or(&[], Vec::as_slice)
+        let bin = self.index(1, pc) * self.n[0] + self.index(0, pb);
+        match (self.start.get(bin), self.start.get(bin + 1)) {
+            (Some(&from), Some(&to)) => self.items.get(from..to).unwrap_or(&[]),
+            _ => &[],
+        }
     }
 }

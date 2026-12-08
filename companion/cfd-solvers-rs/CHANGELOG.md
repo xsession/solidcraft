@@ -13,6 +13,12 @@
   message unless they fail, and with `parallel` the pressure operator and the least-squares
   gradient run on several threads (each cell on its own, so any number of threads gives the
   same result).
+- Faster set-up and output for a flow case with surface bodies, same results: the plates of
+  lumped bodies are found once per layout instead of three times, their triangles are binned
+  in one flat list sized to the body, the mesh report lays the solids out once instead of
+  twice, and VTU arrays write each number as the shortest text that reads back as the same
+  value (exact, and about a fifth smaller than seventeen fixed digits). A one-step study of
+  29 000 cells with six bodies goes from 0.80 s to 0.57 s on one thread.
 - `turning_parts_v1`, optional `motion: "turning"` and `parts` on a rotating region: the named
   surface bodies and porous blocks move through the grid step by step instead of standing still
   in a turning frame. Each step turns a body's triangles to Ω·t and holds the cells inside the

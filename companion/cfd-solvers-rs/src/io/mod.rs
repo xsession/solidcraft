@@ -287,7 +287,9 @@ fn arrays(w: &mut impl Write, tag: &str, data: &[DataArray]) -> Result<()> {
             a.components
         )?;
         for v in &a.values {
-            write!(w, "{v:.17e} ")?;
+            // The shortest text that reads back as the same number: exact, and far quicker than
+            // seventeen fixed digits.
+            write!(w, "{v:e} ")?;
         }
         writeln!(w, "\n</DataArray>")?;
     }
@@ -316,7 +318,7 @@ pub fn write_vtu(
         "<Points><DataArray type=\"Float64\" NumberOfComponents=\"3\" format=\"ascii\">"
     )?;
     for p in &mesh.points {
-        writeln!(w, "{:.17e} {:.17e} {:.17e}", p.x, p.y, p.z)?;
+        writeln!(w, "{:e} {:e} {:e}", p.x, p.y, p.z)?;
     }
     writeln!(w,"</DataArray></Points>\n<Cells><DataArray type=\"Int64\" Name=\"connectivity\" format=\"ascii\">")?;
     for c in &mesh.cells {
