@@ -39,6 +39,8 @@ pub(crate) struct State3d {
     /// Set by the parent each frame so 2D and 3D share one colour scale.
     pub(crate) color_scale: solidcraft_engine::multiphysics::results::ColorScale,
     pub(crate) color_range: Option<(f64, f64)>,
+    /// Set by the parent each frame: blend the cells' colours (the cut plot's Smooth).
+    pub(crate) smooth: bool,
     initialized: bool,
     viewport: Box<ViewportState>,
     cache: Option<SliceCache>,
@@ -69,6 +71,7 @@ impl Clone for State3d {
             glyphs: self.glyphs,
             color_scale: self.color_scale,
             color_range: self.color_range,
+            smooth: self.smooth,
             initialized: self.initialized,
             viewport: Box::default(),
             cache: self.cache.clone(),
@@ -373,11 +376,32 @@ pub(crate) fn show(
     let (low, high) = state.color_range.unwrap_or(cached.range);
     let mut visible = 0;
     let hide_slice = state.overlay.as_ref().is_some_and(|overlay| overlay.hide_slice);
+    let smooth = if state.smooth && !hide_slice { grid.corner_values(field, normal, coordinate) } else { Default::default() };
+    // The tangent axes in order, as the corners are.
+    let (a, b) = match normal {
+        0 => (1, 2),
+        1 => (0, 2),
+        _ => (0, 1),
+    };
+    let mut blended = egui::Mesh::default();
     for cell in cached.cells.iter().filter(|_| !hide_slice) {
         let points: Option<Vec<Pos2>> = cell.corners.iter().map(|&p| transform.point(p).and_then(project)).collect();
         let Some(points) = points else { continue };
         if !egui::Rect::from_points(&points).intersects(rect) {
             continue;
+        }
+        if let (Some(values), Some(bounds)) = (smooth.get(&cell.cell), grid.cells.get(cell.cell)) {
+            let at = |s: f64, t: f64| {
+                let mut p = cell.center;
+                p[a] = bounds[a][0] + (bounds[a][1] - bounds[a][0]) * s;
+                p[b] = bounds[b][0] + (bounds[b][1] - bounds[b][0]) * t;
+                transform.point(p).and_then(project)
+            };
+            let tint = |v: f64| crate::multiphysics_workspace::shade_color(state.color_scale.shade(v, low, high));
+            if crate::multiphysics_workspace::smooth_cell(&mut blended, values, &at, &tint) {
+                visible += 1;
+                continue;
+            }
         }
         let color = crate::multiphysics_workspace::shade_color(state.color_scale.shade(cell.value, low, high));
         let mut mesh = egui::Mesh::default();
@@ -389,6 +413,7 @@ pub(crate) fn show(
         painter.add(Shape::mesh(mesh));
         visible += 1;
     }
+    painter.add(Shape::mesh(blended));
     if let Some(overlay) = state.overlay.clone() {
         draw_overlay(&painter, &overlay, state.color_scale, state.camera.eye(), &transform, &project, rect);
     }

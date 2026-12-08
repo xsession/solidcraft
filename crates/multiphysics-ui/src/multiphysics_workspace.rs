@@ -165,6 +165,9 @@ pub struct ViewState {
     /// Velocity arrows on the cut plot on the model.
     #[cfg(not(target_arch = "wasm32"))]
     model_vectors: bool,
+    /// Cut plots blend each cell's colour into its neighbours' instead of filling it with one
+    /// colour (off: the cells as the run computed them).
+    smooth: bool,
     /// The study whose model the view last framed, and the flow lines it last scrolled to.
     #[cfg(not(target_arch = "wasm32"))]
     model_framed: Option<String>,
@@ -287,6 +290,7 @@ impl Default for ViewState {
             model_flow: None,
             #[cfg(not(target_arch = "wasm32"))]
             model_vectors: false,
+            smooth: false,
             #[cfg(not(target_arch = "wasm32"))]
             model_framed: None,
             #[cfg(not(target_arch = "wasm32"))]
@@ -3380,6 +3384,9 @@ fn slice_view(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, grid:
                 crate::scenario::publish_target("multiphysics:model_vectors", response.rect);
             }
         }
+        let response = crate::ui_kit::checkbox(ui, tr("multiphysics.slice_smooth"), &mut view.smooth)
+            .backing_on_hover_text(tr("multiphysics.slice_smooth_hint"));
+        crate::scenario::publish_target("multiphysics:slice_smooth", response.rect);
         ui.label(tr("multiphysics.slice_plane"));
         for (axis, label) in [(2, "XY"), (1, "XZ"), (0, "YZ")] {
             let response = crate::ui_kit::choice_chip(ui, &format!("multiphysics_plane_{axis}"), label, view.slice_axis == axis);
@@ -3511,6 +3518,7 @@ fn slice_view(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, grid:
     if view.show_3d {
         view.field_3d.color_scale = scale;
         view.field_3d.color_range = Some((low, high));
+        view.field_3d.smooth = view.smooth;
         match crate::multiphysics_field_view::show(app, ui, &mut view.field_3d, grid, view.slice_field, view.slice_axis, coordinate, plot_height) {
             Ok(visible) => field_legend(ui, view, low, high, unit, visible),
             Err(error) => {
@@ -3532,6 +3540,8 @@ fn slice_view(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, grid:
     let area = egui::Rect::from_center_size(available.center(), egui::vec2(width, height));
     crate::scenario::publish_rect("multiphysics:field_data", area);
     let position = |x: f64, y: f64| egui::pos2(area.left() + ((x - xmin) / dx) as f32 * width, area.bottom() - ((y - ymin) / dy) as f32 * height);
+    let corners = if view.smooth { grid.corner_values(view.slice_field, view.slice_axis, coordinate) } else { Default::default() };
+    let mut mesh = egui::Mesh::default();
     let mut visible = 0;
     for (cell_index, cell) in grid.cells.iter().enumerate() {
         if !grid.intersects(cell_index, view.slice_axis, coordinate) {
@@ -3540,10 +3550,18 @@ fn slice_view(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, grid:
         let Some(value) = grid.value(view.slice_field, cell_index) else { continue };
         let Some(x) = cell.get(horizontal) else { continue };
         let Some(y) = cell.get(vertical) else { continue };
+        visible += 1;
+        // The 2-D plot's axes are the tangent axes in order, as the corners are.
+        if let Some(values) = corners.get(&cell_index) {
+            let at = |s: f64, t: f64| Some(position(x[0] + (x[1] - x[0]) * s, y[0] + (y[1] - y[0]) * t));
+            if smooth_cell(&mut mesh, values, &at, &|v| scale_color(scale, v, low, high)) {
+                continue;
+            }
+        }
         let color = scale_color(scale, value, low, high);
         ui.painter().rect_filled(egui::Rect::from_two_pos(position(x[0], y[0]), position(x[1], y[1])), 0.0, color);
-        visible += 1;
     }
+    ui.painter().add(egui::Shape::mesh(mesh));
     field_legend(ui, view, low, high, unit, visible);
 }
 
@@ -3562,6 +3580,9 @@ pub(crate) fn solver_name(name: &str, with_unit: bool) -> String {
         ("_c", "°C"),
         ("_w", "W"),
         ("_j", "J"),
+        // Rates (vorticity) and rates squared (the vortex measures), before seconds.
+        ("_per_s2", "1/s²"),
+        ("_per_s", "1/s"),
         ("_s", "s"),
         ("_m", "m"),
     ];
@@ -3570,7 +3591,13 @@ pub(crate) fn solver_name(name: &str, with_unit: bool) -> String {
         .iter()
         .find(|(suffix, _)| lower.ends_with(suffix) && lower.len() > suffix.len())
         .map_or((name, None), |(suffix, unit)| (&name[..name.len() - suffix.len()], Some(*unit)));
-    let words = stem.replace('_', " ");
+    // The vortex measures by what they show: Q above zero where the air swirls more than it is
+    // strained, λ₂ below zero in a vortex's core.
+    let words = match stem.to_lowercase().as_str() {
+        "q" => "Vortex strength Q".to_string(),
+        "lambda2" => "Vortex core λ₂".to_string(),
+        _ => stem.replace('_', " "),
+    };
     let mut chars = words.chars();
     let mut text = chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect());
     if with_unit && let Some(unit) = unit {
@@ -3886,6 +3913,49 @@ fn gradient_color(scale: post::ColorScale, t: f64) -> egui::Color32 {
 #[cfg(not(target_arch = "wasm32"))]
 fn scale_color(scale: post::ColorScale, value: f64, low: f64, high: f64) -> egui::Color32 {
     shade_color(scale.shade(value, low, high))
+}
+
+/// The finest a smooth cell is split along a side, and the screen size of each piece it aims for.
+const SMOOTH_SPLITS: usize = 8;
+const SMOOTH_PIECE_PX: f32 = 6.0;
+
+/// One cell of a smooth cut plot into `mesh`: split into small pieces whose corners take the
+/// cell's bilinear value ([`solidcraft_engine::multiphysics::vtk::bilinear`]), each coloured on
+/// the scale, so the colours run along the scale (purple, blue, green, yellow) rather than
+/// straight between two. `at(s, t)` places a point of the cell on screen, `s` along the lower
+/// tangent axis and `t` the higher, each 0 to 1. False, and nothing added, when a corner is off
+/// screen (the caller draws the cell flat).
+pub(crate) fn smooth_cell(
+    mesh: &mut egui::Mesh,
+    corners: &[[f64; 2]; 2],
+    at: &dyn Fn(f64, f64) -> Option<egui::Pos2>,
+    colour: &dyn Fn(f64) -> egui::Color32,
+) -> bool {
+    let (Some(a), Some(b), Some(c)) = (at(0.0, 0.0), at(1.0, 0.0), at(0.0, 1.0)) else { return false };
+    let side = (b - a).length().max((c - a).length());
+    if !side.is_finite() {
+        return false;
+    }
+    let n = ((side / SMOOTH_PIECE_PX).ceil() as usize).clamp(1, SMOOTH_SPLITS);
+    let base = mesh.vertices.len();
+    for i in 0..=n {
+        for j in 0..=n {
+            let (s, t) = (i as f64 / n as f64, j as f64 / n as f64);
+            let Some(point) = at(s, t) else {
+                mesh.vertices.truncate(base);
+                return false;
+            };
+            mesh.colored_vertex(point, colour(solidcraft_engine::multiphysics::vtk::bilinear(corners, s, t)));
+        }
+    }
+    let index = |i: usize, j: usize| u32::try_from(base + i * (n + 1) + j).unwrap_or(u32::MAX);
+    for i in 0..n {
+        for j in 0..n {
+            mesh.add_triangle(index(i, j), index(i + 1, j), index(i + 1, j + 1));
+            mesh.add_triangle(index(i, j), index(i + 1, j + 1), index(i, j + 1));
+        }
+    }
+    true
 }
 
 /// Also used by the 3-D field view, which the web build has too.
@@ -4919,6 +4989,11 @@ mod tests {
         assert_eq!(solver_name("kinematic_pressure_m2_per_s2", true), "Kinematic pressure (m²/s²)");
         assert_eq!(solver_name("fan_volume_flow_m3_per_s", false), "Fan volume flow");
         assert_eq!(solver_name("goals_converged", false), "Goals converged");
+        // The flow result's vortex fields read as what they show, with rates as 1/s.
+        assert_eq!(solver_name("vorticity_per_s", true), "Vorticity (1/s)");
+        assert_eq!(solver_name("Q_per_s2", true), "Vortex strength Q (1/s²)");
+        assert_eq!(solver_name("lambda2_per_s2", true), "Vortex core λ₂ (1/s²)");
+        assert_eq!(solver_name("enstrophy_per_s2", true), "Enstrophy (1/s²)");
     }
 
     /// A run's fans are checked against their curves: one far past its curve's end, one going

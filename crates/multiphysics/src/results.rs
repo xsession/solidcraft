@@ -298,6 +298,9 @@ pub fn unit_hint(name: &str) -> Option<&'static str> {
         ("_a", "A"),
         ("_j", "J"),
         ("_n", "N"),
+        // Rates (vorticity) and rates squared (the vortex measures), before seconds.
+        ("_per_s2", "1/s²"),
+        ("_per_s", "1/s"),
         ("_s", "s"),
         ("_m", "m"),
         ("_hz", "Hz"),
@@ -1331,6 +1334,8 @@ mod tests {
         assert_eq!(unit_hint("temperature_K"), Some("K"));
         assert_eq!(unit_hint("max_temperature_k"), Some("K"));
         assert_eq!(unit_hint("pressure"), Some("m²/s² (kinematic)"));
+        assert_eq!(unit_hint("vorticity_per_s"), Some("1/s"));
+        assert_eq!(unit_hint("Q_per_s2"), Some("1/s²"));
         assert_eq!(unit_hint("kinematic_pressure_m2_per_s2"), Some("m²/s² (kinematic)"));
         assert_eq!(unit_hint("joule_heat_W_m3"), Some("W/m³"));
         assert_eq!(unit_hint("E_V_per_m"), Some("V/m"));

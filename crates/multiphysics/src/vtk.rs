@@ -248,6 +248,79 @@ impl BoxGrid {
         }
         Ok(section)
     }
+
+    /// Values at the corners of each cell the plane cuts, for a smooth plot: each corner is the
+    /// mean of the cells of the section that meet there (up to four), so the colour runs on
+    /// from cell to cell instead of stepping at every face. A missing neighbour (a solid, the
+    /// domain's edge, a cell of another size) leaves it out, so a wall does not pull the air
+    /// beside it toward zero. Keyed by cell; `[i][j]` is the corner at the low (0) or high (1)
+    /// end of the lower-numbered tangent axis (`i`) and of the higher-numbered one (`j`).
+    /// Empty when the plane, the field or the grid cannot give corners: the caller then draws
+    /// each cell flat.
+    pub fn corner_values(&self, field: usize, normal: usize, coordinate: f64) -> std::collections::HashMap<usize, [[f64; 2]; 2]> {
+        let mut out = std::collections::HashMap::new();
+        let (a, b) = match normal {
+            0 => (1, 2),
+            1 => (0, 2),
+            2 => (0, 1),
+            _ => return out,
+        };
+        if !coordinate.is_finite() {
+            return out;
+        }
+        // Each cut cell's place on the two tangent axes' lines of centres.
+        let centre = |cell: &[[f64; 2]; 3], axis: usize| (cell[axis][0] + cell[axis][1]) * 0.5;
+        let place = |cell: &[[f64; 2]; 3], axis: usize| self.planes[axis].binary_search_by(|p| p.total_cmp(&centre(cell, axis))).ok();
+        let mut cut: std::collections::HashMap<[usize; 2], (usize, f64)> = std::collections::HashMap::new();
+        for (index, cell) in self.cells.iter().enumerate() {
+            if !self.intersects(index, normal, coordinate) {
+                continue;
+            }
+            let Some(value) = self.value(field, index).filter(|v| v.is_finite()) else { continue };
+            let (Some(i), Some(j)) = (place(cell, a), place(cell, b)) else { continue };
+            cut.insert([i, j], (index, value));
+        }
+        // Neighbours on the lines of centres meet only when no solid lies between them.
+        let touches = |one: usize, other: usize, axis: usize, across: bool| {
+            let (Some(p), Some(q)) = (self.cells.get(one), self.cells.get(other)) else { return false };
+            let (p, q) = (p[axis], q[axis]);
+            let gap = if across { (p[1] - q[0]).abs().min((q[1] - p[0]).abs()) } else { (p[0] - q[0]).abs().max((p[1] - q[1]).abs()) };
+            gap <= 1e-9 * (p[1] - p[0]).abs().max(1e-12)
+        };
+        for (&[i, j], &(index, value)) in &cut {
+            let mut corners = [[value; 2]; 2];
+            for (side_i, row) in corners.iter_mut().enumerate() {
+                for (side_j, corner) in row.iter_mut().enumerate() {
+                    let step = |at: usize, high: usize| if high == 1 { at.checked_add(1) } else { at.checked_sub(1) };
+                    let (mut sum, mut count) = (value, 1.0);
+                    for (di, dj) in [(true, false), (false, true), (true, true)] {
+                        let ni = if di { step(i, side_i) } else { Some(i) };
+                        let nj = if dj { step(j, side_j) } else { Some(j) };
+                        if let (Some(ni), Some(nj)) = (ni, nj)
+                            && let Some(&(other, v)) = cut.get(&[ni, nj])
+                            && touches(index, other, a, di)
+                            && touches(index, other, b, dj)
+                        {
+                            sum += v;
+                            count += 1.0;
+                        }
+                    }
+                    *corner = sum / count;
+                }
+            }
+            out.insert(index, corners);
+        }
+        out
+    }
+}
+
+/// The value at `(s, t)` in a cell (each 0 at its low end and 1 at its high end) from its
+/// [`BoxGrid::corner_values`]: bilinear, so it meets the neighbouring cells' values on the
+/// shared faces.
+pub fn bilinear(corners: &[[f64; 2]; 2], s: f64, t: f64) -> f64 {
+    let low = corners[0][0] + (corners[1][0] - corners[0][0]) * s;
+    let high = corners[0][1] + (corners[1][1] - corners[0][1]) * s;
+    low + (high - low) * t
 }
 
 #[derive(Debug, thiserror::Error)]
@@ -675,6 +748,40 @@ mod tests {
         assert_eq!(section[0].value, -2.);
         assert_eq!(section[0].vector, None);
         assert_eq!(section[1].value, 7.);
+    }
+    #[test]
+    fn corner_values_meet_between_cells_and_leave_gaps_out() {
+        // Three cells in a row along x, then a gap, then one more: 1, 3, 5, (gap), 9.
+        let cells: Vec<[[f64; 2]; 3]> = [0., 1., 2., 4.].iter().map(|&x| [[x, x + 1.], [0., 1.], [0., 1.]]).collect();
+        let grid = BoxGrid {
+            bounds: [[0., 5.], [0., 1.], [0., 1.]],
+            cells,
+            planes: [vec![0.5, 1.5, 2.5, 4.5], vec![0.5], vec![0.5]],
+            fields: vec![Field {
+                name: "t".into(),
+                association: Association::Cell,
+                data_type: "Float64".into(),
+                components: 1,
+                values: vec![1., 3., 5., 9.],
+            }],
+        };
+        let corners = grid.corner_values(0, 2, 0.5);
+        assert_eq!(corners.len(), 4);
+        // The middle cell's corners are the means with its neighbours on each side.
+        assert_eq!(corners[&1], [[2., 2.], [4., 4.]]);
+        // The first cell's outer side has no neighbour: its own value.
+        assert_eq!(corners[&0], [[1., 1.], [2., 2.]]);
+        // A solid between two cells keeps them apart: the cell past the gap is its own.
+        assert_eq!(corners[&3], [[9., 9.], [9., 9.]]);
+        assert_eq!(corners[&2], [[4., 4.], [5., 5.]]);
+        // Halfway across the middle cell is its own value; its faces meet the neighbours'.
+        assert_eq!(bilinear(&corners[&1], 0.5, 0.5), 3.);
+        assert_eq!(bilinear(&corners[&1], 1.0, 0.3), bilinear(&corners[&2], 0.0, 0.3));
+        // Bad planes and fields give nothing, and the caller draws cells flat.
+        assert!(grid.corner_values(0, 3, 0.5).is_empty());
+        assert!(grid.corner_values(0, 2, f64::NAN).is_empty());
+        assert!(grid.corner_values(5, 2, 0.5).is_empty());
+        assert!(grid.corner_values(0, 2, 7.0).is_empty());
     }
     #[test]
     fn slice3d_rejects_invalid_arguments_and_bounded_hostile_grids() {

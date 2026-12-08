@@ -510,6 +510,8 @@ pub(super) fn show(
     let mut visible = 0;
     match plot {
         Plot::Slice { axis, along: (horizontal, vertical), coordinate } => {
+            let corners = if view.smooth { grid.corner_values(field, axis, coordinate) } else { Default::default() };
+            let mut smooth = egui::Mesh::default();
             for (cell_index, cell) in grid.cells.iter().enumerate() {
                 if !grid.intersects(cell_index, axis, coordinate) {
                     continue;
@@ -536,11 +538,20 @@ pub(super) fn show(
                     "multiphysics:slice_probe_target",
                     egui::Rect::from_center_size(middle.to_pos2(), egui::vec2(2.0, 2.0)),
                 );
+                visible += 1;
+                // Horizontal and vertical are the tangent axes in order, as the corners are.
+                if let Some(values) = corners.get(&cell_index) {
+                    let at = |s: f64, t: f64| corner(x[0] + (x[1] - x[0]) * s, y[0] + (y[1] - y[0]) * t);
+                    let tint = |v: f64| scale_color(scale, v, low, high).gamma_multiply(0.9);
+                    if crate::multiphysics_workspace::smooth_cell(&mut smooth, values, &at, &tint) {
+                        continue;
+                    }
+                }
                 for shape in crate::viewport::projected_polygon(&points, color.gamma_multiply(0.9), egui::Stroke::NONE) {
                     painter.add(shape);
                 }
-                visible += 1;
             }
+            painter.add(egui::Shape::mesh(smooth));
             crate::scenario::publish_count("multiphysics:slice_on_model_cells", visible as f64);
             if view.model_vectors {
                 let arrows = arrows(&painter, grid, axis, coordinate, &|anchor, p| to_screen(add_scaled(origin, place(anchor, p), 1000.0)));

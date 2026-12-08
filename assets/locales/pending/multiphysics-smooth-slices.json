@@ -1,0 +1,34 @@
+{
+  "en": {
+    "multiphysics.slice_smooth": "Smooth",
+    "multiphysics.slice_smooth_hint": "Blend each cell's colour into its neighbours' instead of filling it with one colour. Off shows the cells as the run computed them."
+  },
+  "ar": {
+    "multiphysics.slice_smooth": "ناعم",
+    "multiphysics.slice_smooth_hint": "امزج لون كل خلية بألوان الخلايا المجاورة بدلًا من ملئها بلون واحد. عند الإيقاف تظهر الخلايا كما حسبها التشغيل."
+  },
+  "de": {
+    "multiphysics.slice_smooth": "Glatt",
+    "multiphysics.slice_smooth_hint": "Die Farbe jeder Zelle in die ihrer Nachbarn übergehen lassen, statt sie mit einer Farbe zu füllen. Aus zeigt die Zellen so, wie die Berechnung sie ergeben hat."
+  },
+  "he": {
+    "multiphysics.slice_smooth": "חלק",
+    "multiphysics.slice_smooth_hint": "מיזוג צבע כל תא בצבעי שכניו במקום מילוי בצבע אחד. כשכבוי, התאים מוצגים כפי שהריצה חישבה אותם."
+  },
+  "ja": {
+    "multiphysics.slice_smooth": "滑らか",
+    "multiphysics.slice_smooth_hint": "各セルを1色で塗る代わりに、隣のセルの色となめらかにつなげます。オフにすると、計算されたとおりのセルを表示します。"
+  },
+  "ko": {
+    "multiphysics.slice_smooth": "부드럽게",
+    "multiphysics.slice_smooth_hint": "각 셀을 한 가지 색으로 채우는 대신 이웃 셀의 색과 자연스럽게 이어지게 합니다. 끄면 실행이 계산한 그대로 셀을 보여 줍니다."
+  },
+  "vi": {
+    "multiphysics.slice_smooth": "Mượt",
+    "multiphysics.slice_smooth_hint": "Hòa màu của mỗi ô vào màu các ô bên cạnh thay vì tô một màu. Khi tắt, các ô hiện đúng như lần chạy đã tính."
+  },
+  "zh": {
+    "multiphysics.slice_smooth": "平滑",
+    "multiphysics.slice_smooth_hint": "让每个单元的颜色与相邻单元平滑过渡，而不是填充单一颜色。关闭时按计算结果显示各单元。"
+  }
+}
