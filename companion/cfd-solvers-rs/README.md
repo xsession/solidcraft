@@ -317,7 +317,7 @@ The Rust library and executable contain no C++ solver linkage or FFI. They use s
 
 ## Build and run
 
-Install Rust 1.85.1 with the platform's normal native linker. The toolchain version is pinned in `rust-toolchain.toml`. Windows MSVC builds need the Windows SDK and C++ Build Tools linker; the solver implementation itself is Rust.
+Install Rust 1.99.1 with the platform's normal native linker. The toolchain version is pinned in `rust-toolchain.toml`. Windows MSVC builds need the Windows SDK and C++ Build Tools linker; the solver implementation itself is Rust.
 
 ```sh
 cargo test --locked --all-features

@@ -3,7 +3,7 @@ setlocal
 pushd "%~dp0"
 where cargo >nul 2>nul
 if errorlevel 1 (
-  echo Install Rust 1.85.1 and the Windows C++ Build Tools linker, then run this script again.
+  echo Install Rust 1.99.1 and the Windows C++ Build Tools linker, then run this script again.
   popd
   exit /b 2
 )

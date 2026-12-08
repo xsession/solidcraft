@@ -2,7 +2,7 @@
 name = "cfd-solvers-rs"
 version = "0.19.0"
 edition = "2021"
-rust-version = "1.85"
+rust-version = "1.99"
 license = "MIT"
 description = "Native Rust numerical solver port with source-pinned parity evidence"
 
