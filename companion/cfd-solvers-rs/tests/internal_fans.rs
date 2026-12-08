@@ -3,7 +3,7 @@
 //! a back-pressure at the outlet. The walls add no loss and the speed is the same at both
 //! ends, so the fan must deliver exactly the back-pressure, at the flow its curve gives.
 
-use cfd_solvers::case::internal_fan::{curve_pressure, FanDirection, InternalFan};
+use cfd_solvers::case::internal_fan::{curve_pressure, swirl_speed, FanDirection, InternalFan};
 use cfd_solvers::case::*;
 use cfd_solvers::core::Vec3;
 use cfd_solvers::fvm::{PressureBoundaryType, VelocityBoundaryType};
@@ -100,6 +100,7 @@ fn channel_against(direction: FanDirection, back: f64) -> CollocatedFlowCase {
         direction,
         curve: curve(),
         relaxation: 0.2,
+        rpm: None,
     });
     case
 }
@@ -233,6 +234,9 @@ fn bad_internal_fans_are_refused() {
     assert!(run(&|c| c.internal_fans[0].curve.reverse(), "rising"));
     assert!(run(&|c| c.internal_fans[0].curve.truncate(1), "short"));
     assert!(run(&|c| c.internal_fans[0].relaxation = 0.0, "relax"));
+    for (rpm, tag) in [(0.0, "still"), (f64::NAN, "nan"), (2e5, "fast")] {
+        assert!(run(&|c| c.internal_fans[0].rpm = Some(rpm), tag));
+    }
     assert!(run(
         &|c| c.porous_blocks.push(PorousBlock {
             name: "filter".into(),
@@ -268,4 +272,116 @@ fn bad_internal_fans_are_refused() {
     let mut bad = json.clone();
     bad["internal_fans"][0]["swirl"] = serde_json::json!(1.0);
     assert!(serde_json::from_value::<CollocatedFlowCase>(bad).is_err());
+}
+
+/// A square duct, 0.12 × 0.06 × 0.06 m on 12 × 6 × 6 cells with slip walls, open at both
+/// ends, with a fan across it turning at `rpm` (or not said).
+fn duct(rpm: Option<f64>) -> CollocatedFlowCase {
+    let mut case = channel_against(FanDirection::PlusX, 5.0);
+    case.mesh.dimensions = [12, 6, 6];
+    case.mesh.lengths = Vec3::new(0.12, 0.06, 0.06);
+    case.output = PolyOutput {
+        steps: 600,
+        output_interval: 600,
+    };
+    case.internal_fans[0].min = [3, 0, 0];
+    case.internal_fans[0].max = [5, 6, 6];
+    // A larger fan for the larger duct: 3.6e-3 m² of cross-section.
+    case.internal_fans[0].curve = [(0.0, 30.0), (2e-3, 22.0), (4e-3, 10.0), (5e-3, 0.0)]
+        .into_iter()
+        .map(|(q, p)| FanCurvePoint {
+            volume_flow_m3_per_s: q,
+            pressure_rise_pa: p,
+        })
+        .collect();
+    case.internal_fans[0].rpm = rpm;
+    case
+}
+
+/// The mean angular momentum per unit mass about the duct's axis (+x through its middle) of
+/// the cells downstream of the fan, from the last frame (cells x fastest, then y, then z).
+fn downstream_turn(dir: &std::path::Path) -> f64 {
+    let mut frames: Vec<_> = std::fs::read_dir(dir)
+        .unwrap()
+        .filter_map(|e| e.ok().map(|e| e.file_name().to_string_lossy().to_string()))
+        .filter(|n| n.ends_with(".vtu"))
+        .collect();
+    frames.sort();
+    let text = std::fs::read_to_string(dir.join(frames.last().unwrap())).unwrap();
+    let start = text.find("Name=\"velocity_m_per_s\"").unwrap();
+    let body = &text[start..];
+    let body = &body[body.find('>').unwrap() + 1..body.find("</DataArray>").unwrap()];
+    let v: Vec<f64> = body
+        .split_whitespace()
+        .map(|x| x.parse().unwrap())
+        .collect();
+    let (mut sum, mut n) = (0.0, 0.0);
+    for k in 0..6 {
+        for j in 0..6 {
+            for i in 6..12 {
+                let c = i + 12 * (j + 6 * k);
+                let (y, z) = (
+                    0.01 * j as f64 + 0.005 - 0.03,
+                    0.01 * k as f64 + 0.005 - 0.03,
+                );
+                sum += y * v[3 * c + 2] - z * v[3 * c + 1];
+                n += 1.0;
+            }
+        }
+    }
+    sum / n
+}
+
+#[test]
+fn a_fan_given_its_speed_turns_the_air_it_moves_the_way_it_turns() {
+    let run = |rpm: Option<f64>, tag: &str| {
+        let scratch = Scratch::new(tag);
+        let manifest = Case::CollocatedFlow3d(duct(rpm)).run(&scratch.0).unwrap();
+        assert!(manifest
+            .capabilities
+            .iter()
+            .any(|c| c == "internal_fan_swirl_v1"));
+        let fan = report(&scratch.0)["fans"][0].clone();
+        (downstream_turn(&scratch.0), fan)
+    };
+    let (still, plain) = run(None, "noswirl");
+    let (forward, turning) = run(Some(3000.0), "swirl");
+    let (backward, _) = run(Some(-3000.0), "antiswirl");
+    eprintln!("turn: none {still:.3e}, +3000 rpm {forward:.3e}, -3000 rpm {backward:.3e}");
+    assert!(
+        still.abs() < 1e-9,
+        "a fan with no speed gives no turn: {still}"
+    );
+    assert!(forward > 1e-5, "{forward}");
+    assert!(
+        (forward + backward).abs() < 1e-3 * forward,
+        "the other way round: {backward}"
+    );
+    // The turn does not change what the fan moves: the push along the duct is the same.
+    let flow = |f: &serde_json::Value| f["volume_flow_m3_per_s"].as_f64().unwrap();
+    assert!(
+        (flow(&plain) - flow(&turning)).abs() < 0.02 * flow(&plain),
+        "{plain} {turning}"
+    );
+    assert!(plain["swirl_m_per_s_at_mid_radius"].is_null());
+    assert!(turning["swirl_m_per_s_at_mid_radius"].as_f64().unwrap() > 0.0);
+}
+
+#[test]
+fn the_turn_follows_euler_and_never_passes_the_blade_speed() {
+    let omega = 3000.0 * std::f64::consts::TAU / 60.0;
+    // Δp = ρ ω r c: 10 Pa at 0.02 m and 1.2 kg/m³ is 1.326 m/s, under the 6.28 m/s blade speed.
+    let c = swirl_speed(10.0, 1.2, omega, 0.02);
+    assert!((1.2 * omega * 0.02 * c - 10.0).abs() < 1e-9, "{c}");
+    // Close to the axis the blade is slower than the turn Euler asks for: the blade speed holds.
+    assert!((swirl_speed(10.0, 1.2, omega, 1e-3) - omega * 1e-3).abs() < 1e-12);
+    for (rise, density, w, r) in [
+        (0.0, 1.2, omega, 0.02),
+        (-1.0, 1.2, omega, 0.02),
+        (10.0, 0.0, omega, 0.02),
+        (10.0, 1.2, 0.0, 0.02),
+        (f64::NAN, 1.2, omega, 0.02),
+    ] {
+        assert_eq!(swirl_speed(rise, density, w, r), 0.0);
+    }
 }

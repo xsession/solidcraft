@@ -121,6 +121,8 @@ pub const SCALED_MOMENTUM: Requirement = Requirement { capability: "scaled_momen
 pub const DUST: Requirement = Requirement { capability: "dust_deposition_v1", versions: &["0.19.0"] };
 /// Runs that write their results alone, no field files (0.19.0).
 pub const RESULTS_ONLY: Requirement = Requirement { capability: "results_only_v1", versions: &["0.19.0"] };
+/// Internal fans given their speed turn the air they move, by Euler's turbomachine relation (0.19.0).
+pub const INTERNAL_FAN_SWIRL: Requirement = Requirement { capability: "internal_fan_swirl_v1", versions: &["0.19.0"] };
 /// Rotating regions that turn only between two radii from their axis: a rotor ring (0.19.0).
 pub const ROTATING_RINGS: Requirement = Requirement { capability: "rotating_rings_v1", versions: &["0.19.0"] };
 /// No field file for the starting state (`skip_initial_frame`).
@@ -296,6 +298,9 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     if nonempty_array(case, "internal_fans") {
         out.push(INTERNAL_FANS);
     }
+    if case.get("internal_fans").and_then(Value::as_array).into_iter().flatten().any(|row| row.get("rpm").is_some_and(|r| !r.is_null())) {
+        out.push(INTERNAL_FAN_SWIRL);
+    }
     if case.get("dust").is_some_and(|dust| !dust.is_null()) {
         out.push(DUST);
     }
@@ -355,8 +360,8 @@ fn validate_internal_fans(case: &Value, rows: &Value) -> Result<()> {
     let mut fans: Vec<([usize; 3], [usize; 3])> = vec![];
     for row in rows {
         let object = row.as_object().ok_or_else(|| Error::Invalid("an internal fan must be an object".into()))?;
-        if object.keys().any(|k| !matches!(k.as_str(), "name" | "min" | "max" | "direction" | "curve" | "relaxation")) {
-            return Err(Error::Invalid("internal fans take name, min, max, direction, curve and relaxation only".into()));
+        if object.keys().any(|k| !matches!(k.as_str(), "name" | "min" | "max" | "direction" | "curve" | "relaxation" | "rpm")) {
+            return Err(Error::Invalid("internal fans take name, min, max, direction, curve, relaxation and rpm only".into()));
         }
         let name = row["name"].as_str().unwrap_or("");
         let bytes = name.as_bytes();
@@ -378,6 +383,11 @@ fn validate_internal_fans(case: &Value, rows: &Value) -> Result<()> {
         fans.push(cells);
         if !row["direction"].as_str().is_some_and(|d| FAN_DIRECTIONS.contains(&d)) {
             return Err(Error::Invalid(format!("internal fan {name} needs a direction: +x, -x, +y, -y, +z or -z")));
+        }
+        if let Some(rpm) = row.get("rpm").filter(|v| !v.is_null())
+            && !rpm.as_f64().is_some_and(|rpm| rpm.is_finite() && rpm != 0.0 && rpm.abs() <= crate::model::MAX_FAN_RPM)
+        {
+            return Err(Error::Invalid(format!("internal fan {name}: its speed is a non-zero rpm up to {}", crate::model::MAX_FAN_RPM)));
         }
         let curve: Vec<(f64, f64)> = row["curve"]
             .as_array()

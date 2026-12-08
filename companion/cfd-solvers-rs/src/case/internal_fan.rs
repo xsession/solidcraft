@@ -8,7 +8,15 @@
 //! the curve's rise at that flow, Δp ← Δp + r (Δp_curve(Q) − Δp), and applied as the body
 //! force Δp / (ρ L) along n in the block's cells. A fluid particle crossing the block gains
 //! Δp. The curve is never extrapolated: a flow outside its range takes the end value, and
-//! the report says so. Swirl, blade loading and the fan's own losses are not modelled.
+//! the report says so. Blade loading and the fan's own losses are not modelled.
+//!
+//! A fan given its speed (`rpm`, `internal_fan_swirl_v1`) also turns the air it moves, as a
+//! rotor does: by Euler's turbomachine relation a rotor that raises the pressure by Δp at
+//! radius r leaves the air turning at c = Δp / (ρ ω r), at most the blade speed ω r. The block
+//! gives the air crossing it at the axial speed u that turn over its length L, a tangential
+//! force u c / L per unit mass about the block's middle, the way the fan turns (positive `rpm`
+//! by the right-hand rule about the blowing direction). Near the axis, inside a quarter of the
+//! block's half-width, r is held at that quarter: the hub turns no air of its own.
 use super::{fan::FanCurvePoint, CollocatedFlowCase, RunManifest};
 use crate::{core::Vec3, fvm::PolyMesh, require, Result, SolverError};
 use serde::{Deserialize, Serialize};
@@ -67,7 +75,14 @@ pub struct InternalFan {
     /// Fraction of the curve correction applied each step, in (0, 1].
     #[serde(default = "default_relaxation")]
     pub relaxation: f64,
+    /// The fan's speed (rev/min, non-zero, |rpm| ≤ 100 000): the air leaving it turns with it
+    /// (`internal_fan_swirl_v1`). Absent: the fan only pushes along its direction.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpm: Option<f64>,
 }
+
+/// The fastest a fan may turn, rev/min.
+pub const MAX_FAN_RPM: f64 = 100_000.0;
 
 fn default_relaxation() -> f64 {
     0.2
@@ -96,6 +111,16 @@ pub fn curve_pressure(curve: &[FanCurvePoint], q: f64) -> (f64, bool) {
         }
     }
     (last.pressure_rise_pa, true)
+}
+
+/// The speed (m/s) a rotor turning at `omega` (rad/s) leaves the air turning at radius `r` (m)
+/// as it raises the pressure by `rise` (Pa): Euler's Δp = ρ ω r c, at most the blade speed.
+pub fn swirl_speed(rise: f64, density: f64, omega: f64, r: f64) -> f64 {
+    let blade = omega * r;
+    if !(rise > 0.0 && density > 0.0 && blade > 0.0) {
+        return 0.0;
+    }
+    (rise / (density * blade)).min(blade)
 }
 
 /// The flow at which the curve meets a system resistance line Δp = k Q (k ≥ 0).
@@ -134,13 +159,11 @@ impl InternalFan {
         )?;
         require(
             self.curve.iter().all(|p| {
-                p.volume_flow_m3_per_s.is_finite()
-                    && p.pressure_rise_pa.is_finite()
-                    && p.volume_flow_m3_per_s >= 0.0
-                    && p.pressure_rise_pa >= 0.0
-            }) && self.curve.windows(2).all(|w| {
-                w[1].volume_flow_m3_per_s > w[0].volume_flow_m3_per_s && w[1].pressure_rise_pa < w[0].pressure_rise_pa
-            }),
+                p.volume_flow_m3_per_s.is_finite() && p.pressure_rise_pa.is_finite() && p.volume_flow_m3_per_s >= 0.0 && p.pressure_rise_pa >= 0.0
+            }) && self
+                .curve
+                .windows(2)
+                .all(|w| w[1].volume_flow_m3_per_s > w[0].volume_flow_m3_per_s && w[1].pressure_rise_pa < w[0].pressure_rise_pa),
             format!(
                 "internal fan {}: curve flow must strictly increase while the pressure rise strictly decreases, all finite and non-negative",
                 self.name
@@ -149,6 +172,14 @@ impl InternalFan {
         require(
             self.relaxation.is_finite() && self.relaxation > 0.0 && self.relaxation <= 1.0,
             format!("internal fan {} relaxation must be in (0, 1]", self.name),
+        )?;
+        require(
+            self.rpm
+                .is_none_or(|rpm| rpm.is_finite() && rpm != 0.0 && rpm.abs() <= MAX_FAN_RPM),
+            format!(
+                "internal fan {} speed must be a non-zero rpm up to {MAX_FAN_RPM}",
+                self.name
+            ),
         )?;
         let overlaps = |min: [usize; 3], max: [usize; 3]| {
             (0..3).all(|a| self.min[a] < max[a] && min[a] < self.max[a])
@@ -178,6 +209,9 @@ pub struct InternalFanSample {
 
 struct FanState {
     cells: Vec<usize>,
+    /// With a speed: each cell's tangential direction (the way the fan turns) and its radius
+    /// from the block's axis (metres, at least a quarter of the half-width), in `cells` order.
+    swirl: Vec<(Vec3, f64)>,
     /// Block length along the direction and cross-section area (metres, m²).
     length: f64,
     area: f64,
@@ -256,8 +290,41 @@ impl InternalFans {
                 * (fan.curve.first().map_or(0.0, |p| p.volume_flow_m3_per_s)
                     + fan.curve.last().map_or(0.0, |p| p.volume_flow_m3_per_s));
             let (pressure_rise, _) = curve_pressure(&fan.curve, mid);
+            let swirl = match fan.rpm {
+                Some(rpm) => {
+                    let n = fan.direction.unit() * rpm.signum();
+                    let centre = |a: usize| {
+                        let nodes = case.mesh.nodes(a);
+                        0.5 * (nodes.get(fan.min[a]).copied().unwrap_or(0.0)
+                            + nodes.get(fan.max[a]).copied().unwrap_or(0.0))
+                    };
+                    let middle = Vec3::new(centre(0), centre(1), centre(2));
+                    let half = (0..3)
+                        .filter(|a| *a != axis)
+                        .map(|a| 0.5 * extent(a, fan.min[a], fan.max[a]))
+                        .fold(f64::INFINITY, f64::min);
+                    let floor = 0.25 * half;
+                    list.iter()
+                        .map(|&c| {
+                            let p = mesh.cells().get(c).map_or(middle, |cell| cell.center);
+                            let d = p - middle;
+                            let radial = d - fan.direction.unit() * d.dot(fan.direction.unit());
+                            let r = radial.norm();
+                            let t = n.cross(radial);
+                            let t = if r > 0.0 {
+                                t * (1.0 / r)
+                            } else {
+                                Vec3::new(0.0, 0.0, 0.0)
+                            };
+                            (t, r.max(floor))
+                        })
+                        .collect()
+                }
+                None => Vec::new(),
+            };
             states.push(FanState {
                 cells: list,
+                swirl,
                 length,
                 area,
                 pressure_rise,
@@ -273,13 +340,25 @@ impl InternalFans {
         }))
     }
 
-    /// Add each fan's body force (per unit mass) to `acceleration`.
+    /// Add each fan's body force (per unit mass) to `acceleration`: its push along its
+    /// direction and, with a speed, the turn it gives the air crossing it.
     pub fn add_to(&self, acceleration: &mut [Vec3]) {
         for (fan, state) in self.fans.iter().zip(&self.states) {
             let a = fan.direction.unit() * (state.pressure_rise / (self.density * state.length));
             for &c in &state.cells {
                 if let Some(slot) = acceleration.get_mut(c) {
                     *slot = *slot + a;
+                }
+            }
+            let Some(omega) = fan.rpm.map(|rpm| rpm.abs() * std::f64::consts::TAU / 60.0) else {
+                continue;
+            };
+            // Air going through the fan the wrong way, or none, is given no turn.
+            let axial = (state.flow / state.area).max(0.0);
+            for (&c, &(t, r)) in state.cells.iter().zip(&state.swirl) {
+                let turn = swirl_speed(state.pressure_rise, self.density, omega, r);
+                if let Some(slot) = acceleration.get_mut(c) {
+                    *slot += t * (axial * turn / state.length);
                 }
             }
         }
@@ -334,7 +413,19 @@ impl InternalFans {
             .zip(&self.states)
             .map(|(fan, state)| {
                 let (curve_rise, _) = curve_pressure(&fan.curve, state.flow);
+                // The turn at the middle of the blade: half the block's half-width.
+                let mid_radius = state.swirl.iter().map(|(_, r)| *r).fold(0.0, f64::max) * 0.5;
+                let swirl = fan.rpm.map(|rpm| {
+                    swirl_speed(
+                        state.pressure_rise,
+                        self.density,
+                        rpm.abs() * std::f64::consts::TAU / 60.0,
+                        mid_radius,
+                    )
+                });
                 serde_json::json!({
+                    "rpm": fan.rpm,
+                    "swirl_m_per_s_at_mid_radius": swirl,
                     "name": fan.name,
                     "direction": fan.direction,
                     "cells": state.cells.len(),
@@ -352,7 +443,7 @@ impl InternalFans {
             .collect();
         serde_json::json!({
             "schema": "cfd-solvers-rs/internal-fans/1",
-            "model": "actuator_block_pressure_rise_from_curve",
+            "model": "actuator_block_pressure_rise_from_curve_with_euler_swirl",
             "fans": fans,
             "extrapolation": "refused_clamped_to_curve_range",
             "physical_validation": "not_established"

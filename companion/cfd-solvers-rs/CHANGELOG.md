@@ -2,6 +2,12 @@
 
 ## Unreleased
 
+- `internal_fan_swirl_v1`, `internal_fans[].rpm`: an internal fan given its speed also turns
+  the air it moves, the way it turns. By Euler's turbomachine relation the swirl it leaves at
+  radius r is Δp / (ρ ω r), at most the blade speed ω r, given over the block's length to the
+  air crossing it at its axial speed; near the axis r is held at a quarter of the block's
+  half-width. The flow through the fan still follows its curve. `internal_fans.json` reports
+  each fan's `rpm` and its `swirl_m_per_s_at_mid_radius`.
 - A running time series writes `progress.json` in its output directory: the step, the step count, the simulated and wall time and each goal's latest value, for a watching app's run monitor. It is removed when the series finishes.
 - `multigrid_pressure_v1`, `config.pressure_preconditioner` `multigrid`: conjugate gradients on
   the pressure equation preconditioned by an aggregation multigrid V-cycle (cells grouped with

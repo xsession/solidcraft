@@ -523,9 +523,10 @@ pub struct ModelInternalFan {
     pub body: String,
     pub direction: String,
     pub curve: Vec<[f64; 2]>,
-    /// The speed the fan turns at, rpm, which its curve is for: playing a run back turns its
-    /// body at this speed about the axis it blows along (positive by the right-hand rule).
-    /// It does not change the flow: the curve does.
+    /// The speed the fan turns at, rpm, which its curve is for (positive by the right-hand rule
+    /// about the axis it blows along). The air leaving the fan turns with it, as much as its
+    /// pressure rise takes at that speed (Euler's turbomachine relation, `internal_fan_swirl_v1`),
+    /// and playing a run back turns its body at this speed. The flow through it is the curve's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub rpm: Option<f64>,
 }
@@ -1719,6 +1720,14 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
         case = case_scene::add_internal_fan(&case, &fan.name, &[case_scene::part_name(&fan.body)], &fan.direction, &curve)
             .map_err(|e| bad(format!("internal fan {}: {e}", fan.name)))?
             .case;
+        if let Some(rpm) = fan.rpm
+            && let Some(row) = case
+                .get_mut("internal_fans")
+                .and_then(Value::as_array_mut)
+                .and_then(|rows| rows.iter_mut().find(|row| row["name"].as_str() == Some(fan.name.as_str())))
+        {
+            row["rpm"] = serde_json::json!(rpm);
+        }
     }
     // Porous bodies: the cells whose centres lie in each one's exact box.
     if !input.porous_boxes.is_empty() {
@@ -2733,6 +2742,13 @@ mod tests {
         assert_eq!((row["min"].clone(), row["max"].clone()), (serde_json::json!([10, 3, 3]), serde_json::json!([15, 7, 7])));
         assert!(built.case["bodies"].as_array().into_iter().flatten().all(|b| b["name"] != "Rotor"), "the fan's body is fluid");
         assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "internal_fans_v1"));
+        assert!(row.get("rpm").is_none() && !crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "internal_fan_swirl_v1"));
+        let mut spun = fan.clone();
+        spun.internal_fans[0].rpm = Some(-2200.0);
+        let spun = build(&channel(), &spun, &input).expect("a turning fan");
+        assert_eq!(spun.case["internal_fans"][0]["rpm"], serde_json::json!(-2200.0), "the case carries the speed");
+        assert!(crate::airflow::requirements(&spun.case).iter().any(|r| r.capability == "internal_fan_swirl_v1"));
+        crate::airflow::validate(&spun.case).expect("a valid case");
         // 1e-4 m³/s through the domain's narrowest side, 0.1 × 0.04 m: 0.025 m/s, faster than the
         // 0.05 m/s floor only when doubled, so the floor rules; the diffusion limit is larger.
         let dt = built.case["config"]["dt"].as_f64().unwrap_or(0.0);
