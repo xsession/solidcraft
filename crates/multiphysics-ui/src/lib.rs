@@ -15,7 +15,7 @@ pub mod multiphysics_workspace;
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) use solidcraft_ui_egui::open_meshing;
 pub(crate) use solidcraft_ui_egui::{
-    SolveApp, context_menu, icons, material_editor, navigation, overview_inset, prefs, render_workspace, ribbon, scenario, ui_kit, viewport,
+    SolveApp, app_bar, context_menu, icons, material_editor, navigation, overview_inset, prefs, render_workspace, ribbon, scenario, ui_kit, viewport,
     viewport_layout, workspace,
 };
 #[cfg(test)]

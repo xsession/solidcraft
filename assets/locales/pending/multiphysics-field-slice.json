@@ -14,7 +14,7 @@
     "multiphysics.result_unreported": "Not reported",
     "multiphysics.retained_view": "Viewing retained results; configure a worker to start a new run.",
     "multiphysics.slice_cells": "Visible cells",
-    "multiphysics.slice_frame_coordinate": "Frame coordinate from retained PVD",
+    "multiphysics.slice_frame_coordinate": "Time (s)",
     "multiphysics.slice_layer": "Layer index",
     "multiphysics.slice_magnitude": "Vector magnitude",
     "multiphysics.slice_metadata": "Dataset metadata",

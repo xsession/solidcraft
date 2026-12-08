@@ -5,7 +5,7 @@
 //! fluid is inside or around the bodies, the cell size, and conditions on faces picked in the
 //! view. Every change is a `multiphysics.model.*` command that builds the case from the design
 //! again, so the case never drifts from the model.
-use egui::{Align2, Color32, FontId, RichText, Stroke};
+use egui::{Color32, FontId, RichText, Stroke};
 use serde_json::{Value, json};
 use solidcraft_theme::Tokens;
 
@@ -655,12 +655,7 @@ pub(super) fn mesh_panel(app: &mut SolveApp, state: &mut State, study: &Study, u
     ui.label(RichText::new(tr("multiphysics.model_refine_hint")).small().color(t.text_dim));
     if let Some((command_id, name)) = remove {
         model_command(app, state, study, command_id, json!({"id":study.id,"expected_revision":study.revision,"name":name,"remove":true}));
-        return;
     }
-    if porous_section(app, state, study, &link, ui) {
-        return;
-    }
-    fluid_section(app, state, study, &link, ui);
 }
 
 /// The Goals node of a study of the model: quantities monitored on its faces and in its fluid.
@@ -803,7 +798,18 @@ fn selected_faces(app: &SolveApp) -> Vec<Value> {
 }
 
 /// The panel of a study of the loaded model.
-pub(super) fn panel(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::Ui) {
+/// Which part of a model study's setup a panel shows: each tree node shows its own.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum ModelPanel {
+    /// Whether the case is the model as it is now, and Rebuild.
+    Status,
+    /// Where the fluid is and the grid that fills it.
+    Domain,
+    /// The conditions on the model's faces: inlets, outlets, walls and fans.
+    Boundary,
+}
+
+pub(super) fn panel(app: &mut SolveApp, state: &mut State, study: &Study, part: ModelPanel, ui: &mut egui::Ui) {
     let t = Tokens::get();
     let Some(link) = study.model.clone() else { return };
     ui.label(RichText::new(tr("multiphysics.model_hint")).small().color(t.text_dim));
@@ -825,236 +831,250 @@ pub(super) fn panel(app: &mut SolveApp, state: &mut State, study: &Study, ui: &m
     if button(ui, "multiphysics.model_rebuild", "multiphysics:model_rebuild", true).clicked() {
         model_command(app, state, study, "multiphysics.model.build", json!({"id":study.id}));
     }
-    ui.separator();
-    // Where the fluid is.
-    ui.strong(tr("multiphysics.model_analysis"));
-    let mut analysis = None;
-    ui.horizontal(|ui| {
-        for (kind, key) in [("internal", "multiphysics.model_internal"), ("external", "multiphysics.model_external")] {
-            let on = serde_json::to_value(link.analysis).ok().as_ref().and_then(Value::as_str) == Some(kind);
-            let response = crate::ui_kit::choice_chip(ui, &format!("multiphysics_model_{kind}"), tr(key), on);
-            crate::scenario::publish_target(&format!("multiphysics:model_{kind}"), response.rect);
-            if response.clicked() && !on {
-                analysis = Some(kind);
-            }
-        }
-    });
-    ui.label(
-        RichText::new(tr(if analysis.unwrap_or("") == "external" || link.analysis == solidcraft_engine::multiphysics::model::Analysis::External {
-            "multiphysics.model_external_hint"
-        } else {
-            "multiphysics.model_internal_hint"
-        }))
-        .small()
-        .color(t.text_dim),
-    );
-    if let Some(kind) = analysis {
-        model_command(app, state, study, "multiphysics.model.set", json!({"id":study.id,"expected_revision":study.revision,"analysis":kind}));
+    if part == ModelPanel::Status {
         return;
     }
-    // Margin and cell size.
-    if state.model_ui.cell.is_empty() {
-        state.model_ui.cell = link.cell_mm.map_or_else(String::new, |c| c.to_string());
-    }
-    if state.model_ui.margin.is_empty() {
-        state.model_ui.margin = link.margin_mm.to_string();
-    }
-    crate::ui_kit::row(ui, tr("multiphysics.model_cell"), |ui| {
-        crate::ui_kit::text_field(ui, &mut state.model_ui.cell, tr("multiphysics.model_cell_auto"))
-    });
-    if link.analysis == solidcraft_engine::multiphysics::model::Analysis::External {
-        crate::ui_kit::row(ui, tr("multiphysics.model_margin"), |ui| crate::ui_kit::text_field(ui, &mut state.model_ui.margin, ""));
-    }
-    let mut cut = link.cut_cells;
-    let response = crate::ui_kit::checkbox(ui, tr("multiphysics.model_cut_cells"), &mut cut);
-    crate::scenario::publish_target("multiphysics:model_cut_cells", response.rect);
-    if cut != link.cut_cells {
-        model_command(app, state, study, "multiphysics.model.set", json!({"id":study.id,"expected_revision":study.revision,"cut_cells":cut}));
-        return;
-    }
-    ui.label(RichText::new(tr("multiphysics.model_cut_cells_hint")).small().color(t.text_dim));
-    let mut close = link.close_thin_walls;
-    let response = crate::ui_kit::checkbox(ui, tr("multiphysics.model_thin_walls"), &mut close);
-    crate::scenario::publish_target("multiphysics:model_thin_walls", response.rect);
-    if close != link.close_thin_walls {
-        model_command(
-            app,
-            state,
-            study,
-            "multiphysics.model.set",
-            json!({"id":study.id,"expected_revision":study.revision,"close_thin_walls":close}),
-        );
-        return;
-    }
-    ui.label(RichText::new(tr("multiphysics.model_thin_walls_hint")).small().color(t.text_dim));
-    if button(ui, "multiphysics.model_apply_grid", "multiphysics:model_apply_grid", true).clicked() {
-        let cell = state.model_ui.cell.trim().parse::<f64>().unwrap_or(0.0);
-        let mut params = json!({"id":study.id,"expected_revision":study.revision,"cell_mm":cell});
-        if let Ok(margin) = state.model_ui.margin.trim().parse::<f64>() {
-            params["margin_mm"] = json!(margin);
-        }
-        model_command(app, state, study, "multiphysics.model.set", params);
-    }
-    // What the last build gave.
-    if let Some((id, reply)) = &state.model_ui.last_build
-        && *id == study.id
-    {
-        if let Some(fraction) = reply["solid_fraction"].as_f64() {
-            let regions = reply["fluid_regions"].as_u64().unwrap_or(0).to_string();
-            ui.label(solidcraft_ui_text::format(
-                "multiphysics.model_built",
-                &[("percent", &format!("{:.0}", fraction * 100.0)), ("regions", &regions)],
-            ));
-        }
-        for note in reply["notes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
-            ui.colored_label(t.warning, note);
-        }
-    }
-    ui.separator();
-    // Conditions on model faces.
-    ui.strong(tr("multiphysics.model_conditions"));
-    let mut remove = None;
-    for opening in &link.openings {
+    if part == ModelPanel::Domain {
+        ui.separator();
+        // Where the fluid is.
+        ui.strong(tr("multiphysics.model_analysis"));
+        let mut analysis = None;
         ui.horizontal(|ui| {
-            ui.label(format!("{} · {} · {}", opening.name, role_label(&serde_json::to_value(opening.role).unwrap_or_default()), opening.face.body));
-            let response = remove_button(ui);
-            crate::scenario::publish_target(&format!("multiphysics:model_remove:{}", opening.name), response.rect);
-            if response.clicked() {
-                remove = Some(opening.name.clone());
-            }
-        });
-    }
-    if link.openings.is_empty() {
-        ui.label(RichText::new(tr("multiphysics.model_no_conditions")).small().color(t.text_dim));
-    }
-    if let Some(name) = remove {
-        model_command(
-            app,
-            state,
-            study,
-            "multiphysics.model.condition",
-            json!({"id":study.id,"expected_revision":study.revision,"name":name,"remove":true}),
-        );
-        return;
-    }
-    // Add one on the face picked in the view.
-    ui.label(RichText::new(tr("multiphysics.model_pick_hint")).small().color(t.text_dim));
-    let role = ROLES.get(state.model_ui.role).copied().unwrap_or("inlet");
-    crate::ui_kit::row(ui, tr("multiphysics.name"), |ui| crate::ui_kit::text_field(ui, &mut state.model_ui.name, &format!("{role} 1")));
-    crate::ui_kit::row(ui, tr("multiphysics.model_role"), |ui| {
-        crate::ui_kit::dropdown_menu(ui, "multiphysics_model_role", tr(&format!("multiphysics.model_role_{role}")), |ui| {
-            for (index, kind) in ROLES.iter().enumerate() {
-                let response = crate::ui_kit::list_picker(
-                    ui,
-                    &format!("multiphysics_model_role_{kind}"),
-                    tr(&format!("multiphysics.model_role_{kind}")),
-                    index == state.model_ui.role,
-                );
-                crate::scenario::publish_target(&format!("multiphysics:model_role:{kind}"), response.rect);
-                if response.clicked() {
-                    state.model_ui.role = index;
-                    ui.close();
+            for (kind, key) in [("internal", "multiphysics.model_internal"), ("external", "multiphysics.model_external")] {
+                let on = serde_json::to_value(link.analysis).ok().as_ref().and_then(Value::as_str) == Some(kind);
+                let response = crate::ui_kit::choice_chip(ui, &format!("multiphysics_model_{kind}"), tr(key), on);
+                crate::scenario::publish_target(&format!("multiphysics:model_{kind}"), response.rect);
+                if response.clicked() && !on {
+                    analysis = Some(kind);
                 }
             }
         });
-    });
-    let value_key = match role {
-        "inlet" => Some("multiphysics.model_speed"),
-        "outlet" => Some("multiphysics.model_pressure"),
-        _ => None,
-    };
-    if let Some(key) = value_key {
-        crate::ui_kit::row(ui, tr(key), |ui| crate::ui_kit::text_field(ui, &mut state.model_ui.value, if role == "inlet" { "1" } else { "0" }));
-    }
-    let faces = selected_faces(app);
-    let add = button(ui, "multiphysics.model_add_condition", "multiphysics:model_add_condition", faces.len() == 1);
-    if faces.len() != 1 {
-        ui.label(RichText::new(tr("multiphysics.model_pick_one")).small().color(t.text_dim));
-    }
-    if add.clicked()
-        && let Some(face) = faces.clone().into_iter().next()
-    {
-        let typed = state.model_ui.value.trim().parse::<f64>().ok();
-        let role_value = match role {
-            "inlet" => json!({"kind":"inlet","speed_m_per_s":typed.unwrap_or(1.0)}),
-            "outlet" => json!({"kind":"outlet","pressure_m2_per_s2":typed.unwrap_or(0.0)}),
-            kind => json!({"kind":kind}),
-        };
-        let name = if state.model_ui.name.trim().is_empty() {
-            let used = link.openings.iter().filter(|o| matches!(serde_json::to_value(o.role).ok(), Some(v) if v["kind"] == role)).count();
-            format!("{role} {}", used + 1)
-        } else {
-            state.model_ui.name.trim().to_string()
-        };
-        let params = json!({"id":study.id,"expected_revision":study.revision,"name":name,"face":face,"role":role_value});
-        if model_command(app, state, study, "multiphysics.model.condition", params) {
-            state.model_ui.name.clear();
-        }
-    }
-    ui.label(RichText::new(tr("multiphysics.model_inside_face_hint")).small().color(t.text_dim));
-    ui.separator();
-    // A fan on a face on the domain boundary, following its curve.
-    ui.strong(tr("multiphysics.model_fan"));
-    if let Some(fan) = &link.fan {
-        let mut removed = false;
-        ui.horizontal(|ui| {
-            ui.label(format!("{} · {} · {} {}", fan.name, fan.face.body, fan.curve.len(), tr("multiphysics.model_fan_points")));
-            let response = remove_button(ui);
-            crate::scenario::publish_target("multiphysics:model_remove_fan", response.rect);
-            removed = response.clicked();
-        });
-        if removed {
-            model_command(app, state, study, "multiphysics.model.fan", json!({"id":study.id,"expected_revision":study.revision,"remove":true}));
+        ui.label(
+            RichText::new(tr(
+                if analysis.unwrap_or("") == "external" || link.analysis == solidcraft_engine::multiphysics::model::Analysis::External {
+                    "multiphysics.model_external_hint"
+                } else {
+                    "multiphysics.model_internal_hint"
+                },
+            ))
+            .small()
+            .color(t.text_dim),
+        );
+        if let Some(kind) = analysis {
+            model_command(app, state, study, "multiphysics.model.set", json!({"id":study.id,"expected_revision":study.revision,"analysis":kind}));
             return;
         }
-    }
-    crate::ui_kit::row(ui, tr("multiphysics.model_fan_curve"), |ui| {
-        field(ui, &mut state.model_ui.fan_curve, "0 4; 0.0004 3; 0.001 0", "multiphysics:model_fan_curve")
-    });
-    let curve: Option<Vec<[f64; 2]>> = state
-        .model_ui
-        .fan_curve
-        .split(';')
-        .filter(|point| !point.trim().is_empty())
-        .map(|point| {
-            let values: Vec<f64> = point.split_whitespace().filter_map(|v| v.parse().ok()).collect();
-            match values.as_slice() {
-                [q, p] => Some([*q, *p]),
-                _ => None,
+        // Margin and cell size.
+        if state.model_ui.cell.is_empty() {
+            state.model_ui.cell = link.cell_mm.map_or_else(String::new, |c| c.to_string());
+        }
+        if state.model_ui.margin.is_empty() {
+            state.model_ui.margin = link.margin_mm.to_string();
+        }
+        crate::ui_kit::row(ui, tr("multiphysics.model_cell"), |ui| {
+            crate::ui_kit::text_field(ui, &mut state.model_ui.cell, tr("multiphysics.model_cell_auto"))
+        });
+        if link.analysis == solidcraft_engine::multiphysics::model::Analysis::External {
+            crate::ui_kit::row(ui, tr("multiphysics.model_margin"), |ui| crate::ui_kit::text_field(ui, &mut state.model_ui.margin, ""));
+        }
+        let mut cut = link.cut_cells;
+        let response = crate::ui_kit::checkbox(ui, tr("multiphysics.model_cut_cells"), &mut cut);
+        crate::scenario::publish_target("multiphysics:model_cut_cells", response.rect);
+        if cut != link.cut_cells {
+            model_command(app, state, study, "multiphysics.model.set", json!({"id":study.id,"expected_revision":study.revision,"cut_cells":cut}));
+            return;
+        }
+        ui.label(RichText::new(tr("multiphysics.model_cut_cells_hint")).small().color(t.text_dim));
+        let mut close = link.close_thin_walls;
+        let response = crate::ui_kit::checkbox(ui, tr("multiphysics.model_thin_walls"), &mut close);
+        crate::scenario::publish_target("multiphysics:model_thin_walls", response.rect);
+        if close != link.close_thin_walls {
+            model_command(
+                app,
+                state,
+                study,
+                "multiphysics.model.set",
+                json!({"id":study.id,"expected_revision":study.revision,"close_thin_walls":close}),
+            );
+            return;
+        }
+        ui.label(RichText::new(tr("multiphysics.model_thin_walls_hint")).small().color(t.text_dim));
+        if button(ui, "multiphysics.model_apply_grid", "multiphysics:model_apply_grid", true).clicked() {
+            let cell = state.model_ui.cell.trim().parse::<f64>().unwrap_or(0.0);
+            let mut params = json!({"id":study.id,"expected_revision":study.revision,"cell_mm":cell});
+            if let Ok(margin) = state.model_ui.margin.trim().parse::<f64>() {
+                params["margin_mm"] = json!(margin);
             }
-        })
-        .collect::<Option<Vec<_>>>()
-        .filter(|points| points.len() >= 2);
-    if button(ui, "multiphysics.model_add_fan", "multiphysics:model_add_fan", faces.len() == 1 && curve.is_some()).clicked()
-        && let (Some(face), Some(curve)) = (faces.first(), curve)
-    {
-        model_command(
-            app,
-            state,
-            study,
-            "multiphysics.model.fan",
-            json!({"id":study.id,"expected_revision":study.revision,"face":face,"curve":curve}),
-        );
-        return;
-    }
-    ui.label(RichText::new(tr("multiphysics.model_fan_hint")).small().color(t.text_dim));
-    ui.separator();
-    // Leak tracking: the fluid path between two picked faces.
-    ui.label(RichText::new(tr("multiphysics.model_leak_hint")).small().color(t.text_dim));
-    if button(ui, "multiphysics.model_leak", "multiphysics:model_leak", faces.len() == 2).clicked() {
-        let params = json!({"id":study.id,"from":faces[0],"to":faces[1]});
-        if let Some(reply) = command(app, state, "multiphysics.model.leak", params) {
-            let path: Vec<[f64; 3]> = serde_json::from_value(reply["path_mm"].clone()).unwrap_or_default();
-            state.model_ui.leak = Some((study.id.clone(), reply["connected"] == true, path));
+            model_command(app, state, study, "multiphysics.model.set", params);
+        }
+        // What the last build gave.
+        if let Some((id, reply)) = &state.model_ui.last_build
+            && *id == study.id
+        {
+            if let Some(fraction) = reply["solid_fraction"].as_f64() {
+                let regions = reply["fluid_regions"].as_u64().unwrap_or(0).to_string();
+                ui.label(solidcraft_ui_text::format(
+                    "multiphysics.model_built",
+                    &[("percent", &format!("{:.0}", fraction * 100.0)), ("regions", &regions)],
+                ));
+            }
+            for note in reply["notes"].as_array().into_iter().flatten().filter_map(Value::as_str) {
+                ui.colored_label(t.warning, note);
+            }
         }
     }
-    if let Some((id, connected, _)) = &state.model_ui.leak
-        && *id == study.id
-    {
-        if *connected {
-            ui.colored_label(t.warning, tr("multiphysics.model_leak_found"));
-        } else {
-            ui.colored_label(t.form_success, tr("multiphysics.model_leak_sealed"));
+    if part == ModelPanel::Boundary {
+        ui.separator();
+        // Conditions on model faces.
+        ui.strong(tr("multiphysics.model_conditions"));
+        let mut remove = None;
+        for opening in &link.openings {
+            ui.horizontal(|ui| {
+                ui.label(format!(
+                    "{} · {} · {}",
+                    opening.name,
+                    role_label(&serde_json::to_value(opening.role).unwrap_or_default()),
+                    opening.face.body
+                ));
+                let response = remove_button(ui);
+                crate::scenario::publish_target(&format!("multiphysics:model_remove:{}", opening.name), response.rect);
+                if response.clicked() {
+                    remove = Some(opening.name.clone());
+                }
+            });
+        }
+        if link.openings.is_empty() {
+            ui.label(RichText::new(tr("multiphysics.model_no_conditions")).small().color(t.text_dim));
+        }
+        if let Some(name) = remove {
+            model_command(
+                app,
+                state,
+                study,
+                "multiphysics.model.condition",
+                json!({"id":study.id,"expected_revision":study.revision,"name":name,"remove":true}),
+            );
+            return;
+        }
+        // Add one on the face picked in the view.
+        ui.label(RichText::new(tr("multiphysics.model_pick_hint")).small().color(t.text_dim));
+        let role = ROLES.get(state.model_ui.role).copied().unwrap_or("inlet");
+        crate::ui_kit::row(ui, tr("multiphysics.name"), |ui| crate::ui_kit::text_field(ui, &mut state.model_ui.name, &format!("{role} 1")));
+        crate::ui_kit::row(ui, tr("multiphysics.model_role"), |ui| {
+            crate::ui_kit::dropdown_menu(ui, "multiphysics_model_role", tr(&format!("multiphysics.model_role_{role}")), |ui| {
+                for (index, kind) in ROLES.iter().enumerate() {
+                    let response = crate::ui_kit::list_picker(
+                        ui,
+                        &format!("multiphysics_model_role_{kind}"),
+                        tr(&format!("multiphysics.model_role_{kind}")),
+                        index == state.model_ui.role,
+                    );
+                    crate::scenario::publish_target(&format!("multiphysics:model_role:{kind}"), response.rect);
+                    if response.clicked() {
+                        state.model_ui.role = index;
+                        ui.close();
+                    }
+                }
+            });
+        });
+        let value_key = match role {
+            "inlet" => Some("multiphysics.model_speed"),
+            "outlet" => Some("multiphysics.model_pressure"),
+            _ => None,
+        };
+        if let Some(key) = value_key {
+            crate::ui_kit::row(ui, tr(key), |ui| crate::ui_kit::text_field(ui, &mut state.model_ui.value, if role == "inlet" { "1" } else { "0" }));
+        }
+        let faces = selected_faces(app);
+        let add = button(ui, "multiphysics.model_add_condition", "multiphysics:model_add_condition", faces.len() == 1);
+        if faces.len() != 1 {
+            ui.label(RichText::new(tr("multiphysics.model_pick_one")).small().color(t.text_dim));
+        }
+        if add.clicked()
+            && let Some(face) = faces.clone().into_iter().next()
+        {
+            let typed = state.model_ui.value.trim().parse::<f64>().ok();
+            let role_value = match role {
+                "inlet" => json!({"kind":"inlet","speed_m_per_s":typed.unwrap_or(1.0)}),
+                "outlet" => json!({"kind":"outlet","pressure_m2_per_s2":typed.unwrap_or(0.0)}),
+                kind => json!({"kind":kind}),
+            };
+            let name = if state.model_ui.name.trim().is_empty() {
+                let used = link.openings.iter().filter(|o| matches!(serde_json::to_value(o.role).ok(), Some(v) if v["kind"] == role)).count();
+                format!("{role} {}", used + 1)
+            } else {
+                state.model_ui.name.trim().to_string()
+            };
+            let params = json!({"id":study.id,"expected_revision":study.revision,"name":name,"face":face,"role":role_value});
+            if model_command(app, state, study, "multiphysics.model.condition", params) {
+                state.model_ui.name.clear();
+            }
+        }
+        ui.label(RichText::new(tr("multiphysics.model_inside_face_hint")).small().color(t.text_dim));
+        ui.separator();
+        // A fan on a face on the domain boundary, following its curve.
+        ui.strong(tr("multiphysics.model_fan"));
+        if let Some(fan) = &link.fan {
+            let mut removed = false;
+            ui.horizontal(|ui| {
+                ui.label(format!("{} · {} · {} {}", fan.name, fan.face.body, fan.curve.len(), tr("multiphysics.model_fan_points")));
+                let response = remove_button(ui);
+                crate::scenario::publish_target("multiphysics:model_remove_fan", response.rect);
+                removed = response.clicked();
+            });
+            if removed {
+                model_command(app, state, study, "multiphysics.model.fan", json!({"id":study.id,"expected_revision":study.revision,"remove":true}));
+                return;
+            }
+        }
+        crate::ui_kit::row(ui, tr("multiphysics.model_fan_curve"), |ui| {
+            field(ui, &mut state.model_ui.fan_curve, "0 4; 0.0004 3; 0.001 0", "multiphysics:model_fan_curve")
+        });
+        let curve: Option<Vec<[f64; 2]>> = state
+            .model_ui
+            .fan_curve
+            .split(';')
+            .filter(|point| !point.trim().is_empty())
+            .map(|point| {
+                let values: Vec<f64> = point.split_whitespace().filter_map(|v| v.parse().ok()).collect();
+                match values.as_slice() {
+                    [q, p] => Some([*q, *p]),
+                    _ => None,
+                }
+            })
+            .collect::<Option<Vec<_>>>()
+            .filter(|points| points.len() >= 2);
+        if button(ui, "multiphysics.model_add_fan", "multiphysics:model_add_fan", faces.len() == 1 && curve.is_some()).clicked()
+            && let (Some(face), Some(curve)) = (faces.first(), curve)
+        {
+            model_command(
+                app,
+                state,
+                study,
+                "multiphysics.model.fan",
+                json!({"id":study.id,"expected_revision":study.revision,"face":face,"curve":curve}),
+            );
+            return;
+        }
+        ui.label(RichText::new(tr("multiphysics.model_fan_hint")).small().color(t.text_dim));
+        ui.separator();
+        // Leak tracking: the fluid path between two picked faces.
+        ui.label(RichText::new(tr("multiphysics.model_leak_hint")).small().color(t.text_dim));
+        if button(ui, "multiphysics.model_leak", "multiphysics:model_leak", faces.len() == 2).clicked() {
+            let params = json!({"id":study.id,"from":faces[0],"to":faces[1]});
+            if let Some(reply) = command(app, state, "multiphysics.model.leak", params) {
+                let path: Vec<[f64; 3]> = serde_json::from_value(reply["path_mm"].clone()).unwrap_or_default();
+                state.model_ui.leak = Some((study.id.clone(), reply["connected"] == true, path));
+            }
+        }
+        if let Some((id, connected, _)) = &state.model_ui.leak
+            && *id == study.id
+        {
+            if *connected {
+                ui.colored_label(t.warning, tr("multiphysics.model_leak_found"));
+            } else {
+                ui.colored_label(t.form_success, tr("multiphysics.model_leak_sealed"));
+            }
         }
     }
 }
@@ -1063,6 +1083,8 @@ pub(super) fn panel(app: &mut SolveApp, state: &mut State, study: &Study, ui: &m
 pub(super) fn environment_panel(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::Ui) {
     let Some(link) = study.model.clone() else { return };
     environment_section(app, state, study, &link, ui);
+    // The fluid and how long the run lasts are study-wide settings, not the mesh's.
+    fluid_section(app, state, study, &link, ui);
 }
 
 /// Where the model stands and what it breathes: the air around it (external studies), the dust
@@ -1380,7 +1402,7 @@ pub(super) fn overlay(app: &mut SolveApp, state: &mut State, study: &Study, ui: 
             }
         }
         if let Some(p) = to_screen(hi) {
-            painter.text(p, Align2::LEFT_BOTTOM, tr("multiphysics.model_domain"), FontId::proportional(t.font_small), t.accent);
+            tag(&painter, rect, p, tr("multiphysics.model_domain"), t.accent);
         }
     }
     // The grid's planes on the domain's three low faces.
@@ -1441,14 +1463,23 @@ pub(super) fn overlay(app: &mut SolveApp, state: &mut State, study: &Study, ui: 
                 painter.arrow(p, q - p, Stroke::new(2.0, color));
             }
         }
-        painter.text(
-            at + egui::vec2(6.0, -6.0),
-            Align2::LEFT_BOTTOM,
-            format!("{} · {}", opening.name, role_label(&role)),
-            FontId::proportional(t.font_small),
-            color,
-        );
+        tag(&painter, rect, at + egui::vec2(6.0, -6.0), &format!("{} · {}", opening.name, role_label(&role)), color);
     }
+}
+
+/// A label over the model: on the view's chip colour so it reads over any face, its bottom left
+/// corner at `at` and kept inside the view (a label at the domain's far corner was cut off).
+fn tag(painter: &egui::Painter, view: egui::Rect, at: egui::Pos2, text: &str, color: egui::Color32) {
+    let t = Tokens::get();
+    let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(t.font_small), color);
+    let pad = egui::vec2(t.space_4, t.space_2);
+    let size = galley.size() + 2.0 * pad;
+    let mut min = at - egui::vec2(0.0, size.y);
+    min.x = min.x.min(view.right() - size.x).max(view.left());
+    min.y = min.y.min(view.bottom() - size.y).max(view.top());
+    let chip = egui::Rect::from_min_size(min, size);
+    painter.rect_filled(chip, t.control_radius, t.overlay);
+    painter.galley(chip.min + pad, galley, color);
 }
 
 /// The fluids offered: their name key, kinematic viscosity (m²/s) and density (kg/m³), at 20 °C.

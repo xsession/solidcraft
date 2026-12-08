@@ -240,7 +240,7 @@ impl Default for ViewState {
             x_column: 0,
             y_column: 1,
             slice_axis: 2,
-            slice_layer: 0,
+            slice_layer: MIDDLE_LAYER,
             slice_field: 0,
             slice_field_name: String::new(),
             wanted_field: None,
@@ -300,6 +300,9 @@ impl Default for ViewState {
         }
     }
 }
+/// `slice_layer` before a layer is chosen: the plane's middle layer once the grid is known.
+const MIDDLE_LAYER: usize = usize::MAX;
+
 /// Window-wide catalogue caches and a single export slot stay outside document-tab state.
 #[derive(Default)]
 pub struct State {
@@ -328,6 +331,12 @@ pub struct State {
     /// The picked node's feature dialog or result window is open over the graphics window.
     dialog_open: bool,
     show_monitor: bool,
+    /// The frame this workspace was last drawn in, to tell when it is entered again.
+    shown_pass: Option<u64>,
+    /// Frame the model on the next frame (just entered).
+    frame_model: bool,
+    /// When this window first saw each run, for the monitor's elapsed time (the window's clock).
+    job_started: std::collections::HashMap<String, f64>,
     wizard: Option<shell::Wizard>,
     ribbon_tab: usize,
     /// Input Data and Results folders folded in the Analysis tree.
@@ -1933,7 +1942,7 @@ fn poll_inspection(app: &SolveApp, state: &mut State) {
         let same_run = state.inspected.as_ref().is_some_and(|old| old.key.study == job.key.study && old.key.run == job.key.run);
         if !same_run {
             state.slice_field = 0;
-            state.slice_layer = 0;
+            state.slice_layer = MIDDLE_LAYER;
             state.field_3d = Default::default();
         }
         state.inspected = Some(Inspected { key: job.key, outcome });
@@ -1943,6 +1952,16 @@ fn poll_inspection(app: &SolveApp, state: &mut State) {
 /// Own docked composition. No Design Browser, History, Render inspector or camera takeover.
 pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
     let mut state = take_state(app);
+    // Frame the model in the workspace's own graphics window, which is narrower than the design's:
+    // on the second frame after entering, once that window has been laid out.
+    let pass = ui.ctx().cumulative_pass_nr();
+    let entering = state.shown_pass.is_none_or(|last| last + 1 < pass);
+    state.shown_pass = Some(pass);
+    if entering {
+        state.frame_model = true;
+    } else if std::mem::take(&mut state.frame_model) {
+        app.animate_fit_all();
+    }
     if state.templates.is_none() {
         state.templates = Some(solidcraft_engine::multiphysics::templates().map_err(|error| error.to_string()));
         state.show_browser = true;
@@ -1977,8 +1996,14 @@ pub fn show(app: &mut SolveApp, ui: &mut egui::Ui) {
         .show(ui, |ui| {
             ui.horizontal(|ui| {
                 let viewing_retained = state.stage == Stage::Results && selected.is_some_and(|study| !study.runs.is_empty());
+                let solving = app.session.multiphysics_jobs().iter().any(|job| job.active());
+                if solving {
+                    ui.spinner();
+                }
                 ui.label(tr(if state.show_materials {
                     "multiphysics.materials_status"
+                } else if solving {
+                    "multiphysics.status_solving"
                 } else if app.session.multiphysics_host_available() {
                     "multiphysics.worker_ready"
                 } else if viewing_retained {
@@ -2205,9 +2230,7 @@ fn inspector(
 fn result_summary(state: &State, study: &Study, ui: &mut egui::Ui) {
     let run = study.runs.iter().find(|run| Some(run.id.as_str()) == state.selected_run.as_deref()).or_else(|| study.runs.last());
     let Some(run) = run else { return };
-    ui.heading(tr("multiphysics.result_summary"));
-    ui.monospace(&run.id);
-    ui.label(solidcraft_ui_text::format("multiphysics.revision", &[("revision", &run.study_revision.to_string())]));
+    ui.heading(format!("{} · {}", tr("multiphysics.result_summary"), run_name(study, &run.id)));
     if run.study_revision != study.revision {
         ui.colored_label(Tokens::get().warning, tr("multiphysics.stale_run"));
     }
@@ -2227,10 +2250,10 @@ fn result_summary(state: &State, study: &Study, ui: &mut egui::Ui) {
                 let Some(value) = value.as_f64() else { continue };
                 match known.iter().find(|(name, _)| name == metric) {
                     Some((_, label)) => ui.label(tr(label)),
-                    None => ui.monospace(metric),
+                    None => ui.label(solver_name(metric, false)),
                 };
-                let text = if metric.ends_with("_count") && value.fract() == 0.0 { format!("{value:.0}") } else { format!("{value:.6e}") };
-                ui.monospace(text);
+                let text = if metric.ends_with("_count") && value.fract() == 0.0 { format!("{value:.0}") } else { readable(value) };
+                ui.add(egui::Label::new(text).extend());
                 ui.label(post::unit_hint(metric).unwrap_or(""));
                 ui.end_row();
             }
@@ -2577,40 +2600,80 @@ fn case_row(ui: &mut egui::Ui, name: &str, value: &mut Value, depth: usize, poin
     });
     changed
 }
+/// A kept run's name as people read it, "Run 2", by its place among the study's kept runs; an
+/// id the study does not hold stays as it is.
+pub(crate) fn run_name(study: &Study, id: &str) -> String {
+    match study.runs.iter().position(|run| run.id == id) {
+        Some(index) => solidcraft_ui_text::format("multiphysics.run_number", &[("number", &(index + 1).to_string())]),
+        None => id.to_string(),
+    }
+}
+
 fn jobs(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::Ui) {
-    ui.heading(tr("multiphysics.jobs"));
-    ui.add(egui::Label::new(tr("multiphysics.run_identity")).wrap());
+    let t = Tokens::get();
+    // Why Run did not start, in front of the person instead of only in the status bar.
+    if let Some(error) = &state.error {
+        ui.add(egui::Label::new(RichText::new(error).color(t.form_error)).wrap());
+        ui.separator();
+    }
     let jobs = app.session.multiphysics_jobs();
+    let now = ui.input(|input| input.time);
     egui::ScrollArea::vertical().id_salt("multiphysics_jobs").show(ui, |ui| {
-        for job in jobs.iter().filter(|job| job.study_id == study.id) {
-            ui.separator();
-            ui.horizontal(|ui| {
-                ui.strong(&job.state);
-                ui.monospace(&job.id);
-            });
-            ui.label(&job.message);
-            ui.label(solidcraft_ui_text::format("multiphysics.revision", &[("revision", &job.study_revision.to_string())]));
-            if job.study_revision != study.revision || job.stale {
-                ui.colored_label(Tokens::get().warning, tr("multiphysics.stale_run"));
+        let mine: Vec<_> = jobs.iter().filter(|job| job.study_id == study.id).collect();
+        // The newest run first: it is the one being watched.
+        // A kept run has its name in the study; one not kept yet is numbered after them, so it
+        // keeps its number once kept.
+        let mut unkept = mine.iter().filter(|job| !study.runs.iter().any(|run| run.id == job.id)).count();
+        for (index, job) in mine.iter().enumerate().rev() {
+            if index + 1 != mine.len() {
+                ui.separator();
             }
-            if matches!(job.state.as_str(), "queued" | "running" | "cancelling") {
-                ui.spinner();
+            let kept = study.runs.iter().any(|run| run.id == job.id);
+            let run = if kept {
+                run_name(study, &job.id)
+            } else {
+                unkept = unkept.saturating_sub(1);
+                solidcraft_ui_text::format("multiphysics.run_number", &[("number", &(study.runs.len() + unkept + 1).to_string())])
+            };
+            let started = *state.job_started.entry(job.id.clone()).or_insert(now);
+            let active = matches!(job.state.as_str(), "queued" | "running" | "cancelling");
+            ui.horizontal(|ui| {
+                if active {
+                    ui.spinner();
+                }
+                ui.strong(format!("{run} · {}", tr(&format!("multiphysics.job_state_{}", job.state))));
+            });
+            if active {
+                ui.ctx().request_repaint_after(std::time::Duration::from_millis(500));
+                let seconds = (now - started).max(0.0) as u64;
+                let elapsed = format!("{}:{:02}", seconds / 60, seconds % 60);
+                ui.label(RichText::new(solidcraft_ui_text::format("multiphysics.job_elapsed", &[("time", &elapsed)])).color(t.text_dim));
                 if button(ui, "multiphysics.cancel_job", &format!("multiphysics:cancel_job:{}", job.id), job.state != "cancelling").clicked() {
                     command(app, state, "multiphysics.run.cancel", json!({"job_id":job.id}));
                 }
+            } else if job.state == "failed" {
+                // The solver's own reason is the useful part of a failure.
+                ui.add(egui::Label::new(RichText::new(&job.message).color(t.form_error)).wrap());
             }
-            let retained = study.runs.iter().any(|run| run.id == job.id);
-            if job.evidence.is_some()
-                && button(ui, "multiphysics.retain_result", &format!("multiphysics:keep:{}", job.id), !retained && !job.stale).clicked()
-                && command(app, state, "multiphysics.run.keep", json!({"job_id":job.id})).is_some()
-            {
-                state.selected_run = Some(job.id.clone());
-                state.view.shown_run = Some(job.id.clone());
-                state.selected_artifact = 0;
-                state.stage = Stage::Results;
+            if job.study_revision != study.revision || job.stale {
+                ui.add(egui::Label::new(RichText::new(tr("multiphysics.stale_run")).color(t.warning)).wrap());
+            }
+            if job.evidence.is_some() && !kept && !job.stale {
+                ui.add(egui::Label::new(RichText::new(tr("multiphysics.run_identity")).color(t.text_dim)).wrap());
+                if button(ui, "multiphysics.retain_result", &format!("multiphysics:keep:{}", job.id), true).clicked()
+                    && command(app, state, "multiphysics.run.keep", json!({"job_id":job.id})).is_some()
+                {
+                    state.selected_run = Some(job.id.clone());
+                    state.view.shown_run = Some(job.id.clone());
+                    state.selected_artifact = 0;
+                    state.stage = Stage::Results;
+                    state.show_monitor = false;
+                }
+            } else if kept {
+                ui.label(RichText::new(tr("multiphysics.run_kept")).color(t.text_dim));
             }
         }
-        if !jobs.iter().any(|job| job.study_id == study.id) {
+        if mine.is_empty() {
             ui.label(tr("multiphysics.no_jobs"));
         }
     });
@@ -2726,13 +2789,13 @@ fn results(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::
         state.shown_run = Some(run.id.clone());
         state.selected_artifact = run.artifacts.iter().position(|artifact| artifact.name.ends_with(".csv")).unwrap_or(0);
     }
-    let current_id = run.id.clone();
-    crate::ui_kit::dropdown_menu(ui, "multiphysics_run", &current_id, |ui| {
+    let current = run_name(study, &run.id);
+    crate::ui_kit::dropdown_menu(ui, "multiphysics_run", &current, |ui| {
         for run in &study.runs {
             if crate::ui_kit::list_picker(
                 ui,
                 &format!("multiphysics_run_{}", run.id),
-                &run.id,
+                &run_name(study, &run.id),
                 state.selected_run.as_deref() == Some(run.id.as_str()),
             )
             .clicked()
@@ -2867,9 +2930,9 @@ fn results_artifacts(
     }
     state.selected_artifact = state.selected_artifact.min(run.artifacts.len().saturating_sub(1));
     let Some(artifact) = run.artifacts.get(state.selected_artifact) else { return };
-    let picker = crate::ui_kit::dropdown_menu(ui, "multiphysics_artifact", &artifact.name, |ui| {
+    let picker = crate::ui_kit::dropdown_menu(ui, "multiphysics_artifact", &shell::result_file_label(&artifact.name), |ui| {
         for (index, artifact) in run.artifacts.iter().enumerate().filter(|(_, artifact)| wanted(&artifact.name)) {
-            if crate::ui_kit::list_picker(ui, &format!("multiphysics_artifact:{}", artifact.name), &artifact.name, state.selected_artifact == index)
+            if crate::ui_kit::list_picker(ui, &format!("multiphysics_artifact:{}", artifact.name), &shell::result_file_label(&artifact.name), state.selected_artifact == index)
                 .clicked()
             {
                 state.selected_artifact = index;
@@ -2952,7 +3015,7 @@ fn results_artifacts(
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            if button(ui, "cmd.multiphysics.result.inspect", "multiphysics:inspect_result", !inspection_busy(state)).clicked() {
+            if button(ui, "multiphysics.load_field", "multiphysics:inspect_result", !inspection_busy(state)).clicked() {
                 start_inspection(app, state, &study.id, &run.id, &artifact.name);
             }
             // A field file is read as soon as it is shown (on a worker thread), so its plots
@@ -2971,7 +3034,7 @@ fn results_artifacts(
                 match &cached.outcome {
                     Ok(value) => {
                         if let Some(coordinate) = value.frame_coordinate {
-                            ui.monospace(format!("{}: {coordinate:.6e}", tr("multiphysics.slice_frame_coordinate")));
+                            ui.label(format!("{}: {}", tr("multiphysics.slice_frame_coordinate"), readable(coordinate)));
                         }
                         if let Some(spatial) = &value.spatial {
                             match spatial {
@@ -3145,9 +3208,13 @@ fn slice_view(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, grid:
             crate::scenario::publish_target(&format!("multiphysics:slice_plane:{axis}"), response.rect);
         }
         if previous_axis != view.slice_axis {
-            view.slice_layer = 0;
+            view.slice_layer = MIDDLE_LAYER;
         }
         let layer_count = grid.planes.get(view.slice_axis).map_or(0, Vec::len);
+        // A new plane cuts through the middle of the domain: its first layer is usually a wall.
+        if view.slice_layer == MIDDLE_LAYER {
+            view.slice_layer = layer_count / 2;
+        }
         view.slice_layer = view.slice_layer.min(layer_count.saturating_sub(1));
         ui.label(tr("multiphysics.slice_through"));
         for (anchor, key, handle, enabled) in [
@@ -3182,10 +3249,10 @@ fn slice_view(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, grid:
     let field_menu = ui
         .horizontal(|ui| {
             ui.label(tr(if field.components == 3 { "multiphysics.slice_magnitude" } else { "multiphysics.slice_scalar" }));
-            crate::ui_kit::dropdown_menu(ui, "multiphysics_slice_field", &field.name, |ui| {
+            crate::ui_kit::dropdown_menu(ui, "multiphysics_slice_field", &solver_name(&field.name, true), |ui| {
                 for (index, field) in grid.fields.iter().enumerate() {
                     let response =
-                        crate::ui_kit::list_picker(ui, &format!("multiphysics_slice_field:{}", field.name), &field.name, view.slice_field == index);
+                        crate::ui_kit::list_picker(ui, &format!("multiphysics_slice_field:{}", field.name), &solver_name(&field.name, true), view.slice_field == index);
                     if response.clicked() {
                         view.slice_field = index;
                     }
@@ -3222,11 +3289,16 @@ fn slice_view(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, grid:
     };
     let Some(&[xmin, xmax]) = grid.bounds.get(horizontal) else { return };
     let Some(&[ymin, ymax]) = grid.bounds.get(vertical) else { return };
-    ui.monospace(format!(
-        "{}: {xmin:.3e} … {xmax:.3e}   {}: {ymin:.3e} … {ymax:.3e}   {}={coordinate:.3e}",
+    ui.label(format!(
+        "{} {} … {} m   {} {} … {} m   {} = {} m",
         ["X", "Y", "Z"].get(horizontal).copied().unwrap_or("?"),
+        readable(xmin),
+        readable(xmax),
         ["X", "Y", "Z"].get(vertical).copied().unwrap_or("?"),
-        ["X", "Y", "Z"].get(view.slice_axis).copied().unwrap_or("?")
+        readable(ymin),
+        readable(ymax),
+        ["X", "Y", "Z"].get(view.slice_axis).copied().unwrap_or("?"),
+        readable(coordinate)
     ));
     let dx = xmax - xmin;
     let dy = ymax - ymin;
@@ -3294,6 +3366,60 @@ fn slice_view(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, grid:
     field_legend(ui, view, low, high, unit, visible);
 }
 
+/// A solver's field or metric name as words: `velocity_m_per_s` is "Velocity (m/s)",
+/// `fan_volume_flow_m3_per_s` "Fan volume flow" without its unit (`with_unit` false, where a
+/// column beside it gives the unit). The solver's own names are English.
+pub(crate) fn solver_name(name: &str, with_unit: bool) -> String {
+    const UNITS: &[(&str, &str)] = &[
+        ("_m2_per_s2", "m²/s²"),
+        ("_m3_per_s", "m³/s"),
+        ("_w_per_m2", "W/m²"),
+        ("_m_per_s", "m/s"),
+        ("_kg_per_s", "kg/s"),
+        ("_pa", "Pa"),
+        ("_k", "K"),
+        ("_c", "°C"),
+        ("_w", "W"),
+        ("_j", "J"),
+        ("_s", "s"),
+        ("_m", "m"),
+    ];
+    let lower = name.to_lowercase();
+    let (stem, unit) = UNITS
+        .iter()
+        .find(|(suffix, _)| lower.ends_with(suffix) && lower.len() > suffix.len())
+        .map_or((name, None), |(suffix, unit)| (&name[..name.len() - suffix.len()], Some(*unit)));
+    let words = stem.replace('_', " ");
+    let mut chars = words.chars();
+    let mut text = chars.next().map_or_else(String::new, |first| first.to_uppercase().chain(chars).collect());
+    if with_unit && let Some(unit) = unit {
+        text = format!("{text} ({unit})");
+    }
+    text
+}
+
+/// A result value as an engineer reads it: four significant figures in plain digits, and powers
+/// of ten only for very small or very large values (`492.9`, `0.05009`, `2.466e7`).
+pub(crate) fn readable(value: f64) -> String {
+    if !value.is_finite() {
+        return format!("{value}");
+    }
+    let size = value.abs();
+    if size == 0.0 {
+        return "0".into();
+    }
+    if !(1e-3..1e6).contains(&size) {
+        return format!("{value:.3e}");
+    }
+    // Counts (cells, iterations, failing parts) are whole: "148", not "148.0".
+    if value.fract() == 0.0 {
+        return format!("{value:.0}");
+    }
+    let digits = size.log10().floor() as i32;
+    let decimals = (3 - digits).clamp(0, 6) as usize;
+    format!("{value:.decimals$}")
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 fn tick_label(value: f64) -> String {
     if value != 0.0 && !(1e-3..1e4).contains(&value.abs()) { format!("{value:.2e}") } else { format!("{value}") }
@@ -3307,7 +3433,7 @@ fn field_legend(ui: &mut egui::Ui, view: &ViewState, low: f64, high: f64, unit: 
     let legend = ui.vertical(|ui| {
         ui.horizontal_wrapped(|ui| {
             ui.label(tr("multiphysics.slice_value_range")).backing_on_hover_text(tr("multiphysics.slice_units"));
-            ui.monospace(format!("{low:.4e} … {high:.4e}"));
+            ui.label(format!("{} … {}", readable(low), readable(high)));
             if let Some(unit) = unit {
                 ui.monospace(format!("[{unit}]"));
             }
@@ -3449,7 +3575,7 @@ fn table_view(state: &mut State, table: &NumericTable, ui: &mut egui::Ui) {
                 } else if let Some(row) = table.rows.get(index - 1) {
                     for column in 0..table.headers.len() {
                         if let Some(number) = row.get(column).copied().flatten() {
-                            ui.monospace(format!("{number:.6e}"));
+                            ui.label(readable(number));
                         } else {
                             ui.label(tr("multiphysics.missing_sample"));
                         }
@@ -3510,9 +3636,9 @@ fn plot_series(ui: &mut egui::Ui, series: &[(egui::Color32, Vec<Option<(f64, f64
             previous = current;
         }
     }
-    ui.painter().text(area.left_top(), egui::Align2::LEFT_TOP, format!("{ymax:.4e}"), egui::FontId::proportional(t.font_small), t.text_dim);
-    ui.painter().text(area.left_bottom(), egui::Align2::LEFT_BOTTOM, format!("{xmin:.4e}"), egui::FontId::proportional(t.font_small), t.text_dim);
-    ui.painter().text(area.right_bottom(), egui::Align2::RIGHT_BOTTOM, format!("{xmax:.4e}"), egui::FontId::proportional(t.font_small), t.text_dim);
+    ui.painter().text(area.left_top(), egui::Align2::LEFT_TOP, readable(ymax), egui::FontId::proportional(t.font_small), t.text_dim);
+    ui.painter().text(area.left_bottom(), egui::Align2::LEFT_BOTTOM, readable(xmin), egui::FontId::proportional(t.font_small), t.text_dim);
+    ui.painter().text(area.right_bottom(), egui::Align2::RIGHT_BOTTOM, readable(xmax), egui::FontId::proportional(t.font_small), t.text_dim);
 }
 
 /// Field names of the inspected VTU, when the shown artifact has been inspected.
@@ -3675,7 +3801,7 @@ fn goals_view(ui: &mut egui::Ui, report: &Result<post::GoalReport, String>, sele
             if crate::ui_kit::choice_chip(ui, &format!("multiphysics_goal_{index}"), &name, shown && selected.is_some()).clicked() {
                 *selected = if *selected == Some(index) { None } else { Some(index) };
             }
-            ui.monospace(goal.final_value.map_or_else(|| tr("multiphysics.missing_sample").to_string(), |value| format!("{value:.6e}")));
+            ui.label(goal.final_value.map_or_else(|| tr("multiphysics.missing_sample").to_string(), readable));
             ui.monospace(goal.last_relative_change.map_or_else(String::new, |value| format!("{value:.2e}")));
             match goal.converged {
                 Some(true) => ui.label("✓"),
@@ -3766,7 +3892,7 @@ fn metric_table_view(ui: &mut egui::Ui, table: &post::MetricTable) {
             for (metric, values) in table.metrics.iter().zip(&table.values).take(MAX_TABLE_ROWS) {
                 ui.monospace(metric);
                 for value in values {
-                    ui.monospace(value.map_or_else(|| tr("multiphysics.missing_sample").to_string(), |value| format!("{value:.6e}")));
+                    ui.label(value.map_or_else(|| tr("multiphysics.missing_sample").to_string(), readable));
                 }
                 ui.end_row();
             }
@@ -3882,7 +4008,7 @@ fn frame_stepper(ui: &mut egui::Ui, view: &mut ViewState, frames: &[(usize, f64)
             crate::scenario::publish_target("multiphysics:frame_speed_menu", menu.rect);
         }
         if let Some(&(_, coordinate)) = frames.get(position) {
-            ui.monospace(format!("{}/{}  {coordinate:.6e}", position + 1, frames.len()));
+            ui.label(format!("{}/{}  {}", position + 1, frames.len(), readable(coordinate)));
         }
         if playable {
             ui.monospace(format!("t = {:.2} s", play.time));
@@ -4366,7 +4492,7 @@ fn field_answer(ui: &mut egui::Ui, answer: &post::QueryResponse) {
         post::QueryResult::Probe(probe) => {
             ui.monospace(format!("{} = {:.6e}{unit}  @ {}", tr("multiphysics.post_value"), probe.magnitude, point(&probe.point)));
             if probe.value.len() > 1 {
-                ui.monospace(format!("[{}]", probe.value.iter().map(|v| format!("{v:.4e}")).collect::<Vec<_>>().join(", ")));
+                ui.monospace(format!("[{}]", probe.value.iter().map(|v| readable(*v)).collect::<Vec<_>>().join(", ")));
             }
             if !probe.inside {
                 ui.colored_label(
@@ -4400,7 +4526,7 @@ fn field_answer(ui: &mut egui::Ui, answer: &post::QueryResponse) {
                 ] {
                     // A narrow property panel must not break the names mid-word.
                     ui.add(egui::Label::new(tr(label)).wrap_mode(egui::TextWrapMode::Extend));
-                    ui.monospace(format!("{value:.6e}"));
+                    ui.label(readable(value));
                     ui.end_row();
                 }
             });
@@ -4475,7 +4601,7 @@ fn field_answer(ui: &mut egui::Ui, answer: &post::QueryResponse) {
                 for (label, value) in rows {
                     // A narrow property panel must not break the names mid-word.
                     ui.add(egui::Label::new(tr(label)).wrap_mode(egui::TextWrapMode::Extend));
-                    ui.monospace(format!("{value:.6e}"));
+                    ui.label(readable(value));
                     ui.end_row();
                 }
             });
@@ -4569,6 +4695,43 @@ mod tests {
     use super::*;
     use crate::scenario::Harness;
     use std::sync::Arc;
+
+    /// Results read as an engineer writes them: plain digits to four figures, powers of ten only
+    /// at the extremes, and the solver's names in words with their units.
+    #[test]
+    fn result_numbers_and_names_read_as_words() {
+        assert_eq!(readable(492.9348), "492.9");
+        assert_eq!(readable(0.050_09), "0.05009");
+        assert_eq!(readable(-0.729_14), "-0.7291");
+        assert_eq!(readable(29_104.0), "29104");
+        assert_eq!(readable(0.0), "0");
+        assert_eq!(readable(148.0), "148");
+        assert_eq!(readable(2.4657e7), "2.466e7");
+        assert_eq!(readable(9.492e-9), "9.492e-9");
+        assert_eq!(solver_name("velocity_m_per_s", true), "Velocity (m/s)");
+        assert_eq!(solver_name("kinematic_pressure_m2_per_s2", true), "Kinematic pressure (m²/s²)");
+        assert_eq!(solver_name("fan_volume_flow_m3_per_s", false), "Fan volume flow");
+        assert_eq!(solver_name("goals_converged", false), "Goals converged");
+    }
+
+    /// Each result label names its own value: the component table's headers once sat one column
+    /// over (a power read as a mean temperature) and Minimum and Maximum were swapped.
+    #[test]
+    fn result_labels_name_their_own_values() {
+        let catalog: Value = serde_json::from_str(include_str!("../../../assets/locales/pending/multiphysics-post-processing.json")).unwrap();
+        let en = &catalog["en"];
+        for (key, text) in [
+            ("post_component_power", "Power (W)"),
+            ("post_component_mean", "Mean (K)"),
+            ("post_component_max", "Max (K)"),
+            ("post_component_limit", "Limit (K)"),
+            ("post_component_margin", "Margin (K)"),
+            ("post_minimum", "Minimum"),
+            ("post_maximum", "Maximum"),
+        ] {
+            assert_eq!(en[format!("multiphysics.{key}")], text, "{key}");
+        }
+    }
 
     #[test]
     fn case_view_drags_domain_faces_and_sets_picked_faces_and_parts() {
@@ -4955,10 +5118,10 @@ mod tests {
         assert!(material.physical_card.as_ref().unwrap().card().properties.iter().any(|p| p.data.kind() == "thermal_conductivity"));
         assert_eq!(h.app.session.undo.len(), before + 1);
         assert_eq!(ws(&mut h.app).materials.selected_design.as_deref(), Some("Enclosure copper reference"));
-        h.step(&json!({"click":{"handle":"multiphysics:undo"}})).unwrap();
+        h.step(&json!({"click":{"handle":"titlebar:undo"}})).unwrap();
         assert!(h.app.session.doc.user_materials.is_empty());
         assert!(ws(&mut h.app).materials.selected_design.is_none());
-        h.step(&json!({"click":{"handle":"multiphysics:redo"}})).unwrap();
+        h.step(&json!({"click":{"handle":"titlebar:redo"}})).unwrap();
         assert!(h.app.session.doc.user_material("Enclosure copper reference").is_some());
         h.step(&json!({"click":{"handle":"material:edit"}})).unwrap();
         material_library_text(&mut h, "material:field:name", "Reviewed copper reference");
@@ -5058,6 +5221,9 @@ mod tests {
         // Select the duct's end face at x = 0 in the view and make it an inlet.
         h.app.session.selection =
             vec![solidcraft_engine::Sel::Face { body: "Duct".into(), index: 0, point: solidcraft_engine::kernel::api::record::Vec3::new(0.0, 20.0, 2.0) }];
+        h.frames(2);
+        // Conditions on faces are the Boundary conditions node's.
+        h.step(&json!({"click":{"handle":"multiphysics:boundary"}})).unwrap();
         h.frames(2);
         h.step(&json!({"click":{"handle":"multiphysics:model_add_condition"}})).unwrap();
         h.frames(3);
@@ -5982,6 +6148,7 @@ mod tests {
         let data = state.inspected.as_ref().unwrap().outcome.as_ref().unwrap();
         let grid = data.spatial.as_ref().unwrap().as_ref().unwrap();
         assert!(grid.cells.len() > 1);
+        let middles: Vec<usize> = grid.planes.iter().map(|planes| planes.len() / 2).collect();
         let velocity_field = grid.fields.iter().position(|field| field.name == "velocity_m_per_s").unwrap();
         let pressure_field = grid.fields.iter().position(|field| field.name == "kinematic_pressure_m2_per_s2").unwrap();
         let pvd = retained.artifacts.iter().find(|artifact| artifact.name.ends_with(".pvd")).unwrap();
@@ -5998,7 +6165,7 @@ mod tests {
         harness.frames(3);
         harness.step(&json!({"click":{"handle":"multiphysics:slice_plane:1"}})).unwrap();
         assert_eq!(ws(&mut harness.app).view.slice_axis, 1);
-        assert_eq!(ws(&mut harness.app).view.slice_layer, 0);
+        assert_eq!(ws(&mut harness.app).view.slice_layer, middles[1], "a new plane cuts through the middle");
         harness.step(&json!({"click":{"handle":"multiphysics:slice_layer"},"double":true})).unwrap();
         harness.step(&json!({"key":"A","ctrl":true})).unwrap();
         harness.step(&json!({"text":"2"})).unwrap();
@@ -6012,7 +6179,7 @@ mod tests {
         assert_eq!(ws(&mut harness.app).view.slice_field, velocity_field);
         harness.step(&json!({"click":{"handle":"multiphysics:slice_plane:0"}})).unwrap();
         assert_eq!(ws(&mut harness.app).view.slice_axis, 0);
-        assert_eq!(ws(&mut harness.app).view.slice_layer, 0);
+        assert_eq!(ws(&mut harness.app).view.slice_layer, middles[0]);
         harness.step(&json!({"click":{"handle":"multiphysics:slice_plane:2"}})).unwrap();
         assert_eq!(ws(&mut harness.app).view.slice_axis, 2);
         assert_eq!(harness.app.session.doc.multiphysics.study(&id).unwrap().case, before_case, "view controls must not edit solver inputs");

@@ -296,7 +296,7 @@ impl Node {
 
     /// Shown in the graphics window rather than in a floating window over it.
     fn in_graphics(self) -> bool {
-        matches!(self, Self::Results | Self::CutPlots | Self::Animation | Self::Verify)
+        matches!(self, Self::Results | Self::CutPlots | Self::Animation | Self::Verify | Self::Report | Self::GoalPlots | Self::XyPlots)
     }
 
     /// The case editor's view of this node: which top-level case entries it lists.
@@ -725,9 +725,11 @@ fn groups(app: &SolveApp, state: &State, study: Option<&Study>, tab: usize) -> V
                 cmd("materials", "multiphysics.cmd_engineering_database", "material", true),
                 cmd("create_lids", "multiphysics.menu_create_lids", "surface", has_study),
                 cmd("templates", "multiphysics.cmd_templates", "library", true),
+                // Validation checks the study's setup, a tool like Check: a group of one
+                // button of its own read as an afterthought.
+                cmd("verify", "multiphysics.menu_validation", "inspect", has_study),
             ],
         ),
-        ("help", "multiphysics.menu_help", vec![cmd("verify", "multiphysics.menu_validation", "inspect", has_study)]),
     ];
     for (_, _, commands) in &mut out {
         for command in commands.iter_mut() {
@@ -735,6 +737,9 @@ fn groups(app: &SolveApp, state: &State, study: Option<&Study>, tab: usize) -> V
                 "materials" => state.show_materials,
                 "templates" => state.show_catalog,
                 "monitor" => state.show_monitor || state.stage == Stage::Run,
+                // Commands that open another command's panel (Check opens the Project panel,
+                // Export the Report) never look pressed: one open panel lights one button.
+                "check" | "case_export" | "result_export" | "local_mesh" | "fluid_volume" | "create_lids" => false,
                 id => node_for(id).is_some_and(|target| target == node),
             };
         }
@@ -757,6 +762,26 @@ pub(super) fn keepable_job(app: &SolveApp, study: &Study) -> Option<String> {
                 && !study.runs.iter().any(|run| run.id == job.id)
         })
         .map(|job| job.id.clone())
+}
+
+/// What a result file holds, in words: `thermal.vtu` is the temperature field, `flow_000503.vtu`
+/// the flow field at step 503. A file the solver names otherwise keeps its name.
+pub(super) fn result_file_label(name: &str) -> String {
+    let key = match name {
+        "thermal.vtu" => "multiphysics.result_file_thermal",
+        "flow.vtu" => "multiphysics.result_file_flow",
+        "goals.csv" => "multiphysics.result_file_goals",
+        "thermal_components.csv" => "multiphysics.result_file_components",
+        "fan_operating_point.csv" => "multiphysics.result_file_fan_point",
+        "flow.pvd" => "multiphysics.result_file_frames",
+        _ => {
+            if let Some(step) = name.strip_prefix("flow_").and_then(|rest| rest.strip_suffix(".vtu")).and_then(|step| step.parse::<u64>().ok()) {
+                return solidcraft_ui_text::format("multiphysics.result_file_flow_step", &[("step", &step.to_string())]);
+            }
+            return name.to_string();
+        }
+    };
+    tr(key).to_string()
 }
 
 /// The tree node a ribbon command opens.
@@ -892,19 +917,36 @@ pub(super) fn ribbon_bar(app: &mut SolveApp, state: &mut State, studies: &[Study
     let t = Tokens::get();
     let study = state.selected.as_ref().and_then(|id| studies.iter().find(|study| &study.id == id));
     let whole = ui.max_rect();
-    let switcher = Rect::from_min_size(whole.min + vec2(t.space_4, t.space_4), vec2(SWITCHER - 2.0 * t.space_4, whole.height() - 2.0 * t.space_4));
-    let response =
-        crate::ui_kit::button_at(ui, "multiphysics_workspace_switch", switcher, tr("multiphysics.workspace"), crate::ui_kit::Button::Normal);
-    crate::scenario::publish_target("ribbon:workspace", response.rect);
-    if response.clicked() {
-        crate::context_menu::toggle_for(app, response.rect, response.rect.left_bottom(), crate::context_menu::Target::Workspace);
+    // The workspace switcher every workspace has: its icon, name and caption, opening the
+    // workspace menu.
+    let switcher = Rect::from_min_size(whole.min, vec2(SWITCHER, whole.height()));
+    let data = crate::app_bar::Switcher {
+        name: tr("multiphysics.workspace"),
+        caption: tr("ui.ribbon_workspace"),
+        icon: "params",
+        tip: tr("ui.change_workspace"),
+        open: app.viewport.context_menu.is_some()
+            && matches!(app.menu.target, crate::context_menu::Target::Workspace | crate::context_menu::Target::WorkspaceOptions),
+        floating: false,
+        labels: true,
+        folded: false,
+        stage: false,
+        accent: t.accent,
+        handle_rect: "workspace_switcher",
+        handle_target: "ribbon:workspace",
+    };
+    let click = crate::app_bar::switcher(ui, &data, switcher);
+    if click.picked {
+        crate::context_menu::toggle_for(app, switcher, switcher.left_bottom(), crate::context_menu::Target::Workspace);
+    }
+    if let Some(at) = click.options {
+        crate::context_menu::open_for(app, at, crate::context_menu::Target::WorkspaceOptions);
     }
     let left = whole.left() + SWITCHER;
     let menu_row = Rect::from_min_max(pos2(left, whole.top()), pos2(whole.right(), whole.top() + menus::HEIGHT));
     ui.scope_builder(egui::UiBuilder::new().max_rect(menu_row), |ui| menus::show(app, state, studies, ui));
     let tab_row = Rect::from_min_max(pos2(left, menu_row.bottom()), pos2(whole.right(), menu_row.bottom() + ribbon::TAB_ROW_HEIGHT));
     let labels: Vec<&str> = TABS.iter().map(|(_, key)| tr(key)).collect();
-    let quick = [("save", tr("multiphysics.save")), ("undo", tr("multiphysics.undo")), ("redo", tr("multiphysics.redo"))];
     let accent = crate::workspace::tab_accent(&t, "MODEL");
     let active = TABS.get(state.ribbon_tab).map_or("FLOW", |&(id, _)| id);
     let out = {
@@ -914,7 +956,8 @@ pub(super) fn ribbon_bar(app: &mut SolveApp, state: &mut State, studies: &[Study
             add: None,
             menu_open_from: &|_| false,
             search_width: 0.0,
-            buttons: quick.iter().map(|&(id, label)| ribbon::TabButton { id, label, ready: Ok(()) }).collect(),
+            // Save, Undo and Redo are the title bar's, as in every workspace.
+            buttons: Vec::new(),
             floating: false,
             underline: None,
             handles: TAB_HANDLES,
@@ -1120,6 +1163,9 @@ pub(super) fn start_run(app: &mut SolveApp, state: &mut State, study: &Study) {
     let ready =
         Readiness::for_study(study, state.drafts.get(&study.id), app.session.multiphysics_host_available(), report.errors.is_empty()).can_run();
     state.show_monitor = true;
+    // The monitor is drawn over the model: leave a library page that would hide it.
+    state.show_materials = false;
+    state.show_catalog = false;
     if !ready {
         state.error = Some(
             tr(if app.session.multiphysics_host_available() { "multiphysics.apply_before_run" } else { "multiphysics.preparation_only" }).to_string(),
@@ -1465,7 +1511,8 @@ pub(super) fn tree(app: &mut SolveApp, state: &mut State, studies: &[Study], ui:
                         has_rows.then_some(!folded),
                         folder.icon(),
                         tr(folder.key()),
-                        node == folder && state.entry.is_none(),
+                        // The Mesh folder's settings are its Global mesh row's: that row is lit.
+                        node == folder && folder != Node::Mesh && state.entry.is_none(),
                         true,
                         false,
                     );
@@ -1534,7 +1581,7 @@ pub(super) fn tree(app: &mut SolveApp, state: &mut State, studies: &[Study], ui:
             let loaded = state.selected_run.as_deref().and_then(|id| study.runs.iter().find(|run| run.id == id)).or_else(|| study.runs.last());
             let stale = loaded.is_some_and(|run| run.study_revision != study.revision);
             let label = match loaded {
-                Some(run) => format!("{} ({})", tr(Node::Results.key()), run.id),
+                Some(run) => format!("{} ({})", tr(Node::Results.key()), super::run_name(study, &run.id)),
                 None => tr("multiphysics.tree_results_not_loaded").to_string(),
             };
             let icon = if stale { "status_warning" } else { Node::Results.icon() };
@@ -1548,7 +1595,7 @@ pub(super) fn tree(app: &mut SolveApp, state: &mut State, studies: &[Study], ui:
             }
             context_menu(&response, &mut actions, |m| {
                 for run in study.runs.iter().rev().take(16) {
-                    let text = solidcraft_ui_text::format("multiphysics.tree_load_run", &[("run", &run.id)]);
+                    let text = solidcraft_ui_text::format("multiphysics.tree_load_run", &[("run", &super::run_name(study, &run.id))]);
                     m.text("multiphysics.tree_load_run", &text, TreeAction::LoadRun(study.id.clone(), run.id.clone()));
                 }
                 if loaded.is_some() {
@@ -1607,7 +1654,7 @@ pub(super) fn tree(app: &mut SolveApp, state: &mut State, studies: &[Study], ui:
                     }
                     for (index, name) in files {
                         let picked = node == folder && state.selected_artifact == index;
-                        let response = row(ui, 3, None, folder.icon(), name, picked, true, false);
+                        let response = row(ui, 3, None, folder.icon(), &result_file_label(name), picked, true, false).backing_on_hover_text(name);
                         crate::scenario::publish_target(&format!("multiphysics:tree_result:{name}"), response.rect);
                         if response.clicked() {
                             actions.push(TreeAction::Artifact(study.id.clone(), folder, run.id.clone(), index));
@@ -1868,7 +1915,7 @@ pub(super) fn windows(
     {
         let title = format!("{} — {}", tr("multiphysics.cmd_monitor"), study.name);
         let closed = crate::ui_kit::Window::new(egui::Id::unique("multiphysics_solver_monitor"), "settings_monitor", &title)
-            .placed(egui::Align2::RIGHT_TOP, graphics.right_top() + vec2(-t.space_12, t.space_12))
+            .anchor(egui::Align2::RIGHT_TOP, pinned_offset(ctx, egui::Align2::RIGHT_TOP, graphics.right_top() + vec2(-t.space_12, t.space_12)))
             .cards(1.6)
             .show_body(ctx, |ui| {
                 crate::scenario::publish_rect("multiphysics:solver_monitor", ui.max_rect());
@@ -1892,9 +1939,16 @@ pub(super) fn windows(
         }
     }
     if state.wizard.is_some() {
-        wizard(app, state, ctx);
+        wizard(app, state, ctx, graphics);
     }
     customize(state, ctx);
+}
+
+/// The offset that pins a window's `align` corner at `at`: windows anchor to the screen's own
+/// corner, and the graphics window sits inside the ribbon, tree and panels.
+fn pinned_offset(ctx: &egui::Context, align: egui::Align2, at: egui::Pos2) -> egui::Vec2 {
+    let screen = ctx.content_rect();
+    at - align.pos_in_rect(&screen)
 }
 
 /// Whether the selected node's feature dialog is shown in the right-hand property panel.
@@ -1998,7 +2052,12 @@ fn feature(
         return;
     }
     if study.model.is_some() && matches!(node, Node::Project | Node::General | Node::Domain | Node::Boundary) {
-        super::model_ui::panel(app, state, study, ui);
+        let part = match node {
+            Node::Domain => super::model_ui::ModelPanel::Domain,
+            Node::Boundary => super::model_ui::ModelPanel::Boundary,
+            _ => super::model_ui::ModelPanel::Status,
+        };
+        super::model_ui::panel(app, state, study, part, ui);
         if node != Node::Project {
             return;
         }
@@ -2127,8 +2186,11 @@ pub(super) fn graphics(app: &mut SolveApp, state: &mut State, study: Option<&Stu
                 });
             }
             // The cue line: what the graphics window is showing and what to do next.
+            let solving = study.is_some_and(|study| app.session.multiphysics_jobs().iter().any(|job| job.study_id == study.id && job.active()));
             let cue = match study {
                 None => tr("multiphysics.cue_no_project"),
+                Some(_) if solving => tr("multiphysics.cue_solving"),
+                Some(study) if keepable_job(app, study).is_some() => tr("multiphysics.cue_finished"),
                 Some(study) if study.runs.is_empty() => tr("multiphysics.cue_setup"),
                 Some(_) => tr("multiphysics.cue_results"),
             };
@@ -2140,7 +2202,7 @@ pub(super) fn graphics(app: &mut SolveApp, state: &mut State, study: Option<&Stu
 }
 
 /// The New Project wizard, one page per step.
-fn wizard(app: &mut SolveApp, state: &mut State, ctx: &egui::Context) {
+fn wizard(app: &mut SolveApp, state: &mut State, ctx: &egui::Context, graphics: Rect) {
     let Some(mut wizard) = state.wizard.take() else { return };
     let templates = state.templates.as_ref().and_then(|r| r.as_ref().ok()).cloned().unwrap_or_default();
     let mut categories: Vec<String> = templates.iter().map(|t| template_category(&t.name).to_string()).collect();
@@ -2163,14 +2225,20 @@ fn wizard(app: &mut SolveApp, state: &mut State, ctx: &egui::Context) {
     );
     let mut finish = false;
     let mut cancel = false;
-    let closed = crate::ui_kit::Window::new(egui::Id::unique("multiphysics_wizard"), "new", &title).cards(2.8).page_rows(24.0).show_body(ctx, |ui| {
+    // A new id: the old one's remembered size was the screen-tall card its earlier layout grew to.
+    let closed = crate::ui_kit::Window::new(egui::Id::unique("multiphysics_project_wizard"), "new", &title)
+        // Pinned over the graphics window, below the ribbon: a position egui remembered from an
+        // earlier session would otherwise put it over the ribbon and the tree.
+        .anchor(egui::Align2::CENTER_TOP, pinned_offset(ctx, egui::Align2::CENTER_TOP, graphics.center_top() + vec2(0.0, Tokens::get().space_24)))
+        .cards(2.8)
+        .page_rows(24.0)
+        .show_body(ctx, |ui| {
         crate::scenario::publish_rect("multiphysics:wizard", ui.max_rect());
         crate::scenario::publish_count("multiphysics:wizard_step", wizard.step as f64);
         let t = Tokens::get();
-        // Fill the window's body down to the footer, whatever its rows make it.
-        let footer = t.control_height + t.space_16 + t.space_8;
-        let room = ui.available_height() - footer;
-        let height = if room.is_finite() && room >= 360.0 { room } else { (t.control_height * 16.5).max(360.0) };
+        // A fixed body: filling the room the window offered grew the window to the screen's
+        // bottom and left Back and Next floating half way down an empty card.
+        let height = (t.control_height * 16.5).max(360.0);
         let top = ui.available_rect_before_wrap().min;
         let width = ui.available_width();
         let rail_width = (width * 0.27).clamp(170.0, 230.0);
