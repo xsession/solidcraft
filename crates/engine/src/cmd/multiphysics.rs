@@ -23,6 +23,9 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("multiphysics.cad.bodies", "List Bodies for Multiphysics", crate::checked!("multiphysics.cad.bodies", cad_bodies))
         .doc_only().noundo().icon("list").contract(&TypedContract::<Empty>::new()).output(output_schema_for::<CadBodies>)
         .params("No parameters. Names of the current model's bodies, as multiphysics.case.component.import takes them."),
+    CommandSpec::new("multiphysics.fans.list", "List Database Fans", crate::checked!("multiphysics.fans.list", fans_list))
+        .doc_only().noundo().icon("spun").contract(&TypedContract::<FanList>::new()).output(output_schema_for::<FanListReply>)
+        .params("id?: one fan's id; rpm?: also give each curve at this speed by the fan laws (100 to 20000). The engineering database's fans: size, rated speed and pressure-flow curve (m³/s, Pa). Representative curves of their kind, not a maker's data."),
     CommandSpec::new("multiphysics.surface.inspect", "Inspect Multiphysics Surface", crate::checked!("multiphysics.surface.inspect", inspect_surface))
         .doc_only().noundo().icon("inspect").contract(&TypedContract::<SurfaceInput>::new()).output(output_schema_for::<solidcraft_multiphysics::mesh_diagnostics::SurfaceReport>)
         .params("mesh: bounded indexed triangle surface. Reports index connectivity only; does not establish watertight geometry or solver readiness."),
@@ -703,6 +706,40 @@ fn import_components(session: &mut Session, params: &Value) -> Result<Value> {
 fn cad_bodies(session: &mut Session, _: &Value) -> Result<Value> {
     let state = session.world_state()?;
     reply(CadBodies { bodies: state.bodies.iter().map(|body| body.name.clone()).collect() })
+}
+
+fn fans_list(_: &mut Session, params: &Value) -> Result<Value> {
+    use solidcraft_multiphysics::fans;
+    let input: FanList = parse(params)?;
+    if let Some(id) = &input.id
+        && fans::fan(id).is_none()
+    {
+        return Err(bad("multiphysics.fans.list", format!("there is no fan {id} in the database")));
+    }
+    if let Some(rpm) = input.rpm
+        && !(fans::SPEED_RANGE.0..=fans::SPEED_RANGE.1).contains(&rpm)
+    {
+        return Err(bad("multiphysics.fans.list", format!("a speed from {} to {} rpm", fans::SPEED_RANGE.0, fans::SPEED_RANGE.1)));
+    }
+    let entries = fans::FANS
+        .iter()
+        .filter(|fan| input.id.as_deref().is_none_or(|id| id == fan.id))
+        .map(|fan| FanEntry {
+            id: fan.id.into(),
+            name: fan.name.into(),
+            kind: fan.kind.into(),
+            diameter_mm: fan.diameter_mm,
+            hub_mm: fan.hub_mm,
+            rated_rpm: fan.rated_rpm,
+            curve: fan.curve.to_vec(),
+            rpm: input.rpm,
+            curve_at_rpm: input.rpm.and_then(|rpm| fan.curve_at(rpm)),
+        })
+        .collect();
+    reply(FanListReply {
+        fans: entries,
+        note: "Representative curves of fans of their kind and size, for early studies; not a maker's data. Use the curve of the fan you fit.".into(),
+    })
 }
 
 fn prepare_feature(_: &mut Session, params: &Value) -> Result<Value> {

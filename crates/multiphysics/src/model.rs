@@ -509,6 +509,9 @@ pub struct ModelLink {
     pub built_from: Option<String>,
 }
 
+/// The fastest an internal fan may be said to turn, rpm.
+pub const MAX_FAN_RPM: f64 = 100_000.0;
+
 /// A body of the design that stands for a fan inside the domain: the cells covering it become
 /// fluid that the fan drives along `direction` (`+x` … `-z`) by `curve`, (volume flow m³/s,
 /// pressure rise Pa) points with rising flow and falling pressure.
@@ -520,6 +523,11 @@ pub struct ModelInternalFan {
     pub body: String,
     pub direction: String,
     pub curve: Vec<[f64; 2]>,
+    /// The speed the fan turns at, rpm, which its curve is for: playing a run back turns its
+    /// body at this speed about the axis it blows along (positive by the right-hand rule).
+    /// It does not change the flow: the curve does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub rpm: Option<f64>,
 }
 
 /// A region turning about an axis through the middle of its bodies' box: the cells covering
@@ -761,6 +769,11 @@ impl ModelLink {
         }
         for fan in &self.internal_fans {
             text(&fan.body, "an internal fan's body")?;
+            if let Some(rpm) = fan.rpm
+                && !(rpm.is_finite() && rpm != 0.0 && rpm.abs() <= MAX_FAN_RPM)
+            {
+                return Err(Error::Invalid(format!("{}: a fan's speed is a non-zero number of rpm up to {MAX_FAN_RPM}", fan.name)));
+            }
         }
         for region in &self.rotating {
             if region.bodies.is_empty() || region.bodies.len() > MAX_BODIES {
@@ -2701,8 +2714,18 @@ mod tests {
             converge_tolerance: None,
             time_step_s: None,
         });
-        fan.internal_fans =
-            vec![ModelInternalFan { name: "blower".into(), body: "Rotor".into(), direction: "+x".into(), curve: vec![[0.0, 1.0], [1e-4, 0.0]] }];
+        fan.internal_fans = vec![ModelInternalFan {
+            name: "blower".into(),
+            body: "Rotor".into(),
+            direction: "+x".into(),
+            curve: vec![[0.0, 1.0], [1e-4, 0.0]],
+            rpm: None,
+        }];
+        for (rpm, valid) in [(Some(2200.0), true), (Some(-900.0), true), (Some(0.0), false), (Some(f64::NAN), false), (Some(1e9), false)] {
+            let mut said = fan.clone();
+            said.internal_fans[0].rpm = rpm;
+            assert_eq!(said.validate().is_ok(), valid, "{rpm:?}");
+        }
         let input = duct_with_box("Rotor", [40.0, 12.0, 12.0], [60.0, 28.0, 28.0]);
         let built = build(&channel(), &fan, &input).expect("an internal fan");
         let row = &built.case["internal_fans"][0];

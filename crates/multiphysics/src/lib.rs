@@ -22,6 +22,7 @@ pub mod component_table;
 pub mod convergence;
 pub mod devices;
 pub mod environment;
+pub mod fans;
 pub mod find;
 pub mod flowpost;
 pub mod fluid_volume;

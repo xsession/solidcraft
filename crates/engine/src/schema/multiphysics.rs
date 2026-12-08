@@ -506,6 +506,44 @@ pub struct CadBodies {
     pub bodies: Vec<String>,
 }
 
+/// Which of the engineering database's fans to list, and the speed to give their curves at.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FanList {
+    /// Only this fan (its id).
+    #[serde(default)]
+    pub id: Option<String>,
+    /// Each curve at this speed (rpm) by the fan laws, as well as at the rated speed.
+    #[serde(default)]
+    pub rpm: Option<f64>,
+}
+
+/// One fan of the engineering database.
+#[derive(Serialize, JsonSchema)]
+pub struct FanEntry {
+    pub id: String,
+    pub name: String,
+    pub kind: String,
+    pub diameter_mm: f64,
+    pub hub_mm: f64,
+    pub rated_rpm: f64,
+    /// `[volume flow m³/s, static pressure rise Pa]` at the rated speed.
+    pub curve: Vec<[f64; 2]>,
+    /// The asked speed and the curve at it, when a speed was asked.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub rpm: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub curve_at_rpm: Option<Vec<[f64; 2]>>,
+}
+
+/// The engineering database's fans.
+#[derive(Serialize, JsonSchema)]
+pub struct FanListReply {
+    pub fans: Vec<FanEntry>,
+    /// What the curves are: representative curves of their kind, not a maker's data.
+    pub note: String,
+}
+
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct FeaturePrepare {

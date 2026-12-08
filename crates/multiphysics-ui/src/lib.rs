@@ -6,6 +6,7 @@
 #![forbid(unsafe_code)]
 
 mod multiphysics_case_view;
+mod multiphysics_fan_database;
 mod multiphysics_field_view;
 mod multiphysics_material_library;
 mod multiphysics_property_grid;

@@ -606,6 +606,8 @@ struct CaseTool {
     fan_name: String,
     fan_direction: usize,
     fan_curve: String,
+    /// The engineering database's fan and speed offered for the curve.
+    fan_database: crate::multiphysics_fan_database::Picker,
 }
 
 /// Results Mesh: the computational grid of a retained field file, drawn as cell lines on the
@@ -1006,6 +1008,12 @@ fn fluid_volume_tools(state: &mut State, study: &Study, case: &Value, ui: &mut e
     }
 }
 
+/// A curve value as typed: at most four decimals, no trailing zeros.
+fn round(value: f64) -> String {
+    let text = format!("{value:.4}");
+    text.trim_end_matches('0').trim_end_matches('.').to_string()
+}
+
 /// `flow L/s : pressure Pa` pairs, comma separated, as (m³/s, Pa) curve points.
 fn parse_fan_curve(text: &str) -> Option<Vec<(f64, f64)>> {
     text.split(',')
@@ -1045,6 +1053,9 @@ fn internal_fan_tools(state: &mut State, study: &Study, case: &Value, parts: &[S
             }
         }
     });
+    if let Some(curve) = crate::multiphysics_fan_database::picker(ui, &mut tool.fan_database, "internal") {
+        tool.fan_curve = curve.iter().map(|[flow, pressure]| format!("{}:{}", round(flow * 1000.0), round(*pressure))).collect::<Vec<_>>().join(", ");
+    }
     tool_field(ui, "multiphysics.internal_fan_curve", "multiphysics:internal_fan_curve", &mut tool.fan_curve);
     let curve = parse_fan_curve(&tool.fan_curve);
     if curve.is_none() {

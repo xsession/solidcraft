@@ -64,6 +64,8 @@ pub(super) struct ModelUi {
     adapted: Option<(String, Value)>,
     /// The fan curve being typed: `flow pressure; flow pressure; …` (m³/s, Pa).
     fan_curve: String,
+    /// The engineering database's fan and speed offered for the curve.
+    fan_database: crate::multiphysics_fan_database::Picker,
     /// Environment: the breeze (m/s), the dust (mg/m³), the wall inset (mm) of a dust box made
     /// from a body, the seasons being typed (low, high, dew point °C, dust mg/m³ each), the
     /// folder a year summary goes to, and the last summary, for the study.
@@ -1026,6 +1028,9 @@ pub(super) fn panel(app: &mut SolveApp, state: &mut State, study: &Study, part: 
                 model_command(app, state, study, "multiphysics.model.fan", json!({"id":study.id,"expected_revision":study.revision,"remove":true}));
                 return;
             }
+        }
+        if let Some(curve) = crate::multiphysics_fan_database::picker(ui, &mut state.model_ui.fan_database, "model") {
+            state.model_ui.fan_curve = curve.iter().map(|[flow, pressure]| format!("{flow:.4} {pressure:.1}")).collect::<Vec<_>>().join("; ");
         }
         crate::ui_kit::row(ui, tr("multiphysics.model_fan_curve"), |ui| {
             field(ui, &mut state.model_ui.fan_curve, "0 4; 0.0004 3; 0.001 0", "multiphysics:model_fan_curve")

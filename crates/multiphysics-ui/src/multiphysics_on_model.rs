@@ -70,6 +70,9 @@ pub(super) struct Rotor {
     min: [f64; 3],
     max: [f64; 3],
     radii: Option<[f64; 2]>,
+    /// Whether its air turns with it: a rotating region's does; a fan inside the domain turns
+    /// only its body, as its cells hold the fan's own push and no turning air.
+    air: bool,
 }
 
 /// The axes across `axis`, in the order a turn about +`axis` takes the first towards the second.
@@ -90,7 +93,7 @@ impl Rotor {
 
     /// Whether a cell centred at `centre` (case m) is one whose air turns.
     fn holds(&self, centre: [f64; 3]) -> bool {
-        if (0..3).any(|a| centre[a] < self.min[a] || centre[a] > self.max[a]) {
+        if !self.air || (0..3).any(|a| centre[a] < self.min[a] || centre[a] > self.max[a]) {
             return false;
         }
         let (i, j) = across(self.axis);
@@ -149,7 +152,7 @@ pub(super) fn rotors(app: &mut SolveApp, view: &mut ViewState, id: &str) -> Vec<
 fn read_rotors(app: &SolveApp, id: &str, origin: Option<[f64; 3]>) -> Vec<Rotor> {
     let Some(study) = app.session.doc.multiphysics.study(id) else { return Vec::new() };
     let Some(model) = study.model.as_ref() else { return Vec::new() };
-    if model.rotating.is_empty() {
+    if model.rotating.is_empty() && !model.internal_fans.iter().any(|fan| fan.rpm.is_some()) {
         return Vec::new();
     }
     let Ok(scene) = solidcraft_engine::multiphysics::case_scene::scene(&study.case) else { return Vec::new() };
@@ -181,6 +184,7 @@ fn read_rotors(app: &SolveApp, id: &str, origin: Option<[f64; 3]>) -> Vec<Rotor>
             min: region.min,
             max: region.max,
             radii,
+            air: true,
         };
         if !rotor.omega.is_finite() || rotor.omega == 0.0 {
             continue;
@@ -197,6 +201,33 @@ fn read_rotors(app: &SolveApp, id: &str, origin: Option<[f64; 3]>) -> Vec<Rotor>
             }
         }
         rotors.push(rotor);
+    }
+    // A fan with a speed turns its body about the axis it blows along, through its box's middle.
+    let bounds = |name: &str| -> Option<([f64; 3], [f64; 3])> {
+        let part = state.as_ref()?.bodies.iter().find(|b| b.name == name)?;
+        let b = part.body.exact_bounds().ok()?;
+        Some(([b.min.x, b.min.y, b.min.z], [b.max.x, b.max.y, b.max.z]))
+    };
+    for fan in &model.internal_fans {
+        let (Some(rpm), Some(origin)) = (fan.rpm, origin) else { continue };
+        let Some(axis) = ["x", "y", "z"].iter().position(|a| fan.direction.ends_with(a)) else { continue };
+        let sign = if fan.direction.starts_with('-') { -1.0 } else { 1.0 };
+        let Some((low, high)) = bounds(&fan.body) else { continue };
+        let case = |p: [f64; 3]| [0, 1, 2].map(|a| (p[a] - origin[a]) / 1000.0);
+        let (min, max) = (case(low), case(high));
+        let rotor = Rotor {
+            bodies: vec![fan.body.clone()],
+            axis,
+            point: [0, 1, 2].map(|a| 0.5 * (min[a] + max[a])),
+            omega: rpm * std::f64::consts::TAU / 60.0 * sign,
+            min,
+            max,
+            radii: None,
+            air: false,
+        };
+        if rotor.omega.is_finite() && rotor.omega != 0.0 {
+            rotors.push(rotor);
+        }
     }
     rotors
 }
@@ -424,8 +455,10 @@ pub(super) fn show(
         return 0;
     }
     // On the Animation page a run's rotors turn with its time: their bodies in the view, at the
-    // shown frame's time when the run kept frames of its parts moving. The air is drawn as the
-    // run has it: never turned for show.
+    // shown frame's time when the run kept frames of its parts moving. The result inside a
+    // rotor's turning region turns with them: the run solves that air in the rotor's own frame,
+    // so the field there belongs to the turning parts, and left standing it showed the parts'
+    // hole where they no longer were.
     let spins: Vec<(Rotor, f64)> = if view.animating {
         let time = view.play.frame_time.unwrap_or(view.play.time);
         rotors(app, view, &id)
@@ -453,6 +486,23 @@ pub(super) fn show(
     let painter = ui.painter_at(rect);
     let (field, scale) = (view.slice_field, view.color_scale);
     let colour = |cell: usize| grid.value(field, cell).map(|value| scale_color(scale, value, low, high));
+    // A point of the case (m) where playback has it: turned with the rotor whose region holds
+    // `anchor` (a cell's centre, so a cell turns whole), else where it is.
+    // A run whose playback frames already move its parts through the grid shows them where they
+    // are in each frame: that air is not turned again.
+    let moved: Vec<String> = view
+        .motion
+        .as_ref()
+        .and_then(|(_, _, series)| series.as_ref())
+        .map(|series| series.turning.iter().flat_map(|turning| turning.parts.iter().cloned()).collect())
+        .unwrap_or_default();
+    let air: Vec<&(Rotor, f64)> = spins.iter().filter(|(rotor, _)| !rotor.bodies.iter().any(|body| moved.contains(body))).collect();
+    let place = |anchor: [f64; 3], p: [f64; 3]| -> [f64; 3] {
+        match air.iter().find(|(rotor, _)| rotor.holds(anchor)) {
+            Some((rotor, angle)) => rotor.turn(p, rotor.point, *angle),
+            None => p,
+        }
+    };
     let to_screen = |p: [f64; 3]| proj.to_screen(vec(p));
     let (eye, ahead) = proj.ray(rect.center());
     let (eye, ahead) = (arr(eye), arr(ahead));
@@ -466,11 +516,16 @@ pub(super) fn show(
                 }
                 let Some(color) = colour(cell_index) else { continue };
                 let (Some(x), Some(y)) = (cell.get(horizontal), cell.get(vertical)) else { continue };
+                let mut centre = [0.0; 3];
+                centre[axis] = coordinate;
+                centre[horizontal] = (x[0] + x[1]) * 0.5;
+                centre[vertical] = (y[0] + y[1]) * 0.5;
                 let corner = |a: f64, b: f64| {
                     let mut p = [0.0; 3];
                     p[axis] = coordinate;
                     p[horizontal] = a;
                     p[vertical] = b;
+                    let p = place(centre, p);
                     to_screen([0, 1, 2].map(|k| p[k] * 1000.0 + origin[k]))
                 };
                 let points: Option<Vec<egui::Pos2>> =
@@ -488,7 +543,7 @@ pub(super) fn show(
             }
             crate::scenario::publish_count("multiphysics:slice_on_model_cells", visible as f64);
             if view.model_vectors {
-                let arrows = arrows(&painter, grid, axis, coordinate, &|p| to_screen(add_scaled(origin, p, 1000.0)));
+                let arrows = arrows(&painter, grid, axis, coordinate, &|anchor, p| to_screen(add_scaled(origin, place(anchor, p), 1000.0)));
                 crate::scenario::publish_count("multiphysics:model_vectors_drawn", arrows as f64);
             }
             if let Some(pos) = clicked {
@@ -518,18 +573,30 @@ pub(super) fn show(
             let shell = Tokens::get().control_fill.gamma_multiply(0.55);
             // Far to near, so nearer faces paint over farther ones; the dry faces are see-through.
             let mut order: Vec<(f64, [[f64; 3]; 3], egui::Color32, bool)> = Vec::new();
-            for ((p, normal), cell) in &surface.wet {
-                if dot(*normal, ahead) < 0.0
+            // A face inside a turning region is a turning part's face: it goes round with it.
+            let turned = |(p, normal): &Triangle| -> Triangle {
+                if air.is_empty() {
+                    return (*p, *normal);
+                }
+                let centre = to_case([0, 1, 2].map(|a| (p[0][a] + p[1][a] + p[2][a]) / 3.0), origin);
+                let moved = p.map(|q| add_scaled(origin, place(centre, to_case(q, origin)), 1000.0));
+                let tip = place(centre, add_scaled(centre, *normal, 1.0));
+                (moved, sub(tip, place(centre, centre)))
+            };
+            for (triangle, cell) in &surface.wet {
+                let (p, normal) = turned(triangle);
+                if dot(normal, ahead) < 0.0
                     && let Some(color) = colour(*cell)
                 {
                     let centre = [0, 1, 2].map(|a| (p[0][a] + p[1][a] + p[2][a]) / 3.0);
-                    order.push((dot(sub(centre, eye), ahead), *p, color, true));
+                    order.push((dot(sub(centre, eye), ahead), p, color, true));
                 }
             }
-            for (p, normal) in &surface.dry {
-                if dot(*normal, ahead) < 0.0 {
+            for triangle in &surface.dry {
+                let (p, normal) = turned(triangle);
+                if dot(normal, ahead) < 0.0 {
                     let centre = [0, 1, 2].map(|a| (p[0][a] + p[1][a] + p[2][a]) / 3.0);
-                    order.push((dot(sub(centre, eye), ahead), *p, shell, false));
+                    order.push((dot(sub(centre, eye), ahead), p, shell, false));
                 }
             }
             order.sort_by(|a, b| b.0.total_cmp(&a.0));
@@ -612,8 +679,9 @@ fn arrows(
     grid: &BoxGrid,
     axis: usize,
     coordinate: f64,
-    // A point in the case (m) on screen.
-    to_screen: &dyn Fn([f64; 3]) -> Option<egui::Pos2>,
+    // A point in the case (m) on screen, placed as the cell at the first point is (a cell in a
+    // turning region is drawn turned, so its arrow turns with it).
+    to_screen: &dyn Fn([f64; 3], [f64; 3]) -> Option<egui::Pos2>,
 ) -> usize {
     let Some(field) = vector_field(grid) else { return 0 };
     let mut cells: Vec<(usize, [f64; 3])> = Vec::new();
@@ -644,7 +712,7 @@ fn arrows(
             continue;
         }
         let tip = add_scaled(centre, *v, size * room / largest);
-        let (Some(a), Some(b)) = (to_screen(centre), to_screen(tip)) else { continue };
+        let (Some(a), Some(b)) = (to_screen(centre, centre), to_screen(centre, tip)) else { continue };
         let along = b - a;
         let pixels = along.length();
         if pixels < 1.0 {

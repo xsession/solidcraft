@@ -29,6 +29,9 @@ pub(crate) struct State {
     family: Option<String>,
     /// The right pane's page: the item list, or the chosen item's properties.
     properties: bool,
+    /// The Fans folder is chosen, and the fan and speed shown in it.
+    fans: bool,
+    fan: crate::multiphysics_fan_database::Picker,
 }
 
 impl Default for State {
@@ -51,6 +54,8 @@ impl Default for State {
             editor: Default::default(),
             family: None,
             properties: false,
+            fans: false,
+            fan: Default::default(),
         }
     }
 }
@@ -180,7 +185,7 @@ pub(crate) fn show(app: &mut SolveApp, state: &mut State, ui: &mut egui::Ui) {
         }
         ui.add_space(t.space_4);
         // The footer that copies a chosen reference into the design stays under both pages.
-        let footer = if !state.design && state.detail.is_some() { t.control_height * 2.0 + t.space_12 } else { 0.0 };
+        let footer = if !state.design && !state.fans && state.detail.is_some() { t.control_height * 2.0 + t.space_12 } else { 0.0 };
         let body = ui.available_rect_before_wrap();
         let body = egui::Rect::from_min_max(body.min, egui::pos2(body.right(), (body.bottom() - footer).max(body.top())));
         let tree_width = (body.width() * 0.26).clamp(200.0, 300.0);
@@ -191,7 +196,9 @@ pub(crate) fn show(app: &mut SolveApp, state: &mut State, ui: &mut egui::Ui) {
         database_tree(app, state, ui, tree);
         ui.scope_builder(egui::UiBuilder::new().max_rect(pane).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
             ui.set_clip_rect(pane.intersect(ui.clip_rect()));
-            if state.design {
+            if state.fans {
+                crate::multiphysics_fan_database::page(ui, &mut state.fan);
+            } else if state.design {
                 crate::multiphysics_property_grid::band(ui, tr("multiphysics.materials_design"));
                 ui.small(tr("multiphysics.materials_design_hint"));
                 // While a material is being edited the editor gets the whole pane.
@@ -227,10 +234,11 @@ fn database_tree(app: &SolveApp, state: &mut State, ui: &mut egui::Ui, rect: egu
                 "multiphysics.materials_tree_count",
                 &[("name", tr("multiphysics.materials_references")), ("count", &state.total.to_string())],
             );
-            let response = grid(ui, 0, Some(true), "material", &all, !state.design && state.family.is_none(), true, false);
+            let response = grid(ui, 0, Some(true), "material", &all, !state.design && !state.fans && state.family.is_none(), true, false);
             crate::scenario::publish_target("multiphysics:materials_references", response.rect);
             if response.clicked() {
                 state.design = false;
+                state.fans = false;
                 state.family = None;
                 state.properties = false;
                 state.error = None;
@@ -240,11 +248,12 @@ fn database_tree(app: &SolveApp, state: &mut State, ui: &mut egui::Ui, rect: egu
                     "multiphysics.materials_tree_count",
                     &[("name", &family_label(&family)), ("count", &count.to_string())],
                 );
-                let selected = !state.design && state.family.as_deref() == Some(family.as_str());
+                let selected = !state.design && !state.fans && state.family.as_deref() == Some(family.as_str());
                 let response = grid(ui, 1, None, "material", &text, selected, true, false);
                 crate::scenario::publish_target(&format!("multiphysics:materials_family:{family}"), response.rect);
                 if response.clicked() {
                     state.design = false;
+                    state.fans = false;
                     state.family = Some(family);
                     state.properties = false;
                     state.error = None;
@@ -255,10 +264,21 @@ fn database_tree(app: &SolveApp, state: &mut State, ui: &mut egui::Ui, rect: egu
                 "multiphysics.materials_tree_count",
                 &[("name", tr("multiphysics.materials_design")), ("count", &names.to_string())],
             );
-            let response = grid(ui, 0, None, "material", &text, state.design, true, false);
+            let response = grid(ui, 0, None, "material", &text, state.design && !state.fans, true, false);
             crate::scenario::publish_target("multiphysics:materials_design", response.rect);
             if response.clicked() {
                 state.design = true;
+                state.fans = false;
+                state.error = None;
+            }
+            let text = solidcraft_ui_text::format(
+                "multiphysics.materials_tree_count",
+                &[("name", tr("multiphysics.fan_database_title")), ("count", &solidcraft_engine::multiphysics::fans::FANS.len().to_string())],
+            );
+            let response = grid(ui, 0, None, "spun", &text, state.fans, true, false);
+            crate::scenario::publish_target("multiphysics:materials_fans", response.rect);
+            if response.clicked() {
+                state.fans = true;
                 state.error = None;
             }
         });

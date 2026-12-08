@@ -362,6 +362,25 @@ fn reference_feature_prepare_and_wizard_creation_preserve_atomic_history() {
     assert_eq!(reopened.multiphysics, s.doc.multiphysics);
 }
 
+/// The engineering database's fans come with their curves, at a speed asked for by the fan
+/// laws; an unknown fan or a speed out of range is refused, and the design is not touched.
+#[test]
+fn database_fans_are_listed_with_their_curves_at_the_speed_asked() {
+    let mut s = Session::default();
+    let all = s.execute("multiphysics.fans.list", &json!({})).unwrap();
+    assert!(all["fans"].as_array().is_some_and(|fans| fans.len() >= 2), "{all}");
+    let one = s.execute("multiphysics.fans.list", &json!({"id":"axial_300_industrial","rpm":1400})).unwrap();
+    let fan = &one["fans"][0];
+    assert_eq!(one["fans"].as_array().map(Vec::len), Some(1));
+    let (rated, half) = (fan["curve"][1].clone(), fan["curve_at_rpm"][1].clone());
+    let at = |v: &Value, i: usize| v[i].as_f64().unwrap_or(f64::NAN);
+    assert!((at(&half, 0) - at(&rated, 0) / 2.0).abs() < 1e-12 && (at(&half, 1) - at(&rated, 1) / 4.0).abs() < 1e-9, "{fan}");
+    for bad in [json!({"id":"no_such_fan"}), json!({"rpm":0}), json!({"rpm":1e9}), json!({"size":3})] {
+        assert!(s.execute("multiphysics.fans.list", &bad).is_err(), "{bad}");
+    }
+    assert!(s.undo.is_empty());
+}
+
 #[test]
 fn cad_bodies_become_case_parts_without_touching_the_document() {
     let mut s = Session::default();
