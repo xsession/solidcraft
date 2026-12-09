@@ -165,6 +165,12 @@ pub struct ViewState {
     /// Velocity arrows on the cut plot on the model.
     #[cfg(not(target_arch = "wasm32"))]
     model_vectors: bool,
+    /// The flow tool's lines stay on the model under cut plots and surface plots.
+    #[cfg(not(target_arch = "wasm32"))]
+    model_keep_flow: bool,
+    /// The cut plot on the model stands on the surface plot.
+    #[cfg(not(target_arch = "wasm32"))]
+    model_with_surfaces: bool,
     /// Cut plots blend each cell's colour into its neighbours' instead of filling it with one
     /// colour (off: the cells as the run computed them).
     smooth: bool,
@@ -290,6 +296,10 @@ impl Default for ViewState {
             model_flow: None,
             #[cfg(not(target_arch = "wasm32"))]
             model_vectors: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            model_keep_flow: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            model_with_surfaces: false,
             smooth: false,
             #[cfg(not(target_arch = "wasm32"))]
             model_framed: None,
@@ -3270,7 +3280,7 @@ fn results_artifacts(
     }
     // The overlay belongs to the flow tools and the mesh view; other nodes show the plain field.
     #[cfg(not(target_arch = "wasm32"))]
-    if !flow && focus != Node::ResultsMesh {
+    if !flow && focus != Node::ResultsMesh && !(state.view.model_keep_flow && focus == Node::CutPlots) {
         state.view.field_3d.overlay = None;
     }
     if artifact.name.ends_with(".csv") {
@@ -3334,6 +3344,9 @@ fn slice_view(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, grid:
         }
         let (low, high) = color_controls(ui, view, &overlay.as_ref().map_or([0.0, 1.0], |o| [o.range.0, o.range.1]));
         view.model_flow_range = (low, high);
+        let response = crate::ui_kit::checkbox(ui, tr("multiphysics.model_keep_flow"), &mut view.model_keep_flow)
+            .backing_on_hover_text(tr("multiphysics.model_keep_flow_hint"));
+        crate::scenario::publish_target("multiphysics:model_keep_flow", response.rect);
         if view.model_flow_docked {
             // The graphics window beside this panel shows the model, and the lines go on it.
             if let Some(overlay) = overlay {
@@ -3382,6 +3395,11 @@ fn slice_view(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, grid:
             if view.on_model && on_model::vector_field(grid).is_some() {
                 let response = crate::ui_kit::checkbox(ui, tr("multiphysics.model_vectors"), &mut view.model_vectors);
                 crate::scenario::publish_target("multiphysics:model_vectors", response.rect);
+            }
+            if view.on_model && !surfaces {
+                let response = crate::ui_kit::checkbox(ui, tr("multiphysics.model_with_surfaces"), &mut view.model_with_surfaces)
+                    .backing_on_hover_text(tr("multiphysics.model_with_surfaces_hint"));
+                crate::scenario::publish_target("multiphysics:model_with_surfaces", response.rect);
             }
         }
         let response = crate::ui_kit::checkbox(ui, tr("multiphysics.slice_smooth"), &mut view.smooth)
@@ -6251,6 +6269,19 @@ mod tests {
         assert!(!overlay.lines.is_empty());
         let drawn = crate::scenario::count_of("multiphysics:model_flow_drawn").unwrap_or(0.0);
         assert!(drawn > 0.0, "{drawn}");
+
+        // Kept, the lines stay on the model under the cut plot, which can stand on the surface
+        // plot as well: the three plots together. Not kept, the cut plot drops them.
+        h.step(&json!({"click":{"handle":"multiphysics:model_keep_flow"}})).unwrap();
+        shell::select(ws(&mut h.app), shell::Node::CutPlots);
+        h.frames(3);
+        h.step(&json!({"click":{"handle":"multiphysics:view_on_model"}})).unwrap();
+        h.step(&json!({"click":{"handle":"multiphysics:model_with_surfaces"}})).unwrap();
+        h.frames(2);
+        assert_eq!(crate::scenario::count_of("multiphysics:model_plots_drawn"), Some(3.0));
+        ws(&mut h.app).view.model_keep_flow = false;
+        h.frames(2);
+        assert!(wsr(&h.app).view.field_3d.overlay.is_none());
     }
 
     #[test]

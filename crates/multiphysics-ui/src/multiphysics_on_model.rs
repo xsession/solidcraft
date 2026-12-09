@@ -44,6 +44,7 @@ pub(super) struct Probe {
 }
 
 /// What is drawn on the model.
+#[derive(Clone, Copy)]
 pub(super) enum Plot {
     /// The cut plot: plane normal axis, its in-plane axes and its coordinate (case m).
     Slice { axis: usize, along: (usize, usize), coordinate: f64 },
@@ -508,145 +509,159 @@ pub(super) fn show(
     let (eye, ahead) = (arr(eye), arr(ahead));
     let clicked = ui.input(|i| if i.pointer.primary_clicked() { i.pointer.interact_pos() } else { None }).filter(|p| rect.contains(*p));
     let mut visible = 0;
-    match plot {
-        Plot::Slice { axis, along: (horizontal, vertical), coordinate } => {
-            let corners = if view.smooth { grid.corner_values(field, axis, coordinate) } else { Default::default() };
-            let mut smooth = egui::Mesh::default();
-            for (cell_index, cell) in grid.cells.iter().enumerate() {
-                if !grid.intersects(cell_index, axis, coordinate) {
-                    continue;
-                }
-                let Some(color) = colour(cell_index) else { continue };
-                let (Some(x), Some(y)) = (cell.get(horizontal), cell.get(vertical)) else { continue };
-                let mut centre = [0.0; 3];
-                centre[axis] = coordinate;
-                centre[horizontal] = (x[0] + x[1]) * 0.5;
-                centre[vertical] = (y[0] + y[1]) * 0.5;
-                let corner = |a: f64, b: f64| {
-                    let mut p = [0.0; 3];
-                    p[axis] = coordinate;
-                    p[horizontal] = a;
-                    p[vertical] = b;
-                    let p = place(centre, p);
-                    to_screen([0, 1, 2].map(|k| p[k] * 1000.0 + origin[k]))
-                };
-                let points: Option<Vec<egui::Pos2>> =
-                    [corner(x[0], y[0]), corner(x[1], y[0]), corner(x[1], y[1]), corner(x[0], y[1])].into_iter().collect();
-                let Some(points) = points else { continue };
-                let middle = points.iter().fold(egui::Vec2::ZERO, |sum, p| sum + p.to_vec2()) / points.len() as f32;
-                crate::scenario::publish_target(
-                    "multiphysics:slice_probe_target",
-                    egui::Rect::from_center_size(middle.to_pos2(), egui::vec2(2.0, 2.0)),
-                );
-                visible += 1;
-                // Horizontal and vertical are the tangent axes in order, as the corners are.
-                if let Some(values) = corners.get(&cell_index) {
-                    let at = |s: f64, t: f64| corner(x[0] + (x[1] - x[0]) * s, y[0] + (y[1] - y[0]) * t);
-                    let tint = |v: f64| scale_color(scale, v, low, high).gamma_multiply(0.9);
-                    if crate::multiphysics_workspace::smooth_cell(&mut smooth, values, &at, &tint) {
+    let mut layers = 0;
+    // A cut plot can stand on the surface plot: the faces first, the cut over them.
+    let beneath = (view.model_with_surfaces && matches!(plot, Plot::Slice { .. })).then_some(Plot::Surfaces);
+    for (layer, under) in [(beneath, true), (Some(plot), false)] {
+        let Some(layer) = layer else { continue };
+        // A click probes the plot itself, not what stands beneath it.
+        let clicked = clicked.filter(|_| !under);
+        match layer {
+            Plot::Slice { axis, along: (horizontal, vertical), coordinate } => {
+                let corners = if view.smooth { grid.corner_values(field, axis, coordinate) } else { Default::default() };
+                let mut smooth = egui::Mesh::default();
+                for (cell_index, cell) in grid.cells.iter().enumerate() {
+                    if !grid.intersects(cell_index, axis, coordinate) {
                         continue;
                     }
-                }
-                for shape in crate::viewport::projected_polygon(&points, color.gamma_multiply(0.9), egui::Stroke::NONE) {
-                    painter.add(shape);
-                }
-            }
-            painter.add(egui::Shape::mesh(smooth));
-            crate::scenario::publish_count("multiphysics:slice_on_model_cells", visible as f64);
-            if view.model_vectors {
-                let arrows = arrows(&painter, grid, axis, coordinate, &|anchor, p| to_screen(add_scaled(origin, place(anchor, p), 1000.0)));
-                crate::scenario::publish_count("multiphysics:model_vectors_drawn", arrows as f64);
-            }
-            if let Some(pos) = clicked {
-                let (o, d) = proj.ray(pos);
-                let (o, d) = (arr(o), arr(d));
-                let plane = coordinate * 1000.0 + origin[axis];
-                if d[axis].abs() > 1e-12 {
-                    let t = (plane - o[axis]) / d[axis];
-                    let at_mm = add_scaled(o, d, t);
-                    let case_m = to_case(at_mm, origin);
-                    let cell = Bins::new(grid).find(case_m);
-                    view.probe_point = case_m;
-                    view.model_probe = Some(Probe { at_mm, case_m, cell });
-                }
-            }
-        }
-        Plot::Surfaces => {
-            let key = (std::sync::Arc::as_ptr(&app.session.doc) as usize, std::ptr::from_ref(grid) as usize, grid.cells.len());
-            if view.model_surface.as_ref().is_none_or(|s| s.key != key) {
-                view.model_surface = Some(std::sync::Arc::new(surface(app, &id, grid, origin, key)));
-            }
-            let Some(surface) = view.model_surface.clone() else { return 0 };
-            if surface.too_many {
-                ui.colored_label(Tokens::get().warning, tr("multiphysics.surface_on_model_too_big"));
-                return 0;
-            }
-            let shell = Tokens::get().control_fill.gamma_multiply(0.55);
-            // Far to near, so nearer faces paint over farther ones; the dry faces are see-through.
-            let mut order: Vec<(f64, [[f64; 3]; 3], egui::Color32, bool)> = Vec::new();
-            // A face inside a turning region is a turning part's face: it goes round with it.
-            let turned = |(p, normal): &Triangle| -> Triangle {
-                if air.is_empty() {
-                    return (*p, *normal);
-                }
-                let centre = to_case([0, 1, 2].map(|a| (p[0][a] + p[1][a] + p[2][a]) / 3.0), origin);
-                let moved = p.map(|q| add_scaled(origin, place(centre, to_case(q, origin)), 1000.0));
-                let tip = place(centre, add_scaled(centre, *normal, 1.0));
-                (moved, sub(tip, place(centre, centre)))
-            };
-            for (triangle, cell) in &surface.wet {
-                let (p, normal) = turned(triangle);
-                if dot(normal, ahead) < 0.0
-                    && let Some(color) = colour(*cell)
-                {
-                    let centre = [0, 1, 2].map(|a| (p[0][a] + p[1][a] + p[2][a]) / 3.0);
-                    order.push((dot(sub(centre, eye), ahead), p, color, true));
-                }
-            }
-            for triangle in &surface.dry {
-                let (p, normal) = turned(triangle);
-                if dot(normal, ahead) < 0.0 {
-                    let centre = [0, 1, 2].map(|a| (p[0][a] + p[1][a] + p[2][a]) / 3.0);
-                    order.push((dot(sub(centre, eye), ahead), p, shell, false));
-                }
-            }
-            order.sort_by(|a, b| b.0.total_cmp(&a.0));
-            let mut mesh = egui::Mesh::default();
-            let mut nearest: Option<egui::Pos2> = None;
-            for (_, p, color, wet) in &order {
-                let Some(points) = p.iter().map(|q| to_screen(*q)).collect::<Option<Vec<egui::Pos2>>>() else { continue };
-                let base = mesh.vertices.len() as u32;
-                for point in &points {
-                    mesh.colored_vertex(*point, *color);
-                }
-                mesh.add_triangle(base, base + 1, base + 2);
-                if *wet {
+                    let Some(color) = colour(cell_index) else { continue };
+                    let (Some(x), Some(y)) = (cell.get(horizontal), cell.get(vertical)) else { continue };
+                    let mut centre = [0.0; 3];
+                    centre[axis] = coordinate;
+                    centre[horizontal] = (x[0] + x[1]) * 0.5;
+                    centre[vertical] = (y[0] + y[1]) * 0.5;
+                    let corner = |a: f64, b: f64| {
+                        let mut p = [0.0; 3];
+                        p[axis] = coordinate;
+                        p[horizontal] = a;
+                        p[vertical] = b;
+                        let p = place(centre, p);
+                        to_screen([0, 1, 2].map(|k| p[k] * 1000.0 + origin[k]))
+                    };
+                    let points: Option<Vec<egui::Pos2>> =
+                        [corner(x[0], y[0]), corner(x[1], y[0]), corner(x[1], y[1]), corner(x[0], y[1])].into_iter().collect();
+                    let Some(points) = points else { continue };
+                    let middle = points.iter().fold(egui::Vec2::ZERO, |sum, p| sum + p.to_vec2()) / points.len() as f32;
+                    crate::scenario::publish_target(
+                        "multiphysics:slice_probe_target",
+                        egui::Rect::from_center_size(middle.to_pos2(), egui::vec2(2.0, 2.0)),
+                    );
                     visible += 1;
-                    nearest = Some(egui::pos2((points[0].x + points[1].x + points[2].x) / 3.0, (points[0].y + points[1].y + points[2].y) / 3.0));
+                    // Horizontal and vertical are the tangent axes in order, as the corners are.
+                    if let Some(values) = corners.get(&cell_index) {
+                        let at = |s: f64, t: f64| corner(x[0] + (x[1] - x[0]) * s, y[0] + (y[1] - y[0]) * t);
+                        let tint = |v: f64| scale_color(scale, v, low, high).gamma_multiply(0.9);
+                        if crate::multiphysics_workspace::smooth_cell(&mut smooth, values, &at, &tint) {
+                            continue;
+                        }
+                    }
+                    for shape in crate::viewport::projected_polygon(&points, color.gamma_multiply(0.9), egui::Stroke::NONE) {
+                        painter.add(shape);
+                    }
+                }
+                painter.add(egui::Shape::mesh(smooth));
+                crate::scenario::publish_count("multiphysics:slice_on_model_cells", visible as f64);
+                if view.model_vectors {
+                    let arrows = arrows(&painter, grid, axis, coordinate, &|anchor, p| to_screen(add_scaled(origin, place(anchor, p), 1000.0)));
+                    crate::scenario::publish_count("multiphysics:model_vectors_drawn", arrows as f64);
+                }
+                if let Some(pos) = clicked {
+                    let (o, d) = proj.ray(pos);
+                    let (o, d) = (arr(o), arr(d));
+                    let plane = coordinate * 1000.0 + origin[axis];
+                    if d[axis].abs() > 1e-12 {
+                        let t = (plane - o[axis]) / d[axis];
+                        let at_mm = add_scaled(o, d, t);
+                        let case_m = to_case(at_mm, origin);
+                        let cell = Bins::new(grid).find(case_m);
+                        view.probe_point = case_m;
+                        view.model_probe = Some(Probe { at_mm, case_m, cell });
+                    }
                 }
             }
-            painter.add(egui::Shape::mesh(mesh));
-            if let Some(point) = nearest {
-                crate::scenario::publish_target("multiphysics:model_probe_target", egui::Rect::from_center_size(point, egui::vec2(2.0, 2.0)));
-            }
-            crate::scenario::publish_count("multiphysics:surface_on_model_faces", visible as f64);
-            if let Some(pos) = clicked {
-                let (o, d) = proj.ray(pos);
-                let (o, d) = (arr(o), arr(d));
-                let step_mm = smallest_cell(grid) * 1000.0;
-                view.model_probe = ray_hit(&surface.wet, o, d).and_then(|(t, index)| {
-                    let ((_, normal), cell) = surface.wet.get(index)?;
-                    let at_mm = add_scaled(o, d, t);
-                    Some(Probe { at_mm, case_m: to_case(add_scaled(at_mm, *normal, step_mm * 0.5), origin), cell: Some(*cell) })
-                });
-                if let Some(probe) = &view.model_probe {
-                    view.probe_point = probe.case_m;
+            Plot::Surfaces => {
+                let key = (std::sync::Arc::as_ptr(&app.session.doc) as usize, std::ptr::from_ref(grid) as usize, grid.cells.len());
+                if view.model_surface.as_ref().is_none_or(|s| s.key != key) {
+                    view.model_surface = Some(std::sync::Arc::new(surface(app, &id, grid, origin, key)));
+                }
+                let Some(surface) = view.model_surface.clone() else { continue };
+                if surface.too_many {
+                    ui.colored_label(Tokens::get().warning, tr("multiphysics.surface_on_model_too_big"));
+                    continue;
+                }
+                let shell = Tokens::get().control_fill.gamma_multiply(0.55);
+                // Far to near, so nearer faces paint over farther ones; the dry faces are see-through.
+                let mut order: Vec<(f64, [[f64; 3]; 3], egui::Color32, bool)> = Vec::new();
+                // A face inside a turning region is a turning part's face: it goes round with it.
+                let turned = |(p, normal): &Triangle| -> Triangle {
+                    if air.is_empty() {
+                        return (*p, *normal);
+                    }
+                    let centre = to_case([0, 1, 2].map(|a| (p[0][a] + p[1][a] + p[2][a]) / 3.0), origin);
+                    let moved = p.map(|q| add_scaled(origin, place(centre, to_case(q, origin)), 1000.0));
+                    let tip = place(centre, add_scaled(centre, *normal, 1.0));
+                    (moved, sub(tip, place(centre, centre)))
+                };
+                for (triangle, cell) in &surface.wet {
+                    let (p, normal) = turned(triangle);
+                    if dot(normal, ahead) < 0.0
+                        && let Some(color) = colour(*cell)
+                    {
+                        let centre = [0, 1, 2].map(|a| (p[0][a] + p[1][a] + p[2][a]) / 3.0);
+                        order.push((dot(sub(centre, eye), ahead), p, color, true));
+                    }
+                }
+                for triangle in &surface.dry {
+                    let (p, normal) = turned(triangle);
+                    if dot(normal, ahead) < 0.0 {
+                        let centre = [0, 1, 2].map(|a| (p[0][a] + p[1][a] + p[2][a]) / 3.0);
+                        order.push((dot(sub(centre, eye), ahead), p, shell, false));
+                    }
+                }
+                order.sort_by(|a, b| b.0.total_cmp(&a.0));
+                let mut mesh = egui::Mesh::default();
+                let mut nearest: Option<egui::Pos2> = None;
+                for (_, p, color, wet) in &order {
+                    let Some(points) = p.iter().map(|q| to_screen(*q)).collect::<Option<Vec<egui::Pos2>>>() else { continue };
+                    let base = mesh.vertices.len() as u32;
+                    for point in &points {
+                        mesh.colored_vertex(*point, *color);
+                    }
+                    mesh.add_triangle(base, base + 1, base + 2);
+                    if *wet {
+                        visible += 1;
+                        nearest = Some(egui::pos2((points[0].x + points[1].x + points[2].x) / 3.0, (points[0].y + points[1].y + points[2].y) / 3.0));
+                    }
+                }
+                painter.add(egui::Shape::mesh(mesh));
+                if let Some(point) = nearest {
+                    crate::scenario::publish_target("multiphysics:model_probe_target", egui::Rect::from_center_size(point, egui::vec2(2.0, 2.0)));
+                }
+                crate::scenario::publish_count("multiphysics:surface_on_model_faces", visible as f64);
+                if let Some(pos) = clicked {
+                    let (o, d) = proj.ray(pos);
+                    let (o, d) = (arr(o), arr(d));
+                    let step_mm = smallest_cell(grid) * 1000.0;
+                    view.model_probe = ray_hit(&surface.wet, o, d).and_then(|(t, index)| {
+                        let ((_, normal), cell) = surface.wet.get(index)?;
+                        let at_mm = add_scaled(o, d, t);
+                        Some(Probe { at_mm, case_m: to_case(add_scaled(at_mm, *normal, step_mm * 0.5), origin), cell: Some(*cell) })
+                    });
+                    if let Some(probe) = &view.model_probe {
+                        view.probe_point = probe.case_m;
+                    }
                 }
             }
+            Plot::Flow => {}
         }
-        Plot::Flow => {}
+        if under {
+            layers += usize::from(visible > 0);
+            visible = 0;
+        }
     }
-    if !matches!(plot, Plot::Surfaces)
+    layers += usize::from(visible > 0);
+    // The flow tool's lines: on a cut plot while the tool has them, on a surface plot when kept.
+    if (!matches!(plot, Plot::Surfaces) || view.model_keep_flow)
         && let Some(overlay) = view.field_3d.overlay.clone()
     {
         // The flow tool's own scale, unless the plot is the flow itself (then the shown range).
@@ -655,8 +670,11 @@ pub(super) fn show(
         crate::scenario::publish_count("multiphysics:model_flow_drawn", drawn as f64);
         if matches!(plot, Plot::Flow) {
             visible = drawn;
+        } else {
+            layers += usize::from(drawn > 0);
         }
     }
+    crate::scenario::publish_count("multiphysics:model_plots_drawn", layers as f64);
     if !matches!(plot, Plot::Flow) {
         probe_marker(ui, &painter, view, grid, &|p| to_screen(p));
     }
