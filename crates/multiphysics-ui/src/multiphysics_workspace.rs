@@ -171,6 +171,12 @@ pub struct ViewState {
     /// The cut plot on the model stands on the surface plot.
     #[cfg(not(target_arch = "wasm32"))]
     model_with_surfaces: bool,
+    /// The flow tool in the property panel draws the cut plot in the graphics window too.
+    #[cfg(not(target_arch = "wasm32"))]
+    model_flow_cut: bool,
+    /// The grid that cut is taken from (by the address it was copied from) and its field's range.
+    #[cfg(not(target_arch = "wasm32"))]
+    graphics_cut: Option<(usize, std::sync::Arc<solidcraft_engine::multiphysics::vtk::BoxGrid>, (f64, f64))>,
     /// Cut plots blend each cell's colour into its neighbours' instead of filling it with one
     /// colour (off: the cells as the run computed them).
     smooth: bool,
@@ -300,6 +306,10 @@ impl Default for ViewState {
             model_keep_flow: false,
             #[cfg(not(target_arch = "wasm32"))]
             model_with_surfaces: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            model_flow_cut: false,
+            #[cfg(not(target_arch = "wasm32"))]
+            graphics_cut: None,
             smooth: false,
             #[cfg(not(target_arch = "wasm32"))]
             model_framed: None,
@@ -3319,6 +3329,60 @@ fn part_centre(app: &mut SolveApp, view: &mut ViewState) -> Option<[f64; 3]> {
     Some([0, 1, 2].map(|a| (centre[a] - origin[a]) / 1000.0))
 }
 
+/// The flow tool's cut plot in the graphics window: its switch, and with it on the surface
+/// plot's switch, the plane and the layer. The cut shows the field the cut plots last showed.
+#[cfg(not(target_arch = "wasm32"))]
+fn flow_cut_controls(ui: &mut egui::Ui, view: &mut ViewState, grid: &solidcraft_engine::multiphysics::vtk::BoxGrid) {
+    let response =
+        crate::ui_kit::checkbox(ui, tr("multiphysics.model_flow_cut"), &mut view.model_flow_cut).backing_on_hover_text(tr("multiphysics.model_flow_cut_hint"));
+    crate::scenario::publish_target("multiphysics:model_flow_cut", response.rect);
+    if !view.model_flow_cut {
+        view.graphics_cut = None;
+        return;
+    }
+    view.slice_field = view.slice_field.min(grid.fields.len().saturating_sub(1));
+    let Some(field) = grid.fields.get(view.slice_field) else { return };
+    ui.label(solver_name(&field.name, true));
+    let previous_axis = view.slice_axis;
+    ui.horizontal_wrapped(|ui| {
+        let response = crate::ui_kit::checkbox(ui, tr("multiphysics.model_with_surfaces"), &mut view.model_with_surfaces)
+            .backing_on_hover_text(tr("multiphysics.model_with_surfaces_hint"));
+        crate::scenario::publish_target("multiphysics:model_with_surfaces", response.rect);
+        let response = crate::ui_kit::checkbox(ui, tr("multiphysics.slice_smooth"), &mut view.smooth)
+            .backing_on_hover_text(tr("multiphysics.slice_smooth_hint"));
+        crate::scenario::publish_target("multiphysics:slice_smooth", response.rect);
+    });
+    ui.horizontal_wrapped(|ui| {
+        ui.label(tr("multiphysics.slice_plane"));
+        for (axis, label) in [(2, "XY"), (1, "XZ"), (0, "YZ")] {
+            let response = crate::ui_kit::choice_chip(ui, &format!("multiphysics_plane_{axis}"), label, view.slice_axis == axis);
+            if response.clicked() {
+                view.slice_axis = axis;
+            }
+            crate::scenario::publish_target(&format!("multiphysics:slice_plane:{axis}"), response.rect);
+        }
+        let layer_count = grid.planes.get(view.slice_axis).map_or(0, Vec::len);
+        if previous_axis != view.slice_axis || view.slice_layer == MIDDLE_LAYER {
+            view.slice_layer = layer_count / 2;
+        }
+        view.slice_layer = view.slice_layer.min(layer_count.saturating_sub(1));
+        ui.label(tr("multiphysics.slice_layer"));
+        let response = crate::ui_kit::number_field(ui, &mut view.slice_layer, 0..=layer_count.saturating_sub(1), 1.0, "");
+        crate::scenario::publish_target("multiphysics:slice_layer", response.rect);
+    });
+    // Copied once per grid: the graphics window draws after this panel has let its grid go.
+    let key = std::ptr::from_ref(grid) as usize + view.slice_field;
+    if view.graphics_cut.as_ref().is_none_or(|(k, held, _)| *k != key || held.cells.len() != grid.cells.len()) {
+        let (mut low, mut high) = (f64::INFINITY, f64::NEG_INFINITY);
+        for value in (0..grid.cells.len()).filter_map(|cell| grid.value(view.slice_field, cell)).filter(|v| v.is_finite()) {
+            low = low.min(value);
+            high = high.max(value);
+        }
+        let range = if low <= high { (low, high) } else { (0.0, 1.0) };
+        view.graphics_cut = Some((key, std::sync::Arc::new(grid.clone()), range));
+    }
+}
+
 /// A fixed orthographic data chart; it does not install another geometry camera.
 #[cfg(not(target_arch = "wasm32"))]
 fn slice_view(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, grid: &solidcraft_engine::multiphysics::vtk::BoxGrid) {
@@ -3348,6 +3412,7 @@ fn slice_view(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, grid:
             .backing_on_hover_text(tr("multiphysics.model_keep_flow_hint"));
         crate::scenario::publish_target("multiphysics:model_keep_flow", response.rect);
         if view.model_flow_docked {
+            flow_cut_controls(ui, view, grid);
             // The graphics window beside this panel shows the model, and the lines go on it.
             if let Some(overlay) = overlay {
                 ui.label(tr("multiphysics.model_flow_in_graphics"));
@@ -3357,6 +3422,7 @@ fn slice_view(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, grid:
             }
             return;
         }
+        view.graphics_cut = None;
         let plot_height = (ui.clip_rect().bottom() - ui.next_widget_position().y - 92.0).clamp(320.0, 600.0);
         let (rect, _) = ui.allocate_exact_size(egui::vec2(ui.available_width().max(1.0), plot_height), Sense::hover());
         crate::scenario::publish_rect("multiphysics:field_on_model", rect);
@@ -6282,6 +6348,20 @@ mod tests {
         ws(&mut h.app).view.model_keep_flow = false;
         h.frames(2);
         assert!(wsr(&h.app).view.field_3d.overlay.is_none());
+
+        // The flow tool in the property panel draws all three in the graphics window: its lines,
+        // its own cut plot and the surface plot under it.
+        shell::select(ws(&mut h.app), shell::Node::Trajectories);
+        ws(&mut h.app).dialog_open = true;
+        h.frames(3);
+        h.step(&json!({"click":{"handle":"multiphysics:flow_run"}})).unwrap();
+        h.frames(3);
+        assert!(crate::scenario::rect_of("multiphysics:model_flow_cut").is_some());
+        ws(&mut h.app).view.model_flow_cut = true;
+        h.frames(3);
+        let view = &wsr(&h.app).view;
+        assert!(view.model_flow_docked && view.model_with_surfaces && view.graphics_cut.is_some());
+        assert_eq!(crate::scenario::count_of("multiphysics:model_plots_drawn"), Some(3.0));
     }
 
     #[test]

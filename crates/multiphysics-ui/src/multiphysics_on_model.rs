@@ -444,7 +444,23 @@ pub(super) fn show(
     grid: &BoxGrid,
     rect: egui::Rect,
     plot: Plot,
+    range: (f64, f64),
+) -> usize {
+    draw(app, ui, view, grid, rect, plot, range, true)
+}
+
+/// Draws `plot` in `rect`: in a view of its own (`own`: the model is drawn here first, and a
+/// click probes), or over the graphics window's model, which is already drawn.
+#[allow(clippy::too_many_arguments)]
+fn draw(
+    app: &mut SolveApp,
+    ui: &mut egui::Ui,
+    view: &mut ViewState,
+    grid: &BoxGrid,
+    rect: egui::Rect,
+    plot: Plot,
     (low, high): (f64, f64),
+    own: bool,
 ) -> usize {
     let Some(id) = view.selected.clone() else { return 0 };
     let Some(origin) = origin(app, view, &id) else { return 0 };
@@ -472,10 +488,12 @@ pub(super) fn show(
     } else {
         Vec::new()
     };
-    let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
-    app.viewport.display_motions = spins.iter().flat_map(|(rotor, angle)| rotor.body_moves(origin, *angle)).collect();
-    crate::viewport::show(app, &mut child);
-    app.viewport.display_motions.clear();
+    if own {
+        let mut child = ui.new_child(egui::UiBuilder::new().max_rect(rect));
+        app.viewport.display_motions = spins.iter().flat_map(|(rotor, angle)| rotor.body_moves(origin, *angle)).collect();
+        crate::viewport::show(app, &mut child);
+        app.viewport.display_motions.clear();
+    }
     // The design's camera is framed for the design view: frame the model once in this one.
     // Framed once the view is (nearly) all on screen, so the fit uses its real size.
     if view.model_framed.as_deref() != Some(id.as_str()) && rect.height() >= full.height() * 0.9 {
@@ -507,7 +525,8 @@ pub(super) fn show(
     let to_screen = |p: [f64; 3]| proj.to_screen(vec(p));
     let (eye, ahead) = proj.ray(rect.center());
     let (eye, ahead) = (arr(eye), arr(ahead));
-    let clicked = ui.input(|i| if i.pointer.primary_clicked() { i.pointer.interact_pos() } else { None }).filter(|p| rect.contains(*p));
+    // A click in the graphics window belongs to the model there, not to a probe.
+    let clicked = ui.input(|i| if i.pointer.primary_clicked() { i.pointer.interact_pos() } else { None }).filter(|p| own && rect.contains(*p));
     let mut visible = 0;
     let mut layers = 0;
     // A cut plot can stand on the surface plot: the faces first, the cut over them.
@@ -665,7 +684,11 @@ pub(super) fn show(
         && let Some(overlay) = view.field_3d.overlay.clone()
     {
         // The flow tool's own scale, unless the plot is the flow itself (then the shown range).
-        let (low, high) = if matches!(plot, Plot::Flow) { (low, high) } else { overlay.range };
+        let (low, high) = match plot {
+            Plot::Flow => (low, high),
+            _ if own => overlay.range,
+            _ => view.model_flow_range,
+        };
         let drawn = flow_overlay(&painter, &overlay, origin, (eye, ahead), (low, high), scale, &to_screen);
         crate::scenario::publish_count("multiphysics:model_flow_drawn", drawn as f64);
         if matches!(plot, Plot::Flow) {
@@ -675,7 +698,7 @@ pub(super) fn show(
         }
     }
     crate::scenario::publish_count("multiphysics:model_plots_drawn", layers as f64);
-    if !matches!(plot, Plot::Flow) {
+    if own && !matches!(plot, Plot::Flow) {
         probe_marker(ui, &painter, view, grid, &|p| to_screen(p));
     }
     visible
@@ -683,7 +706,23 @@ pub(super) fn show(
 
 /// The flow tool's lines (or isosurface) on the graphics window's model, while the tool is
 /// open in the property panel beside it.
-pub(super) fn flow_on_graphics(app: &mut SolveApp, ui: &egui::Ui, view: &mut ViewState, rect: egui::Rect) {
+pub(super) fn flow_on_graphics(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, rect: egui::Rect) {
+    // With the tool's cut plot on, the cut (on the surface plot, when that is on too) is drawn
+    // here with the lines over it.
+    if view.model_flow_cut
+        && let Some((_, grid, range)) = view.graphics_cut.clone()
+        && let Some(&coordinate) = grid.planes.get(view.slice_axis).and_then(|planes| planes.get(view.slice_layer))
+    {
+        // The in-plane axes in the order the cut plot's own view uses.
+        let along = match view.slice_axis {
+            0 => (1, 2),
+            1 => (0, 2),
+            _ => (0, 1),
+        };
+        let plot = Plot::Slice { axis: view.slice_axis, along, coordinate };
+        draw(app, ui, view, &grid, rect, plot, range, false);
+        return;
+    }
     let Some(overlay) = view.field_3d.overlay.clone() else { return };
     let Some(id) = view.selected.clone() else { return };
     let Some(origin) = origin(app, view, &id) else { return };

@@ -1,47 +1,63 @@
 {
   "en": {
+    "multiphysics.model_flow_cut": "Cut plot",
+    "multiphysics.model_flow_cut_hint": "Draw a cut plot in the graphics window with these lines, showing the field the cut plots last showed.",
     "multiphysics.model_keep_flow": "Keep on cut and surface plots",
     "multiphysics.model_keep_flow_hint": "Leave these lines on the model when you open a cut plot or a surface plot, so the plots show together.",
     "multiphysics.model_with_surfaces": "Surface plot",
     "multiphysics.model_with_surfaces_hint": "Colour the model's wetted faces under the cut plot, with the same field and scale."
   },
   "ar": {
+    "multiphysics.model_flow_cut": "مخطط القطع",
+    "multiphysics.model_flow_cut_hint": "ارسم مخطط قطع في نافذة الرسومات مع هذه الخطوط، يعرض الحقل الذي عرضته مخططات القطع آخر مرة.",
     "multiphysics.model_keep_flow": "إبقاؤها على مخططات القطع والأسطح",
     "multiphysics.model_keep_flow_hint": "اترك هذه الخطوط على النموذج عند فتح مخطط قطع أو مخطط سطح، لتظهر المخططات معًا.",
     "multiphysics.model_with_surfaces": "مخطط السطح",
     "multiphysics.model_with_surfaces_hint": "لوّن الأوجه المبللة للنموذج تحت مخطط القطع بالحقل والمقياس نفسيهما."
   },
   "de": {
+    "multiphysics.model_flow_cut": "Schnittdarstellung",
+    "multiphysics.model_flow_cut_hint": "Eine Schnittdarstellung im Grafikfenster zusammen mit diesen Linien zeichnen; sie zeigt das Feld, das die Schnittdarstellungen zuletzt gezeigt haben.",
     "multiphysics.model_keep_flow": "Auf Schnitt- und Oberflächendarstellungen behalten",
     "multiphysics.model_keep_flow_hint": "Diese Linien auf dem Modell lassen, wenn eine Schnitt- oder Oberflächendarstellung geöffnet wird, damit die Darstellungen zusammen erscheinen.",
     "multiphysics.model_with_surfaces": "Oberflächendarstellung",
     "multiphysics.model_with_surfaces_hint": "Die benetzten Flächen des Modells unter der Schnittdarstellung einfärben, mit demselben Feld und derselben Skala."
   },
   "he": {
+    "multiphysics.model_flow_cut": "תרשים חתך",
+    "multiphysics.model_flow_cut_hint": "לצייר תרשים חתך בחלון הגרפיקה יחד עם הקווים האלה, עם השדה שתרשימי החתך הציגו לאחרונה.",
     "multiphysics.model_keep_flow": "להשאיר בתרשימי חתך ומשטח",
     "multiphysics.model_keep_flow_hint": "להשאיר את הקווים האלה על המודל כשפותחים תרשים חתך או תרשים משטח, כך שהתרשימים יוצגו יחד.",
     "multiphysics.model_with_surfaces": "תרשים משטח",
     "multiphysics.model_with_surfaces_hint": "לצבוע את הפאות הרטובות של המודל מתחת לתרשים החתך, באותו שדה ובאותו סולם."
   },
   "ja": {
+    "multiphysics.model_flow_cut": "断面プロット",
+    "multiphysics.model_flow_cut_hint": "この線と一緒に断面プロットをグラフィックスウィンドウに描きます。断面プロットで最後に表示したフィールドを表示します。",
     "multiphysics.model_keep_flow": "断面プロットとサーフェスプロットに残す",
     "multiphysics.model_keep_flow_hint": "断面プロットやサーフェスプロットを開いてもこの線をモデル上に残し、プロットを一緒に表示します。",
     "multiphysics.model_with_surfaces": "サーフェスプロット",
     "multiphysics.model_with_surfaces_hint": "断面プロットの下で、モデルの流体に接する面を同じフィールドとスケールで色付けします。"
   },
   "ko": {
+    "multiphysics.model_flow_cut": "단면 플롯",
+    "multiphysics.model_flow_cut_hint": "이 선과 함께 그래픽 창에 단면 플롯을 그립니다. 단면 플롯에서 마지막으로 표시한 필드를 표시합니다.",
     "multiphysics.model_keep_flow": "단면 및 표면 플롯에 유지",
     "multiphysics.model_keep_flow_hint": "단면 플롯이나 표면 플롯을 열어도 이 선을 모델에 남겨 플롯을 함께 표시합니다.",
     "multiphysics.model_with_surfaces": "표면 플롯",
     "multiphysics.model_with_surfaces_hint": "단면 플롯 아래에서 모델의 유체 접촉면을 같은 필드와 스케일로 색칠합니다."
   },
   "vi": {
+    "multiphysics.model_flow_cut": "Biểu đồ cắt",
+    "multiphysics.model_flow_cut_hint": "Vẽ một biểu đồ cắt trong cửa sổ đồ họa cùng với các đường này, hiển thị trường mà biểu đồ cắt đã hiển thị lần gần nhất.",
     "multiphysics.model_keep_flow": "Giữ trên biểu đồ cắt và biểu đồ bề mặt",
     "multiphysics.model_keep_flow_hint": "Giữ các đường này trên mô hình khi mở biểu đồ cắt hoặc biểu đồ bề mặt, để các biểu đồ hiển thị cùng nhau.",
     "multiphysics.model_with_surfaces": "Biểu đồ bề mặt",
     "multiphysics.model_with_surfaces_hint": "Tô màu các mặt tiếp xúc chất lưu của mô hình bên dưới biểu đồ cắt, với cùng trường và thang màu."
   },
   "zh": {
+    "multiphysics.model_flow_cut": "切面图",
+    "multiphysics.model_flow_cut_hint": "在图形窗口中与这些线一起绘制切面图，显示切面图上次显示的场。",
     "multiphysics.model_keep_flow": "保留在切面图和表面图上",
     "multiphysics.model_keep_flow_hint": "打开切面图或表面图时将这些线保留在模型上，使各图一起显示。",
     "multiphysics.model_with_surfaces": "表面图",
