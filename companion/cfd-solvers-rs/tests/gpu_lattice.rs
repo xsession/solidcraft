@@ -109,14 +109,53 @@ fn a_grid_of_cells_that_are_not_cubes_gets_a_lattice_of_cubes() {
     assert_eq!(developed("oblong", case, 2), [64, 16, 5]);
 }
 
-/// What the lattice does not do yet is refused by name, before anything runs.
-#[test]
-fn heat_on_the_graphics_card_is_refused_by_name() {
+/// The channel with a chip on its floor, 80 mm long and 80 mm high across the whole depth,
+/// giving off 2 W, and the heat inputs of both solvers.
+fn heated() -> serde_json::Value {
     let mut case = channel();
+    case["obstacles"] = json!([{"name": "chip", "min": [28, 0, 0], "max": [32, 4, 4]}]);
     case["thermal"] = json!({
         "fluid": {"specific_heat_j_per_kg_k": 1005.0, "conductivity_w_per_m_k": 0.026},
-        "inflow_temperature_k": 300.0, "solids": []
+        "inflow_temperature_k": 300.0,
+        "solids": [{"obstacle": "chip", "conductivity_w_per_m_k": [150.0, 150.0, 150.0], "power_w": 2.0}]
     });
+    case
+}
+
+/// The heat report of a run of `case`.
+fn heat_report(tag: &str, case: serde_json::Value) -> serde_json::Value {
+    let scratch = Scratch::new(tag);
+    let case: Case = serde_json::from_value(case).unwrap();
+    assert!(case.run(&scratch.0).unwrap().execution_completed);
+    serde_json::from_str(&std::fs::read_to_string(scratch.0.join("thermal_report.json")).unwrap()).unwrap()
+}
+
+/// Heat after a flow on the card is the processor's own steady solve, fed the lattice's flow:
+/// the chip's heat leaves with the air, and the chip is as warm as in the processor's run of
+/// the same case, whose flow is the same flow.
+#[test]
+fn heat_after_a_flow_on_the_card_matches_the_processors() {
+    let Some(_turn) = card() else { return };
+    let card = heat_report("heat-card", heated());
+    let mut on_processor = heated();
+    on_processor.as_object_mut().unwrap().remove("gpu");
+    let processor = heat_report("heat-processor", on_processor);
+    let rise = |r: &serde_json::Value| r["components"][0]["mean_temperature_k"].as_f64().unwrap() - 300.0;
+    let (a, b) = (rise(&card), rise(&processor));
+    eprintln!("chip rise: card {a} K, processor {b} K; card report {}", serde_json::json!({
+        "out": card["advected_heat_out_w"], "imbalance": card["relative_energy_imbalance"], "bulk": card["bulk_outflow_rise_k"],
+        "p_out": processor["advected_heat_out_w"], "p_bulk": processor["bulk_outflow_rise_k"]}));
+    assert!(a > 0.0 && (a - b).abs() < 0.05 * b, "card {a} K, processor {b} K");
+    // All of the chip's 2 W leaves with the air.
+    let out = card["advected_heat_out_w"].as_f64().unwrap();
+    assert!((out - 2.0).abs() < 0.1, "{out} W");
+}
+
+/// What the lattice does not do yet is refused by name, before anything runs.
+#[test]
+fn heat_that_drives_the_flow_is_refused_on_the_card_by_name() {
+    let mut case = heated();
+    case["thermal"]["buoyancy"] = json!({"gravity_m_per_s2": [0.0, -9.81, 0.0], "expansion_per_k": 0.0033, "reference_temperature_k": 300.0});
     let scratch = Scratch::new("refused");
     let case: Case = serde_json::from_value(case).unwrap();
     let why = case.run(&scratch.0).unwrap_err().to_string();

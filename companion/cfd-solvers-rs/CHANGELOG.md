@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `gpu_lattice_heat_v1` (with the `gpu` feature): a case with `gpu` and `thermal` solves its heat
+  after the flow, as the finite-volume run does: the steady conjugate energy equation on the
+  case's grid, with every `thermal` member (devices, face sources, partial cells, porous
+  `power_w`), fed the lattice's flow through each grid face, averaged over the second half of
+  the run from up to 32 read-backs. The same `thermal.vtu`, `thermal_report.json` and
+  `thermal_components.csv` are written. A chip in a channel comes out 1% from the
+  finite-volume run's temperature. `thermal.buoyancy` (heat that drives the flow) is still
+  refused with `gpu`.
 - `gpu_lattice_flow_v1`, cargo feature `gpu`, optional `gpu` on `collocated_flow3d`: the flow runs
   on a graphics card instead of the finite-volume solver, as a lattice Boltzmann method on a
   lattice `gpu.refine` (1 to 16) times finer than the case's grid along each axis: D3Q19, a

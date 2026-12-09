@@ -454,6 +454,12 @@ fn fan_and_porous_cases_require_their_own_producer_capabilities() {
     assert!(validate_producer(&manifest, &case).is_err(), "a card's run for a processor's case");
     manifest["capabilities"] = json!(["grid_obstacles_v1", "fan_curve_v1", "porous_blocks_v1"]);
     assert!(validate_producer(&manifest, &on_card).expect_err("no card capability").to_string().contains("gpu_lattice_flow_v1"));
+    // Heat on the card is a capability of its own.
+    let mut warm = on_card.clone();
+    warm["thermal"] =
+        json!({"fluid": {"specific_heat_j_per_kg_k": 1005.0, "conductivity_w_per_m_k": 0.026}, "inflow_temperature_k": 300.0, "solids": []});
+    manifest["capabilities"] = json!(["grid_obstacles_v1", "fan_curve_v1", "porous_blocks_v1", "conjugate_heat_v1", "gpu_lattice_flow_v1"]);
+    assert!(validate_producer(&manifest, &warm).expect_err("no heat on the card").to_string().contains("gpu_lattice_heat_v1"));
     manifest["backend"] = json!("native_rust_serial_cpu");
     let mut fan_only = case.clone();
     fan_only["obstacles"] = json!([]);

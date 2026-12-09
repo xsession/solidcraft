@@ -882,6 +882,136 @@ impl EnergyState {
         Ok(out)
     }
 
+    /// The fluid mesh's face fluxes (m³/s) of a flow known on the background grid: `flux` gives
+    /// the volume flow through a background face (its centre and area vector) along that area
+    /// vector. A face beside a cell that is not fluid here carries none, whatever `flux` says
+    /// of it, so no air carries heat into a solid.
+    pub fn fluid_flux_from(&self, flux: impl Fn(Vec3, Vec3) -> f64) -> Vec<f64> {
+        let mut fluid = vec![false; self.mesh.cell_count()];
+        for cell in &self.fluid_cells {
+            if let Some(slot) = fluid.get_mut(*cell) {
+                *slot = true;
+            }
+        }
+        let is_fluid = |cell: usize| fluid.get(cell).copied().unwrap_or(false);
+        self.origins
+            .iter()
+            .map(|(face, flipped)| {
+                let Some(f) = self.mesh.faces().get(*face) else { return 0.0 };
+                if !is_fluid(f.owner) || f.neighbour.is_some_and(|q| !is_fluid(q)) {
+                    return 0.0;
+                }
+                let phi = flux(f.center, f.area);
+                if *flipped {
+                    -phi
+                } else {
+                    phi
+                }
+            })
+            .collect()
+    }
+
+    /// Makes `fluid_flux` (m³/s on the fluid mesh's faces) conserve volume cell by cell, by the
+    /// smallest change that does (a pressure-like potential's gradient, weighted by each face's
+    /// area over the distance between its cells): a flow from another solver's cells, such as
+    /// the lattice's, is close to conservative on this grid but not exactly, and what a cell
+    /// takes in without giving out would pile heat up there. Faces that carry no flow keep
+    /// none; boundary faces that carry some are where the potential is zero. Returns the
+    /// largest net flow of a cell before and after, m³/s.
+    pub fn conserve(&self, fluid_flux: &mut [f64]) -> Result<(f64, f64)> {
+        require(self.origins.len() == fluid_flux.len(), "fluid/background face mapping mismatch")?;
+        let cells = self.mesh.cell_count();
+        // The unknown of each fluid cell.
+        let mut slot = vec![usize::MAX; cells];
+        for (i, cell) in self.fluid_cells.iter().enumerate() {
+            if let Some(s) = slot.get_mut(*cell) {
+                *s = i;
+            }
+        }
+        let n = self.fluid_cells.len();
+        if n == 0 {
+            return Ok((0.0, 0.0));
+        }
+        let unknown = |cell: usize| slot.get(cell).copied().filter(|s| *s != usize::MAX);
+        // Each fluid-mesh face: its cells' unknowns (owner, neighbour), its weight, and the
+        // sign that turns its flux into the owner's outflow.
+        let mut links: Vec<Option<(usize, Option<usize>, f64, f64)>> = Vec::with_capacity(fluid_flux.len());
+        for ((face, flipped), phi) in self.origins.iter().zip(fluid_flux.iter()) {
+            let link = self.mesh.faces().get(*face).and_then(|f| {
+                let p = unknown(f.owner)?;
+                let sign = if *flipped { -1.0 } else { 1.0 };
+                let area = f.area.norm();
+                match f.neighbour {
+                    Some(q) => {
+                        let q = unknown(q)?;
+                        let distance = half(&self.mesh, f.owner, f.center, f.area) + half(&self.mesh, f.neighbour?, f.center, f.area);
+                        (distance > 0.0).then_some((p, Some(q), area / distance, sign))
+                    }
+                    // A boundary face the flow crosses: open, the potential is zero outside.
+                    None if *phi != 0.0 => {
+                        let distance = half(&self.mesh, f.owner, f.center, f.area);
+                        (distance > 0.0).then_some((p, None, area / distance, sign))
+                    }
+                    None => None,
+                }
+            });
+            links.push(link);
+        }
+        let net = |flux: &[f64]| {
+            let mut out = vec![0.0; n];
+            for (link, phi) in links.iter().zip(flux) {
+                if let Some((p, q, _, sign)) = link {
+                    out[*p] += sign * phi;
+                    if let Some(q) = q {
+                        out[*q] -= sign * phi;
+                    }
+                }
+            }
+            out
+        };
+        let worst = |net: &[f64]| net.iter().fold(0.0f64, |m, v| m.max(v.abs()));
+        let before = net(fluid_flux);
+        let mut a = CsrBuilder::new(n, n);
+        for (p, q, w, _) in links.iter().flatten() {
+            a.add(*p, *p, *w)?;
+            if let Some(q) = q {
+                a.add(*q, *q, *w)?;
+                a.add(*p, *q, -*w)?;
+                a.add(*q, *p, -*w)?;
+            }
+        }
+        // A cell no face reaches (sealed in by faces without flow) has nothing to correct.
+        let mut reached = vec![false; n];
+        for (p, q, _, _) in links.iter().flatten() {
+            reached[*p] = true;
+            if let Some(q) = q {
+                reached[*q] = true;
+            }
+        }
+        for (cell, reached) in reached.iter().enumerate() {
+            if !reached {
+                a.add(cell, cell, 1.0)?;
+            }
+        }
+        let mut potential = vec![0.0; n];
+        if worst(&before) > 0.0 {
+            // Not converging to the last digit still leaves a flow far nearer conservative.
+            crate::core::conjugate_gradient(
+                &a.build(0.0)?,
+                &before,
+                &mut potential,
+                LinearConfig { max_iterations: 4000, relative_tolerance: 1e-10, ..Default::default() },
+            )?;
+        }
+        for (link, phi) in links.iter().zip(fluid_flux.iter_mut()) {
+            if let Some((p, q, w, sign)) = link {
+                let other = q.map_or(0.0, |q| potential[q]);
+                *phi -= sign * w * (potential[*p] - other);
+            }
+        }
+        Ok((worst(&before), worst(&net(fluid_flux))))
+    }
+
     pub fn steady(&mut self, fluid_flux: &[f64], inflow_k: f64) -> Result<()> {
         let flux = self.capacity_flux(fluid_flux)?;
         let mut rise = self.rise.clone();

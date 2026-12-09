@@ -4,8 +4,10 @@
 //! solver. The case's grid must be of equal cubes. Solids are the grid obstacles and the surface
 //! bodies, taken cell by cell on the lattice; fans, porous blocks, fixed-velocity inlets, the
 //! external fan, pressure openings, slip sides and rotating regions (their solids' surfaces
-//! move; the parts themselves stand) are carried over. Heat, goals, dust, cut cells and the
-//! other finite-volume members are refused: a run never drops what the case asked for.
+//! move; the parts themselves stand) are carried over. Heat is solved after the flow, on the
+//! case's grid, as the finite-volume run solves it (one way: `thermal.buoyancy` is refused).
+//! Goals, dust, cut cells and the other finite-volume members are refused: a run never drops
+//! what the case asked for.
 //!
 //! The fields are written on the case's grid, each cell the mean of its lattice cells, in the
 //! finite-volume run's files and names, so whatever reads those reads these.
@@ -32,6 +34,8 @@ use std::path::Path;
 pub const MAX_LATTICE_CELLS: usize = 1 << 30;
 /// Lattice steps between looks at the fans and the progress.
 const CONTROL_STEPS: usize = 20;
+/// How many times the flow is read back for the mean that carries the heat.
+const FLOW_SAMPLES: usize = 32;
 
 const SIDES: [&str; 6] = ["left", "right", "bottom", "top", "front", "back"];
 
@@ -86,7 +90,7 @@ fn side_axis(side: usize) -> (usize, bool) {
 
 pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, m: &mut RunManifest) -> Result<()> {
     for (present, what) in [
-        (case.thermal.is_some(), "heat transfer (`thermal`)"),
+        (case.thermal.as_ref().is_some_and(|t| t.buoyancy.is_some()), "heat that drives the flow (`thermal.buoyancy`)"),
         (!case.goals.is_empty() || case.goal_control.is_some(), "goals"),
         (case.dust.is_some(), "dust"),
         (case.cut_cells, "cut cells"),
@@ -321,8 +325,8 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
                 && block.inertial_resistance_per_m >= 0.0,
             format!("porous block {} resistances must be finite and non-negative", block.name),
         )?;
-        if block.power_w.is_some() {
-            return Err(unsupported("heat from porous blocks (`power_w`)"));
+        if block.power_w.is_some() && case.thermal.is_none() {
+            return Err(SolverError::InvalidInput(format!("porous block {} gives heat (`power_w`), which needs `thermal`", block.name)));
         }
         blocks(block.min, block.max, &|cell| (cell & 7 == lb::FLUID).then(|| cell | ((pi as u32 + 1) << 8)));
         porous.push([
@@ -553,6 +557,33 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     if !case.skip_initial_frame {
         write(&lattice, 0, m, &mut frames)?;
     }
+    // Heat (one way, as on the processor): after the flow, the steady energy equation is solved
+    // on the case's grid, in the solids and the air, with the air carried by the lattice's flow
+    // through each grid face, averaged over the second half of the run. Set up before the run,
+    // so a heat input that cannot be used is refused before the card works.
+    let mut energy = match &case.thermal {
+        Some(heat) => Some((super::conjugate::EnergyState::new(case, heat)?, heat)),
+        None => None,
+    };
+    // The lattice velocity summed over the samples, and how many.
+    let mut mean_flow: Vec<[f32; 3]> = Vec::new();
+    let mut samples = 0u32;
+    let sample_from = total / 2;
+    let sample_every = ((total - sample_from) / FLOW_SAMPLES).max(CONTROL_STEPS);
+    let mut next_sample = sample_from.max(1);
+    let mut sample = |lattice: &Lattice| -> Result<()> {
+        let moments = lattice.moments()?;
+        if mean_flow.is_empty() {
+            mean_flow = vec![[0.0; 3]; moments.len()];
+        }
+        for (sum, v) in mean_flow.iter_mut().zip(&moments) {
+            sum[0] += v[1];
+            sum[1] += v[2];
+            sum[2] += v[3];
+        }
+        samples += 1;
+        Ok(())
+    };
     let started = std::time::Instant::now();
     let mut step = 0;
     let mut next_frame = frame_every;
@@ -592,6 +623,10 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
                 history.push((step, *flow, *system, fan.pressure_at(*flow)));
             }
         }
+        if energy.is_some() && (step >= next_sample || step == total) {
+            sample(&lattice)?;
+            next_sample = step + sample_every;
+        }
         progress.step(step, step as f64 * scales.dt, &serde_json::Value::Null);
         // No frame just short of the end: the last step's frame stands for it.
         if (step >= next_frame && total - step > frame_every / 2) || step == total {
@@ -604,6 +639,60 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     if !case.results_only {
         io::write_pvd(out.join("flow.pvd"), &frames)?;
         m.files.push("flow.pvd".into());
+    }
+
+    if let Some((state, heat)) = energy.as_mut() {
+        // The run's last step is always sampled, so there is a flow to go by.
+        let scale = scales.speed() / f64::from(samples.max(1));
+        let fluid = |i: usize, j: usize, k: usize| !solid.get(index(i, j, k)).copied().unwrap_or(true);
+        let speed_at = |i: usize, j: usize, k: usize, axis: usize| mean_flow.get(index(i, j, k)).map_or(0.0, |v| f64::from(v[axis]) * scale);
+        // The volume flow (m³/s) through a grid face, along its area vector: the lattice faces
+        // on it, each with the mean of the two lattice cells it lies between (none where either
+        // is solid), or at a side of the domain with its edge cell's own (none at a wall).
+        let through = |centre: Vec3, area: Vec3| -> f64 {
+            let (centre, area) = ([centre.x, centre.y, centre.z], [area.x, area.y, area.z]);
+            let axis = (0..3).fold(0, |best, a| if area[a].abs() > area[best].abs() { a } else { best });
+            let (b, c) = ((axis + 1) % 3, (axis + 2) % 3);
+            let plane = ((centre[axis] / spacing[axis]).round().max(0.0) as usize).min(n[axis]);
+            let span = |t: usize| {
+                let cell = ((centre[t] / hs[t]).floor().max(0.0) as usize).min(d[t] - 1);
+                edge(t, cell)..edge(t, cell + 1)
+            };
+            let mut sum = 0.0;
+            for u in span(b) {
+                for v in span(c) {
+                    let at = |layer: usize| {
+                        let mut ijk = [0; 3];
+                        ijk[axis] = layer;
+                        ijk[b] = u;
+                        ijk[c] = v;
+                        ijk
+                    };
+                    let one = |layer: usize| {
+                        let [i, j, k] = at(layer);
+                        fluid(i, j, k).then(|| speed_at(i, j, k, axis))
+                    };
+                    sum += if plane == 0 || plane == n[axis] {
+                        let side = 2 * axis + usize::from(plane != 0);
+                        let layer = if plane == 0 { 0 } else { n[axis] - 1 };
+                        if sides[side] == 2 { one(layer).unwrap_or(0.0) } else { 0.0 }
+                    } else {
+                        match (one(plane - 1), one(plane)) {
+                            (Some(low), Some(high)) => 0.5 * (low + high),
+                            _ => 0.0,
+                        }
+                    };
+                }
+            }
+            sum * spacing[b] * spacing[c] * area[axis].signum()
+        };
+        let mut flux = state.fluid_flux_from(through);
+        let (before, after) = state.conserve(&mut flux)?;
+        m.metrics.insert("gpu_heat_flow_imbalance_before_m3_per_s".into(), before);
+        m.metrics.insert("gpu_heat_flow_imbalance_m3_per_s".into(), after);
+        state.steady(&flux, heat.inflow_temperature_k)?;
+        state.finish(case, heat, &flux, out, m)?;
+        m.metrics.insert("gpu_heat_flow_samples".into(), f64::from(samples));
     }
 
     // Reports.
@@ -682,6 +771,7 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         "million_cell_updates_per_s": rate,
         "model": "d3q19_regularised_bgk_smagorinsky_guo_forcing_halfway_bounce_back",
         "rotating_regions": "moving_surfaces_of_standing_parts",
+        "heat": case.thermal.as_ref().map(|_| "steady_conjugate_energy_on_the_grid_with_the_lattice_mean_face_flows"),
         "physical_validation": "not_established"
     });
     std::fs::write(out.join("gpu_lattice.json"), serde_json::to_vec_pretty(&report)?)?;

@@ -142,6 +142,8 @@ pub const MOTION_FRAMES: Requirement = Requirement { capability: "motion_frames_
 pub const MULTIGRID_PRESSURE: Requirement = Requirement { capability: "multigrid_pressure_v1", versions: &["0.19.0"] };
 /// The flow run on a graphics card, as a lattice Boltzmann method on a finer lattice (`gpu`).
 pub const GPU_LATTICE: Requirement = Requirement { capability: "gpu_lattice_flow_v1", versions: &["0.19.0"] };
+/// Heat after a flow on the graphics card: the steady energy solve fed the lattice's flow.
+pub const GPU_HEAT: Requirement = Requirement { capability: "gpu_lattice_heat_v1", versions: &["0.19.0"] };
 /// Air no open side of the domain reaches is filled (`mesh.open_sides`).
 pub const CLOSED_AIR_FILL: Requirement = Requirement { capability: "closed_air_fill_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
@@ -293,6 +295,9 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     }
     if case.get("gpu").is_some_and(|gpu| !gpu.is_null()) {
         out.push(GPU_LATTICE);
+        if case.get("thermal").is_some_and(|thermal| !thermal.is_null()) {
+            out.push(GPU_HEAT);
+        }
     }
     if case.pointer("/config/piso_neighbour_update").and_then(Value::as_bool) == Some(true) {
         out.push(PISO_UPDATE);
