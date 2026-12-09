@@ -140,6 +140,8 @@ pub const MOTION_FRAMES: Requirement = Requirement { capability: "motion_frames_
 /// The pressure equation preconditioned by the built-in multigrid cycle
 /// (`config.pressure_preconditioner` `multigrid`).
 pub const MULTIGRID_PRESSURE: Requirement = Requirement { capability: "multigrid_pressure_v1", versions: &["0.19.0"] };
+/// The flow run on a graphics card, as a lattice Boltzmann method on a finer lattice (`gpu`).
+pub const GPU_LATTICE: Requirement = Requirement { capability: "gpu_lattice_flow_v1", versions: &["0.19.0"] };
 /// Air no open side of the domain reaches is filled (`mesh.open_sides`).
 pub const CLOSED_AIR_FILL: Requirement = Requirement { capability: "closed_air_fill_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
@@ -288,6 +290,9 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     }
     if case.pointer("/config/pressure_preconditioner").and_then(Value::as_str) == Some("multigrid") {
         out.push(MULTIGRID_PRESSURE);
+    }
+    if case.get("gpu").is_some_and(|gpu| !gpu.is_null()) {
+        out.push(GPU_LATTICE);
     }
     if case.pointer("/config/piso_neighbour_update").and_then(Value::as_bool) == Some(true) {
         out.push(PISO_UPDATE);
@@ -1255,6 +1260,18 @@ pub(crate) fn validate(case: &Value) -> Result<()> {
         });
         if !known {
             return Err(Error::Invalid("turbulence takes model (laminar, mixing_length, smagorinsky or wale) and its constants only".into()));
+        }
+    }
+    if let Some(gpu) = case.get("gpu").filter(|g| !g.is_null()) {
+        flow_solver(case, "a run on the graphics card")?;
+        let object = gpu.as_object().ok_or_else(|| Error::Invalid("gpu must be an object".into()))?;
+        let known = object.iter().all(|(k, v)| match k.as_str() {
+            "refine" => v.as_u64().is_some_and(|n| (1..=16).contains(&n)),
+            "output_refine" => v.as_u64().is_some_and(|n| n == 1),
+            _ => false,
+        });
+        if !known || object.get("refine").is_none() {
+            return Err(Error::Invalid("gpu takes refine, 1 to 16".into()));
         }
     }
     if let Some(frames) = case.get("motion_frames").filter(|f| !f.is_null()) {

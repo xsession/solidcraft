@@ -1,0 +1,693 @@
+//! `collocated_flow3d` on a graphics card (`gpu_lattice_flow_v1`): the case's `gpu` member runs
+//! the flow as lattice Boltzmann (D3Q19, Smagorinsky large-eddy simulation) on a lattice
+//! `refine` times finer than the case's grid along each axis, instead of the finite-volume
+//! solver. The case's grid must be of equal cubes. Solids are the grid obstacles and the surface
+//! bodies, taken cell by cell on the lattice; fans, porous blocks, fixed-velocity inlets, the
+//! external fan, pressure openings, slip sides and rotating regions (their solids' surfaces
+//! move; the parts themselves stand) are carried over. Heat, goals, dust, cut cells and the
+//! other finite-volume members are refused: a run never drops what the case asked for.
+//!
+//! The fields are written on the case's grid, each cell the mean of its lattice cells, in the
+//! finite-volume run's files and names, so whatever reads those reads these.
+use super::{
+    fan::FanInlet,
+    internal_fan::{curve_pressure, swirl_speed},
+    poly::{CollocatedFlowCase, GpuLattice, PolyMeshSpec, Progress},
+    write_field, RunManifest,
+};
+use crate::{
+    core::Vec3,
+    fvm::{PressureBoundaryType, TurbulenceModel, VelocityBoundaryType},
+    gpu::{
+        self,
+        lattice::{self as lb, FanGpu, Lattice, ProbeGpu, RegionGpu, Setup},
+    },
+    io::{self, DataArray, VtuMesh},
+    require, Result, SolverError,
+};
+use std::path::Path;
+
+/// The most lattice cells a run may ask for, whatever the card: a bound on what a hostile case
+/// can allocate on the host for the cell kinds and the fields read back.
+pub const MAX_LATTICE_CELLS: usize = 1 << 30;
+/// Lattice steps between looks at the fans and the progress.
+const CONTROL_STEPS: usize = 20;
+
+const SIDES: [&str; 6] = ["left", "right", "bottom", "top", "front", "back"];
+
+fn unsupported(what: &str) -> SolverError {
+    SolverError::Unsupported(format!("the graphics-card flow solver does not do {what} yet; run the case without `gpu`"))
+}
+
+struct Scales {
+    /// Lattice cell size (m) and step (s).
+    dx: f64,
+    dt: f64,
+}
+
+impl Scales {
+    fn speed(&self) -> f64 {
+        self.dx / self.dt
+    }
+}
+
+struct FanControl {
+    name: String,
+    unit: [f64; 3],
+    /// Block centre (lattice cells), length along the direction and cross-section (m, m²).
+    centre: [f64; 3],
+    length: f64,
+    area: f64,
+    floor_cells: f64,
+    omega: Option<f64>,
+    pressure_rise: f64,
+    flow: f64,
+    within: bool,
+    history: Vec<(usize, f64, f64)>,
+}
+
+impl FanControl {
+    fn gpu(&self, s: &Scales, density: f64) -> FanGpu {
+        let lattice = (s.dt / s.dx) * (s.dt / s.dx);
+        let push = self.pressure_rise / (density * self.length) * s.dt * s.dt / s.dx;
+        let axial = (self.flow / self.area).max(0.0) / s.speed();
+        FanGpu {
+            axis: [self.unit[0] as f32, self.unit[1] as f32, self.unit[2] as f32, push as f32],
+            centre: [self.centre[0] as f32, self.centre[1] as f32, self.centre[2] as f32, (axial / (self.length / s.dx)) as f32],
+            shape: [(self.pressure_rise / density * lattice) as f32, self.omega.map_or(0.0, |w| w * s.dt) as f32, self.floor_cells as f32, 0.0],
+        }
+    }
+}
+
+/// The side's axis and whether it is the high end.
+fn side_axis(side: usize) -> (usize, bool) {
+    (side / 2, side % 2 == 1)
+}
+
+pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, m: &mut RunManifest) -> Result<()> {
+    for (present, what) in [
+        (case.thermal.is_some(), "heat transfer (`thermal`)"),
+        (!case.goals.is_empty() || case.goal_control.is_some(), "goals"),
+        (case.dust.is_some(), "dust"),
+        (case.cut_cells, "cut cells"),
+        (!case.face_conditions.is_empty(), "conditions on body faces"),
+        (!case.transferred.is_empty(), "transferred boundary conditions"),
+        (case.motion_frames.is_some(), "motion frames"),
+        (case.mesh.coordinates.is_some(), "locally refined grids (`mesh.coordinates`)"),
+        (case.mesh.xy_shear != 0.0, "sheared grids"),
+        (case.rotating_regions.iter().any(|r| !r.parts.is_empty()), "parts turning through the grid"),
+        (
+            case.turbulence.is_some_and(|t| !matches!(t.model, TurbulenceModel::Smagorinsky | TurbulenceModel::Laminar)),
+            "turbulence models other than Smagorinsky",
+        ),
+    ] {
+        if present {
+            return Err(unsupported(what));
+        }
+    }
+    require((1..=16).contains(&settings.refine), "gpu.refine must be 1 to 16")?;
+    require((1..=settings.refine).contains(&settings.output_refine), "gpu.output_refine must be 1 to gpu.refine")?;
+    require(settings.smagorinsky.is_finite() && (0.0..=0.5).contains(&settings.smagorinsky), "gpu.smagorinsky must be 0 to 0.5")?;
+    require(settings.lattice_speed.is_finite() && (0.01..=0.15).contains(&settings.lattice_speed), "gpu.lattice_speed must be 0.01 to 0.15")?;
+    let config = &case.config;
+    require(config.density.is_finite() && config.density > 0.0, "density must be positive")?;
+    require(config.kinematic_viscosity.is_finite() && config.kinematic_viscosity > 0.0, "kinematic viscosity must be positive")?;
+    let d = case.mesh.dimensions;
+    let l = [case.mesh.lengths.x, case.mesh.lengths.y, case.mesh.lengths.z];
+    require(d.iter().all(|n| *n > 0) && l.iter().all(|x| x.is_finite() && *x > 0.0), "positive grid dimensions and lengths required")?;
+    // The lattice: cubes `refine` times smaller than the grid's smallest cell side, as many
+    // along each axis as fill the domain to the nearest whole cube. A grid of cubes gets
+    // `refine` lattice cells per cell; a grid whose cells differ a little between the axes gets
+    // lattice cells that are cubes to within half a cell over the whole domain.
+    let hs = [l[0] / d[0] as f64, l[1] / d[1] as f64, l[2] / d[2] as f64];
+    let h = hs.iter().fold(f64::INFINITY, |m, v| m.min(*v));
+    let r = settings.refine;
+    let n = [0, 1, 2].map(|a| ((l[a] * r as f64 / h).round() as usize).max(1));
+    // The lattice index of the grid's node plane `c` along axis `a`.
+    let edge = |a: usize, c: usize| (c * n[a] + d[a] / 2) / d[a];
+    let cells = n.iter().try_fold(1usize, |p, x| p.checked_mul(*x)).filter(|c| *c <= MAX_LATTICE_CELLS);
+    let cells =
+        cells.ok_or_else(|| SolverError::InvalidInput(format!("the lattice may have at most {MAX_LATTICE_CELLS} cells: lower gpu.refine")))?;
+    let dx = h / r as f64;
+    // The lattice cells' true sides, for areas and positions.
+    let spacing = [l[0] / n[0] as f64, l[1] / n[1] as f64, l[2] / n[2] as f64];
+    let index = |i: usize, j: usize, k: usize| (k * n[1] + j) * n[0] + i;
+
+    // Solids: grid obstacles, then surface bodies, cell by cell on the lattice.
+    let mut solid = vec![false; cells];
+    let fill = |solid: &mut [bool], min: [usize; 3], max: [usize; 3]| {
+        for k in edge(2, min[2])..edge(2, max[2]) {
+            for j in edge(1, min[1])..edge(1, max[1]) {
+                for i in edge(0, min[0])..edge(0, max[0]) {
+                    if let Some(slot) = solid.get_mut(index(i, j, k)) {
+                        *slot = true;
+                    }
+                }
+            }
+        }
+    };
+    let inside = |min: [usize; 3], max: [usize; 3]| (0..3).all(|a| min[a] < max[a] && max[a] <= d[a]);
+    for obstacle in &case.obstacles {
+        require(inside(obstacle.min, obstacle.max), "obstacle bounds must be nonempty grid cell indices within dimensions")?;
+        fill(&mut solid, obstacle.min, obstacle.max);
+    }
+    let fine = PolyMeshSpec { dimensions: n, lengths: case.mesh.lengths, xy_shear: 0.0, coordinates: None, open_sides: vec![] };
+    for body in &case.bodies {
+        for (slot, inside) in solid.iter_mut().zip(body.voxelize(&fine)?) {
+            *slot |= inside;
+        }
+    }
+
+    // The sides: walls unless the case says otherwise.
+    let side_of = |name: &str| SIDES.iter().position(|s| *s == name);
+    let mut sides = [0u32; 6];
+    let mut inlets = [[0.0f64; 3]; lb::INLETS];
+    let mut side_inlet: [Option<usize>; 6] = [None; 6];
+    let mut side_open = [false; 6];
+    let mut next_inlet = 0;
+    let mut pressure: Option<f64> = None;
+    for b in &case.velocity_boundaries {
+        let Some(side) = side_of(&b.patch) else {
+            // A solid's own patch: only the stationary wall it already is.
+            require(
+                b.kind == VelocityBoundaryType::FixedValue && b.value == Vec3::ZERO,
+                "obstacle velocity boundaries must be stationary no-slip walls",
+            )?;
+            continue;
+        };
+        match b.kind {
+            VelocityBoundaryType::Slip => sides[side] = 1,
+            VelocityBoundaryType::ZeroGradient => side_open[side] = true,
+            VelocityBoundaryType::FixedValue if b.value == Vec3::ZERO => {}
+            VelocityBoundaryType::FixedValue => {
+                require(next_inlet < lb::INLETS - 1, "at most 7 inlets are supported on the graphics card")?;
+                inlets[next_inlet] = [b.value.x, b.value.y, b.value.z];
+                side_inlet[side] = Some(next_inlet);
+                next_inlet += 1;
+            }
+        }
+    }
+    for b in &case.pressure_boundaries {
+        let Some(side) = side_of(&b.patch) else { continue };
+        if b.kind == PressureBoundaryType::FixedValue {
+            require(pressure.is_none_or(|p| p == b.value), "the graphics-card flow solver takes one fixed pressure for all openings")?;
+            pressure = Some(b.value);
+            side_open[side] = true;
+        }
+    }
+    // The external fan owns its side's velocity.
+    let mut external: Option<(usize, usize, &FanInlet)> = None;
+    if let Some(fan) = &case.fan {
+        let side = side_of(&fan.patch).ok_or_else(|| SolverError::InvalidInput("the fan's patch must be a side of the domain".into()))?;
+        require(next_inlet < lb::INLETS - 1, "at most 7 inlets are supported on the graphics card")?;
+        side_inlet[side] = Some(next_inlet);
+        side_open[side] = false;
+        external = Some((side, next_inlet, fan));
+        next_inlet += 1;
+    }
+
+    // Reference speed, and from it the step.
+    let extent = |min: [usize; 3], max: [usize; 3], a: usize| (max[a] - min[a]) as f64 * hs[a];
+    let mut fastest = [case.initial_velocity.x, case.initial_velocity.y, case.initial_velocity.z].iter().fold(0.0f64, |m, v| m.max(v.abs()));
+    for v in inlets.iter().take(next_inlet) {
+        fastest = fastest.max((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt());
+    }
+    for fan in &case.internal_fans {
+        require(inside(fan.min, fan.max), format!("internal fan {} must be a nonempty block of grid cells", fan.name))?;
+        let axis = fan.direction.axis();
+        let area: f64 = (0..3).filter(|a| *a != axis).map(|a| extent(fan.min, fan.max, a)).product();
+        let free = fan.curve.last().map_or(0.0, |p| p.volume_flow_m3_per_s);
+        fastest = fastest.max(1.5 * free / area);
+    }
+    if let Some((side, _, fan)) = external {
+        let (axis, _) = side_axis(side);
+        let area: f64 = (0..3).filter(|a| *a != axis).map(|a| l[a]).product();
+        fastest = fastest.max(1.5 * fan.curve.last().map_or(0.0, |p| p.volume_flow_m3_per_s) / area);
+    }
+    for region in &case.rotating_regions {
+        require(inside(region.min, region.max), format!("rotating region {} must be a nonempty block of grid cells", region.name))?;
+        let reach = region.radii.map_or_else(|| (0..3).map(|a| extent(region.min, region.max, a)).fold(0.0, f64::max), |r| r[1]);
+        fastest = fastest.max(region.rpm.abs() * std::f64::consts::TAU / 60.0 * reach);
+    }
+    let reference = match settings.reference_speed_m_per_s {
+        Some(v) => {
+            require(v.is_finite() && v > 0.0, "gpu.reference_speed_m_per_s must be positive")?;
+            v
+        }
+        None => (1.5 * fastest).max(0.1),
+    };
+    let scales = Scales { dx, dt: settings.lattice_speed * dx / reference };
+    let duration = match settings.duration_s {
+        Some(t) => t,
+        None => config.dt * case.output.steps as f64,
+    };
+    require(duration.is_finite() && duration > 0.0, "the time to simulate must be positive")?;
+    let total = (duration / scales.dt).ceil();
+    require(total <= 5e7, "the run would take more than 50 million lattice steps: lower gpu.refine or the time to simulate")?;
+    let total = total as usize;
+    let tau = 0.5 + 3.0 * config.kinematic_viscosity * scales.dt / (dx * dx);
+
+    // Each lattice cell.
+    let mut info = vec![lb::cell(lb::FLUID, 0, 0, 0, 0); cells];
+    for (slot, solid) in info.iter_mut().zip(&solid) {
+        if *solid {
+            *slot = lb::cell(lb::SOLID, 0, 0, 0, 0);
+        }
+    }
+    let mut blocks = |min: [usize; 3], max: [usize; 3], mark: &dyn Fn(u32) -> Option<u32>| -> usize {
+        let mut marked = 0;
+        for k in edge(2, min[2])..edge(2, max[2]) {
+            for j in edge(1, min[1])..edge(1, max[1]) {
+                for i in edge(0, min[0])..edge(0, max[0]) {
+                    if let Some(slot) = info.get_mut(index(i, j, k)) {
+                        if let Some(next) = mark(*slot) {
+                            *slot = next;
+                            marked += 1;
+                        }
+                    }
+                }
+            }
+        }
+        marked
+    };
+    require(case.internal_fans.len() <= lb::MAX_FANS.min(super::internal_fan::MAX_INTERNAL_FANS), "at most 16 internal fans are supported")?;
+    let mut fans = Vec::new();
+    let mut probes = Vec::new();
+    for (fi, fan) in case.internal_fans.iter().enumerate() {
+        require(
+            (2..=64).contains(&fan.curve.len()) && fan.relaxation.is_finite() && fan.relaxation > 0.0 && fan.relaxation <= 1.0,
+            format!("internal fan {} needs 2..64 curve points and a relaxation in (0, 1]", fan.name),
+        )?;
+        require(
+            fan.rpm.is_none_or(|rpm| rpm.is_finite() && rpm != 0.0 && rpm.abs() <= super::internal_fan::MAX_FAN_RPM),
+            format!("internal fan {} speed must be a non-zero rpm", fan.name),
+        )?;
+        let expected: usize = (0..3).map(|a| edge(a, fan.max[a]) - edge(a, fan.min[a])).product();
+        let marked = blocks(fan.min, fan.max, &|cell| (cell & 7 == lb::FLUID).then(|| cell | ((fi as u32 + 1) << 3)));
+        require(marked == expected, format!("internal fan {} covers solid cells; its cells must be fluid", fan.name))?;
+        let axis = fan.direction.axis();
+        let unit = fan.direction.unit();
+        let length = extent(fan.min, fan.max, axis);
+        let area: f64 = (0..3).filter(|a| *a != axis).map(|a| extent(fan.min, fan.max, a)).product();
+        let half = (0..3).filter(|a| *a != axis).map(|a| 0.5 * extent(fan.min, fan.max, a)).fold(f64::INFINITY, f64::min);
+        let mid = 0.5 * (fan.curve.first().map_or(0.0, |p| p.volume_flow_m3_per_s) + fan.curve.last().map_or(0.0, |p| p.volume_flow_m3_per_s));
+        fans.push(FanControl {
+            name: fan.name.clone(),
+            unit: [unit.x, unit.y, unit.z],
+            centre: [0, 1, 2].map(|a| 0.5 * (edge(a, fan.min[a]) + edge(a, fan.max[a])) as f64),
+            length,
+            area,
+            floor_cells: 0.25 * half / dx,
+            omega: fan.rpm.map(|rpm| rpm * std::f64::consts::TAU / 60.0),
+            pressure_rise: curve_pressure(&fan.curve, mid).0,
+            flow: 0.0,
+            within: false,
+            history: Vec::new(),
+        });
+        probes.push(ProbeGpu {
+            lo: [edge(0, fan.min[0]) as u32, edge(1, fan.min[1]) as u32, edge(2, fan.min[2]) as u32, 0],
+            hi: [edge(0, fan.max[0]) as u32, edge(1, fan.max[1]) as u32, edge(2, fan.max[2]) as u32, 0],
+            dir: [unit.x as f32, unit.y as f32, unit.z as f32, 0.0],
+        });
+    }
+    require(case.porous_blocks.len() <= lb::MAX_POROUS, "at most 31 porous blocks are supported on the graphics card")?;
+    let mut porous = Vec::new();
+    for (pi, block) in case.porous_blocks.iter().enumerate() {
+        require(inside(block.min, block.max), format!("porous block {} must be a nonempty block of grid cells", block.name))?;
+        require(
+            block.viscous_resistance_per_m2.is_finite()
+                && block.viscous_resistance_per_m2 >= 0.0
+                && block.inertial_resistance_per_m.is_finite()
+                && block.inertial_resistance_per_m >= 0.0,
+            format!("porous block {} resistances must be finite and non-negative", block.name),
+        )?;
+        if block.power_w.is_some() {
+            return Err(unsupported("heat from porous blocks (`power_w`)"));
+        }
+        blocks(block.min, block.max, &|cell| (cell & 7 == lb::FLUID).then(|| cell | ((pi as u32 + 1) << 8)));
+        porous.push([
+            (config.kinematic_viscosity * block.viscous_resistance_per_m2 * scales.dt) as f32,
+            (0.5 * block.inertial_resistance_per_m * dx) as f32,
+        ]);
+    }
+    require(case.rotating_regions.len() <= lb::MAX_REGIONS, "at most 3 rotating regions are supported on the graphics card")?;
+    let mut regions = Vec::new();
+    for (ri, region) in case.rotating_regions.iter().enumerate() {
+        let axis = region.axis;
+        let norm = axis.norm();
+        require(norm.is_finite() && norm > 0.0 && region.rpm.is_finite(), format!("rotating region {} needs an axis and a speed", region.name))?;
+        blocks(region.min, region.max, &|cell| (cell & 7 == lb::SOLID).then(|| cell | ((ri as u32 + 1) << 16)));
+        let radii = region.radii.unwrap_or([0.0, 0.0]);
+        regions.push(RegionGpu {
+            point: [(region.axis_point.x / spacing[0]) as f32, (region.axis_point.y / spacing[1]) as f32, (region.axis_point.z / spacing[2]) as f32, 0.0],
+            axis: [
+                (axis.x / norm) as f32,
+                (axis.y / norm) as f32,
+                (axis.z / norm) as f32,
+                (region.rpm * std::f64::consts::TAU / 60.0 * scales.dt) as f32,
+            ],
+            radii: [(radii[0] / dx) as f32, (radii[1] / dx) as f32, if region.radii.is_some() { 1.0 } else { 0.0 }, 0.0],
+        });
+    }
+    // The open and inlet sides' edge cells.
+    let mut inlet_cells = [0usize; 6];
+    for side in 0..6 {
+        let kind = match (side_inlet[side], side_open[side]) {
+            (Some(inlet), _) => lb::cell(lb::VELOCITY, 0, 0, inlet, 0),
+            (None, true) => lb::cell(lb::PRESSURE, 0, 0, 0, 0),
+            (None, false) => continue,
+        };
+        sides[side] = 2;
+        let (axis, high) = side_axis(side);
+        let layer = if high { n[axis] - 1 } else { 0 };
+        let (a, b) = ((axis + 1) % 3, (axis + 2) % 3);
+        for u in 0..n[a] {
+            for v in 0..n[b] {
+                let mut at = [0usize; 3];
+                at[axis] = layer;
+                at[a] = u;
+                at[b] = v;
+                if let Some(slot) = info.get_mut(index(at[0], at[1], at[2])).filter(|slot| **slot & 7 == lb::FLUID) {
+                    *slot = kind;
+                    inlet_cells[side] += 1;
+                }
+            }
+        }
+    }
+    // The external fan: its inlet layer's mean density tells the pressure it works against.
+    let mut fan_state = None;
+    if let Some((side, inlet, fan)) = external {
+        fan.validate()?;
+        require(inlet_cells[side] > 0, "the fan's side is all solid")?;
+        let (axis, high) = side_axis(side);
+        let mut lo = [0u32; 4];
+        let mut hi = [n[0] as u32, n[1] as u32, n[2] as u32, 1];
+        // The layer beside the inlet's own cells, which hold the density the flow gives them.
+        let layer = if high { n[axis].saturating_sub(2) } else { 1.min(n[axis] - 1) } as u32;
+        lo[axis] = layer;
+        hi[axis] = layer + 1;
+        probes.push(ProbeGpu { lo, hi, dir: [0.0; 4] });
+        let mid = 0.5 * (fan.curve.first().map_or(0.0, |p| p.volume_flow_m3_per_s) + fan.curve.last().map_or(0.0, |p| p.volume_flow_m3_per_s));
+        let flow = fan.initial_volume_flow_m3_per_s.unwrap_or(mid);
+        let area = inlet_cells[side] as f64 * (0..3).filter(|a| *a != axis).map(|a| spacing[a]).product::<f64>();
+        let mut inward = [0.0; 3];
+        inward[axis] = if high { -1.0 } else { 1.0 };
+        fan_state = Some((inlet, fan, area, inward, flow, 0.0f64, Vec::<(usize, f64, f64, f64)>::new()));
+        inlets[inlet] = inward.map(|c| c * flow / area);
+    }
+    let to_lattice = |v: [f64; 3]| [(v[0] / scales.speed()) as f32, (v[1] / scales.speed()) as f32, (v[2] / scales.speed()) as f32, 0.0];
+    let mut inlet_values = [[0.0f32; 4]; lb::INLETS];
+    for (slot, v) in inlet_values.iter_mut().zip(&inlets) {
+        *slot = to_lattice(*v);
+    }
+    inlet_values[lb::INLETS - 1] = to_lattice([case.initial_velocity.x, case.initial_velocity.y, case.initial_velocity.z]);
+    let kinematic = (scales.dt / dx) * (scales.dt / dx);
+    let pressure_density = 1.0 + 3.0 * pressure.unwrap_or(0.0) * kinematic;
+    let setup = Setup {
+        size: n,
+        info,
+        tau: tau as f32,
+        smagorinsky: settings.smagorinsky as f32,
+        pressure_density: pressure_density as f32,
+        gravity: [
+            (case.acceleration.x * scales.dt * scales.dt / dx) as f32,
+            (case.acceleration.y * scales.dt * scales.dt / dx) as f32,
+            (case.acceleration.z * scales.dt * scales.dt / dx) as f32,
+        ],
+        sides,
+        fans: fans.iter().map(|f| f.gpu(&scales, config.density)).collect(),
+        porous,
+        regions,
+        inlets: inlet_values,
+        probes,
+    };
+    let card = gpu::open(settings.device.as_deref())?;
+    let mut lattice = Lattice::new(&card, &setup)?;
+    drop(setup);
+    // The card's name is in `gpu_lattice.json`; the backend is a fixed word a reader can check.
+    m.backend = "native_rust_wgpu_gpu".into();
+
+    // The grid the fields are written on: the case's cells, each split `output_refine` times
+    // along each axis, that are at least half fluid.
+    let o = settings.output_refine;
+    let e = [d[0] * o, d[1] * o, d[2] * o];
+    let he = [l[0] / e[0] as f64, l[1] / e[1] as f64, l[2] / e[2] as f64];
+    // The written cell a lattice cell's centre lies in.
+    let written = |i: usize, j: usize, k: usize| {
+        let along = |a: usize, at: usize| ((2 * at + 1) * e[a] / (2 * n[a])).min(e[a] - 1);
+        (along(2, k) * e[1] + along(1, j)) * e[0] + along(0, i)
+    };
+    let mut lattice_cells = vec![0u32; e[0] * e[1] * e[2]];
+    let mut fluid_fraction = vec![0u32; e[0] * e[1] * e[2]];
+    for k in 0..n[2] {
+        for j in 0..n[1] {
+            for i in 0..n[0] {
+                let to = written(i, j, k);
+                if let Some(slot) = lattice_cells.get_mut(to) {
+                    *slot += 1;
+                }
+                if !solid.get(index(i, j, k)).copied().unwrap_or(true) {
+                    if let Some(slot) = fluid_fraction.get_mut(to) {
+                        *slot += 1;
+                    }
+                }
+            }
+        }
+    }
+    // Kept: at least half of its lattice cells are fluid (and it has some).
+    let half_fluid = |i: usize| match (fluid_fraction.get(i), lattice_cells.get(i)) {
+        (Some(fluid), Some(all)) => *fluid > 0 && *fluid * 2 >= *all,
+        _ => false,
+    };
+    let kept: Vec<usize> = (0..fluid_fraction.len()).filter(|i| half_fluid(*i)).collect();
+    require(!kept.is_empty(), "the solids leave no fluid cell")?;
+    let full = VtuMesh::box_cells(e, case.mesh.lengths, 0.0)?;
+    let export = VtuMesh { points: full.points, cells: kept.iter().filter_map(|i| full.cells.get(*i).cloned()).collect() };
+    let frame = |lattice: &Lattice| -> Result<Vec<DataArray>> {
+        let moments = lattice.moments()?;
+        let mut sums = vec![[0.0f64; 4]; e[0] * e[1] * e[2]];
+        for k in 0..n[2] {
+            for j in 0..n[1] {
+                for i in 0..n[0] {
+                    let at = index(i, j, k);
+                    if solid.get(at).copied().unwrap_or(true) {
+                        continue;
+                    }
+                    if let (Some(v), Some(sum)) = (moments.get(at), sums.get_mut(written(i, j, k))) {
+                        for c in 0..4 {
+                            sum[c] += f64::from(v[c]);
+                        }
+                    }
+                }
+            }
+        }
+        let mean = |i: usize| -> [f64; 4] {
+            let count = f64::from(fluid_fraction.get(i).copied().unwrap_or(0)).max(1.0);
+            sums.get(i).map_or([1.0, 0.0, 0.0, 0.0], |s| s.map(|v| v / count))
+        };
+        let speed = scales.speed();
+        let velocity_at = |i: usize| {
+            let v = mean(i);
+            Vec3::new(v[1] * speed, v[2] * speed, v[3] * speed)
+        };
+        require(
+            kept.iter().all(|i| mean(*i).iter().all(|v| v.is_finite())),
+            "the flow diverged on the lattice: lower gpu.lattice_speed or raise gpu.refine",
+        )
+        .map_err(|e| SolverError::NumericalFailure(e.to_string()))?;
+        let velocity: Vec<Vec3> = kept.iter().map(|i| velocity_at(*i)).collect();
+        let pressure: Vec<f64> = kept.iter().map(|i| (mean(*i)[0] - 1.0) / 3.0 * speed * speed).collect();
+        // Vorticity and Q from differences between neighbouring kept cells (one-sided at solids).
+        let is_kept = half_fluid;
+        let mut vorticity = Vec::with_capacity(kept.len());
+        let mut q = Vec::with_capacity(kept.len());
+        for &i in &kept {
+            let at = [i % e[0], (i / e[0]) % e[1], i / (e[0] * e[1])];
+            let here = velocity_at(i);
+            let mut g = [[0.0f64; 3]; 3];
+            for (axis, stride) in [1, e[0], e[0] * e[1]].into_iter().enumerate() {
+                let low = (at[axis] > 0).then(|| i - stride).filter(|c| is_kept(*c));
+                let high = (at[axis] + 1 < e[axis]).then(|| i + stride).filter(|c| is_kept(*c));
+                let (a, b, span) = match (low, high) {
+                    (Some(a), Some(b)) => (velocity_at(a), velocity_at(b), 2.0 * he[axis]),
+                    (Some(a), None) => (velocity_at(a), here, he[axis]),
+                    (None, Some(b)) => (here, velocity_at(b), he[axis]),
+                    (None, None) => continue,
+                };
+                let dv = (b - a) * (1.0 / span);
+                // g[c][axis] = d u_c / d x_axis
+                g[0][axis] = dv.x;
+                g[1][axis] = dv.y;
+                g[2][axis] = dv.z;
+            }
+            vorticity.push(Vec3::new(g[2][1] - g[1][2], g[0][2] - g[2][0], g[1][0] - g[0][1]));
+            let mut second = 0.0;
+            for (a, row) in g.iter().enumerate() {
+                for (b, value) in row.iter().enumerate() {
+                    second += value * g[b][a];
+                }
+            }
+            q.push(-0.5 * second);
+        }
+        Ok(vec![
+            DataArray::vector("velocity_m_per_s", velocity),
+            DataArray::scalar("kinematic_pressure_m2_per_s2", pressure),
+            DataArray::vector("vorticity_per_s", vorticity),
+            DataArray::scalar("Q_per_s2", q),
+        ])
+    };
+
+    // The run: frames at the case's output steps, as times.
+    let frame_every = (case.output.output_interval.max(1) as f64 * duration / case.output.steps.max(1) as f64 / scales.dt).round().max(1.0) as usize;
+    let mut progress = Progress::new(out, total);
+    let mut frames = Vec::new();
+    let write = |lattice: &Lattice, step: usize, m: &mut RunManifest, frames: &mut Vec<(f64, String)>| -> Result<()> {
+        if case.results_only {
+            return Ok(());
+        }
+        let file = format!("flow_{step:06}.vtu");
+        write_field(out, m, &file, &export, vec![], frame(lattice)?)?;
+        frames.push((step as f64 * scales.dt, file));
+        Ok(())
+    };
+    if !case.skip_initial_frame {
+        write(&lattice, 0, m, &mut frames)?;
+    }
+    let started = std::time::Instant::now();
+    let mut step = 0;
+    let mut next_frame = frame_every;
+    while step < total {
+        let batch = CONTROL_STEPS.min(total - step).min(next_frame.saturating_sub(step).max(1));
+        lattice.advance(batch)?;
+        step += batch;
+        let sums = lattice.probe()?;
+        require(
+            sums.iter().all(|s| s.iter().all(|v| v.is_finite())),
+            "the flow diverged on the lattice: lower gpu.lattice_speed or raise gpu.refine",
+        )
+        .map_err(|e| SolverError::NumericalFailure(e.to_string()))?;
+        for ((fan, control), sum) in case.internal_fans.iter().zip(fans.iter_mut()).zip(&sums) {
+            let mean = if sum[3] > 0.0 { f64::from(sum[0]) / f64::from(sum[3]) } else { 0.0 };
+            control.flow = mean * scales.speed() * control.area;
+            let (target, within) = curve_pressure(&fan.curve, control.flow);
+            control.within = within;
+            control.pressure_rise += fan.relaxation * (target - control.pressure_rise);
+            if control.history.len() < 4096 && (step / CONTROL_STEPS).is_multiple_of(10) {
+                control.history.push((step, control.flow, control.pressure_rise));
+            }
+        }
+        if !fans.is_empty() {
+            let values: Vec<FanGpu> = fans.iter().map(|f| f.gpu(&scales, config.density)).collect();
+            lattice.set_fans(&values);
+        }
+        if let (Some((inlet, fan, area, inward, flow, system, history)), Some(sum)) = (fan_state.as_mut(), sums.last()) {
+            let density = if sum[3] > 0.0 { f64::from(sum[0]) / f64::from(sum[3]) } else { pressure_density };
+            // What the fan works against: the pressure just inside it over the openings'.
+            *system = (density - pressure_density) / 3.0 * scales.speed() * scales.speed() * config.density;
+            let (target, _) = fan.flow_at(system.max(0.0));
+            *flow += 0.05 * fan.relaxation * (target - *flow);
+            inlet_values[*inlet] = to_lattice(inward.map(|c| c * *flow / *area));
+            lattice.set_inlets(&inlet_values);
+            if history.len() < 4096 && (step / CONTROL_STEPS).is_multiple_of(10) {
+                history.push((step, *flow, *system, fan.pressure_at(*flow)));
+            }
+        }
+        progress.step(step, step as f64 * scales.dt, &serde_json::Value::Null);
+        // No frame just short of the end: the last step's frame stands for it.
+        if (step >= next_frame && total - step > frame_every / 2) || step == total {
+            write(&lattice, step, m, &mut frames)?;
+            next_frame = step + frame_every;
+        }
+    }
+    let wall = started.elapsed().as_secs_f64();
+    progress.finish();
+    if !case.results_only {
+        io::write_pvd(out.join("flow.pvd"), &frames)?;
+        m.files.push("flow.pvd".into());
+    }
+
+    // Reports.
+    if !fans.is_empty() {
+        let rows: Vec<_> = case
+            .internal_fans
+            .iter()
+            .zip(&fans)
+            .map(|(fan, control)| {
+                let mid_radius = 0.5 * control.floor_cells * dx * 4.0;
+                let swirl = control.omega.map(|w| swirl_speed(control.pressure_rise, config.density, w.abs(), mid_radius));
+                m.metrics.insert(format!("internal_fan_{}_volume_flow_m3_per_s", fan.name), control.flow);
+                m.metrics.insert(format!("internal_fan_{}_pressure_rise_pa", fan.name), control.pressure_rise);
+                serde_json::json!({
+                    "name": control.name,
+                    "rpm": fan.rpm,
+                    "swirl_m_per_s_at_mid_radius": swirl,
+                    "direction": fan.direction,
+                    "length_m": control.length,
+                    "area_m2": control.area,
+                    "volume_flow_m3_per_s": control.flow,
+                    "mean_speed_m_per_s": control.flow / control.area,
+                    "pressure_rise_pa": control.pressure_rise,
+                    "curve_pressure_rise_pa": curve_pressure(&fan.curve, control.flow).0,
+                    "within_curve_range": control.within,
+                    "curve": fan.curve,
+                    "samples": control.history.iter().map(|(step, flow, rise)| serde_json::json!({"step": step, "volume_flow_m3_per_s": flow, "pressure_rise_pa": rise})).collect::<Vec<_>>(),
+                })
+            })
+            .collect();
+        let report = serde_json::json!({
+            "schema": "cfd-solvers-rs/internal-fans/1",
+            "model": "actuator_block_pressure_rise_from_curve_with_euler_swirl",
+            "fans": rows,
+            "extrapolation": "refused_clamped_to_curve_range",
+            "physical_validation": "not_established"
+        });
+        std::fs::write(out.join("internal_fans.json"), serde_json::to_vec_pretty(&report)?)?;
+        m.files.push("internal_fans.json".into());
+    }
+    if let Some((_, fan, area, _, flow, system, history)) = &fan_state {
+        let curve = fan.pressure_at(*flow);
+        let report = serde_json::json!({
+            "schema": "cfd-solvers-rs/fan-operating-point/1",
+            "patch": fan.patch,
+            "area_m2": area,
+            "volume_flow_m3_per_s": flow,
+            "system_pressure_rise_pa": system,
+            "curve_pressure_rise_pa": curve,
+            "relative_operating_point_mismatch": (system - curve).abs() / curve.abs().max(1e-12),
+            "samples": history.iter().map(|(step, flow, system, curve)| serde_json::json!({"step": step, "volume_flow_m3_per_s": flow, "system_pressure_rise_pa": system, "curve_pressure_rise_pa": curve})).collect::<Vec<_>>(),
+        });
+        std::fs::write(out.join("fan_operating_point.json"), serde_json::to_vec_pretty(&report)?)?;
+        m.files.push("fan_operating_point.json".into());
+        m.metrics.insert("fan_volume_flow_m3_per_s".into(), *flow);
+        m.metrics.insert("fan_system_pressure_rise_pa".into(), *system);
+        m.metrics.insert("fan_curve_pressure_rise_pa".into(), curve);
+    }
+    let rate = lattice.cells() as f64 * total as f64 / wall.max(1e-9) / 1e6;
+    let report = serde_json::json!({
+        "schema": "cfd-solvers-rs/gpu-lattice/1",
+        "device": card.name,
+        "lattice": n,
+        "cells": lattice.cells(),
+        "memory_bytes": lb::bytes_for(lattice.cells()),
+        "cell_size_m": dx,
+        "time_step_s": scales.dt,
+        "steps": total,
+        "time_s": total as f64 * scales.dt,
+        "relaxation_time": tau,
+        "reference_speed_m_per_s": reference,
+        "output_grid": e,
+        "lattice_speed": settings.lattice_speed,
+        "smagorinsky": settings.smagorinsky,
+        "wall_s": wall,
+        "million_cell_updates_per_s": rate,
+        "model": "d3q19_regularised_bgk_smagorinsky_guo_forcing_halfway_bounce_back",
+        "rotating_regions": "moving_surfaces_of_standing_parts",
+        "physical_validation": "not_established"
+    });
+    std::fs::write(out.join("gpu_lattice.json"), serde_json::to_vec_pretty(&report)?)?;
+    m.files.push("gpu_lattice.json".into());
+    m.metrics.insert("gpu_lattice_cells".into(), lattice.cells() as f64);
+    m.metrics.insert("gpu_lattice_steps".into(), total as f64);
+    m.metrics.insert("gpu_million_cell_updates_per_s".into(), rate);
+    Ok(())
+}

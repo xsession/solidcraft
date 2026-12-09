@@ -2,6 +2,25 @@
 
 ## Unreleased
 
+- `gpu_lattice_flow_v1`, cargo feature `gpu`, optional `gpu` on `collocated_flow3d`: the flow runs
+  on a graphics card instead of the finite-volume solver, as a lattice Boltzmann method on a
+  lattice `gpu.refine` (1 to 16) times finer than the case's grid along each axis: D3Q19, a
+  regularised collision with a Smagorinsky eddy viscosity, forces by Guo's scheme, halfway
+  bounce-back at solids (moving where a solid turns with a rotating region), slip sides
+  mirrored, and inlets and openings completed from the cell inward. Obstacles, surface bodies,
+  the fan on a side, internal fans with their curves and swirl, porous blocks and rotating
+  regions are taken from the case. The card is reached through Vulkan (wgpu); `gpu.device` or
+  the environment's `CFD_SOLVE_GPU` names it, else the discrete card with the most memory is
+  used. The same field files are written, on the case's grid or `gpu.output_refine` times
+  finer, with `gpu_lattice.json` (lattice, step, relaxation time, speed in million cell updates
+  a second). Heat, goals, dust, cut cells, face conditions, locally refined grids and parts
+  moving through the grid are refused by name. The lattice is cubes `refine` times smaller
+  than the grid's smallest cell side, laid over the domain by position, so the grid's cells need
+  not be cubes; it must be uniform along each axis. On a Tesla V100
+  a 1.8 million cell lattice runs at about 630 million cell updates a second. Developed channel
+  flow matches the parabola and its pressure fall within 3 % and 6 %; no other physical
+  validation is established.
+
 - `internal_fan_swirl_v1`, `internal_fans[].rpm`: an internal fan given its speed also turns
   the air it moves, the way it turns. By Euler's turbomachine relation the swirl it leaves at
   radius r is Δp / (ρ ω r), at most the blade speed ω r, given over the block's length to the

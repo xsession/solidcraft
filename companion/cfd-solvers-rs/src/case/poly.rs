@@ -209,6 +209,38 @@ pub struct GridObstacle {
     pub max: [usize; 3],
 }
 
+/// How the flow runs on the graphics card.
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq)]
+#[serde(default, deny_unknown_fields)]
+pub struct GpuLattice {
+    /// Lattice cells per grid cell along each axis, 1 to 16.
+    pub refine: usize,
+    /// Part of the card's name (any case); the environment's `CFD_SOLVE_GPU` overrides it.
+    /// Absent: the discrete card with the most memory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// The Smagorinsky constant of the eddy viscosity.
+    pub smagorinsky: f64,
+    /// The lattice speed the fastest air should have, in cells per step: 0.05 to 0.15. Lower is
+    /// more accurate (less compressible) and takes more steps.
+    pub lattice_speed: f64,
+    /// The fastest air expected, m/s. Absent: estimated from the inlets, fans and rotors.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reference_speed_m_per_s: Option<f64>,
+    /// The time to simulate, s. Absent: the case's `config.dt` times `output.steps`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub duration_s: Option<f64>,
+    /// Cells of the written fields per grid cell along each axis: 1 writes them on the case's
+    /// grid, more writes finer fields. At most `refine`.
+    pub output_refine: usize,
+}
+
+impl Default for GpuLattice {
+    fn default() -> Self {
+        Self { refine: 1, device: None, smagorinsky: 0.16, lattice_speed: 0.08, reference_speed_m_per_s: None, duration_s: None, output_refine: 1 }
+    }
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 #[serde(default, deny_unknown_fields)]
 pub struct CollocatedFlowCase {
@@ -278,6 +310,10 @@ pub struct CollocatedFlowCase {
     /// A compact series of frames for playback, `flow_motion.json` (`motion_frames_v1`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub motion_frames: Option<super::motion::MotionFrames>,
+    /// Run the flow on a graphics card as lattice Boltzmann (`gpu_lattice_flow_v1`), in a
+    /// build with the `gpu` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<GpuLattice>,
 }
 
 /// Values for each background-grid face of one exterior patch, taken from another run
@@ -395,6 +431,7 @@ impl Default for CollocatedFlowCase {
             skip_initial_frame: false,
             turbulence: None,
             motion_frames: None,
+            gpu: None,
         }
     }
 }
@@ -541,7 +578,7 @@ fn series_until(
 /// beside the results. It is written at most four times a second, each time whole (written
 /// aside, then renamed over the old one, so a reader never sees half of it), and removed when
 /// the run finishes: it is no result.
-struct Progress {
+pub(super) struct Progress {
     path: std::path::PathBuf,
     steps: usize,
     started: std::time::Instant,
@@ -551,7 +588,7 @@ struct Progress {
 impl Progress {
     const FILE: &'static str = "progress.json";
 
-    fn new(out: &Path, steps: usize) -> Self {
+    pub(super) fn new(out: &Path, steps: usize) -> Self {
         Self {
             path: out.join(Self::FILE),
             steps,
@@ -560,7 +597,7 @@ impl Progress {
         }
     }
 
-    fn step(&mut self, step: usize, time: f64, goals: &serde_json::Value) {
+    pub(super) fn step(&mut self, step: usize, time: f64, goals: &serde_json::Value) {
         let now = std::time::Instant::now();
         if self.last.is_some_and(|last| now.duration_since(last).as_millis() < 250) && step < self.steps {
             return;
@@ -580,7 +617,7 @@ impl Progress {
         }
     }
 
-    fn finish(&self) {
+    pub(super) fn finish(&self) {
         let _ = std::fs::remove_file(&self.path);
         let _ = std::fs::remove_file(self.path.with_extension("json.part"));
     }
@@ -646,6 +683,17 @@ impl CollocatedFlowCase {
     }
 
     pub(super) fn run(&self, out: &Path, m: &mut RunManifest) -> Result<()> {
+        if let Some(settings) = &self.gpu {
+            #[cfg(feature = "gpu")]
+            return super::lattice::run(self, settings, out, m);
+            #[cfg(not(feature = "gpu"))]
+            {
+                let _ = settings;
+                return Err(SolverError::Unsupported(
+                    "this build has no graphics-card solver: build cfd-solve with `--features gpu`, or run the case without `gpu`".into(),
+                ));
+            }
+        }
         // Parts that turn through the grid are not solids of the mesh: run the case without
         // them, and move them step by step.
         match super::turning::TurningParts::split(self)? {

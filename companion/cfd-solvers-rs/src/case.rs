@@ -23,6 +23,8 @@ pub mod dust;
 mod fan;
 pub mod goals;
 pub mod internal_fan;
+#[cfg(feature = "gpu")]
+mod lattice;
 mod obstacles;
 mod partial;
 mod poly;
@@ -503,6 +505,8 @@ impl Case {
                 "turning_parts_v1".into(),
                 "multigrid_pressure_v1".into(),
                 "internal_fan_swirl_v1".into(),
+                #[cfg(feature = "gpu")]
+                "gpu_lattice_flow_v1".into(),
             ],
             complete_clone: false,
             execution_completed: false,

@@ -1,0 +1,42 @@
+{
+  "en": {
+    "multiphysics.model_gpu": "Run on the graphics card",
+    "multiphysics.model_gpu_hint": "Solves the flow on the graphics card, on a lattice finer than the grid, so far more cells fit. Flow only for now: no temperatures and no goals. Needs a grid without local refinement and without cut cells, and a solver built for graphics cards.",
+    "multiphysics.model_gpu_refine": "Lattice cells per grid cell, along each axis"
+  },
+  "ar": {
+    "multiphysics.model_gpu": "التشغيل على بطاقة الرسوميات",
+    "multiphysics.model_gpu_hint": "يحل الجريان على بطاقة الرسوميات، على شبكة أدق من شبكة الخلايا، فتتسع لعدد أكبر بكثير من الخلايا. الجريان فقط حاليًا: بلا درجات حرارة وبلا أهداف. يتطلب شبكة بلا تنعيم موضعي وبلا خلايا مقطوعة، وحلّالًا مبنيًّا لبطاقات الرسوميات.",
+    "multiphysics.model_gpu_refine": "خلايا الشبكة الدقيقة لكل خلية، على كل محور"
+  },
+  "de": {
+    "multiphysics.model_gpu": "Auf der Grafikkarte rechnen",
+    "multiphysics.model_gpu_hint": "Löst die Strömung auf der Grafikkarte, auf einem Gitter, das feiner ist als das Netz, sodass weit mehr Zellen Platz haben. Vorerst nur die Strömung: keine Temperaturen und keine Ziele. Braucht ein Netz ohne lokale Verfeinerung und ohne geschnittene Zellen und einen für Grafikkarten gebauten Löser.",
+    "multiphysics.model_gpu_refine": "Gitterzellen je Netzzelle, entlang jeder Achse"
+  },
+  "he": {
+    "multiphysics.model_gpu": "הרצה על הכרטיס הגרפי",
+    "multiphysics.model_gpu_hint": "פותר את הזרימה על הכרטיס הגרפי, על סריג עדין מהרשת, כך שנכנסים הרבה יותר תאים. לעת עתה זרימה בלבד: בלי טמפרטורות ובלי יעדים. נדרשת רשת בלי עידון מקומי ובלי תאים חתוכים, ופותר שנבנה לכרטיסים גרפיים.",
+    "multiphysics.model_gpu_refine": "תאי סריג לכל תא רשת, לאורך כל ציר"
+  },
+  "ja": {
+    "multiphysics.model_gpu": "グラフィックカードで実行",
+    "multiphysics.model_gpu_hint": "流れをグラフィックカード上で、格子より細かいラティスを使って解くので、はるかに多くのセルを扱えます。現在は流れのみで、温度と目標は扱えません。局所細分化とカットセルを使わない格子であること、グラフィックカード用にビルドしたソルバーが必要です。",
+    "multiphysics.model_gpu_refine": "格子セル1個あたりのラティスセル数（各軸方向）"
+  },
+  "ko": {
+    "multiphysics.model_gpu": "그래픽 카드에서 실행",
+    "multiphysics.model_gpu_hint": "유동을 그래픽 카드에서, 격자보다 촘촘한 래티스로 풀어 훨씬 많은 셀을 다룰 수 있습니다. 지금은 유동만 계산하며 온도와 목표는 다루지 않습니다. 국부 세분화와 절단 셀이 없는 격자여야 하며, 그래픽 카드용으로 빌드한 솔버가 필요합니다.",
+    "multiphysics.model_gpu_refine": "격자 셀 하나당 래티스 셀 수(각 축 방향)"
+  },
+  "vi": {
+    "multiphysics.model_gpu": "Chạy trên card đồ họa",
+    "multiphysics.model_gpu_hint": "Giải dòng chảy trên card đồ họa, trên một mạng mịn hơn lưới, nên chứa được nhiều ô hơn hẳn. Hiện chỉ tính dòng chảy: chưa có nhiệt độ và mục tiêu. Cần lưới không có làm mịn cục bộ và không dùng ô cắt, và bộ giải được dựng cho card đồ họa.",
+    "multiphysics.model_gpu_refine": "Số ô mạng trên mỗi ô lưới, theo mỗi trục"
+  },
+  "zh": {
+    "multiphysics.model_gpu": "在显卡上运行",
+    "multiphysics.model_gpu_hint": "在显卡上求解流动，使用比网格更细的格子，因此能容纳多得多的单元。目前只算流动：没有温度，也没有目标。需要网格没有局部加密、不使用切割单元，并且求解器是为显卡构建的。",
+    "multiphysics.model_gpu_refine": "每个网格单元的格子单元数（沿每个轴）"
+  }
+}

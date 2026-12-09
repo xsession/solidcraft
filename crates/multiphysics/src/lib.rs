@@ -681,7 +681,9 @@ fn validate_authoring(study: &Study) -> Result<()> {
 /// Admit the explicitly supported producer protocols and mesh capabilities.
 /// The upstream revision identifies the source baseline, not a checksum of the executable.
 pub fn validate_producer(manifest: &Value, input_case: &Value) -> Result<()> {
-    for (key, expected) in [("schema", "cfd-solvers-rs/run/1"), ("upstream_revision", SOLVER_REVISION), ("backend", "native_rust_serial_cpu")] {
+    // A case that asks for the graphics card is run there, and no other case is.
+    let backend = if input_case.get("gpu").is_some_and(|gpu| !gpu.is_null()) { "native_rust_wgpu_gpu" } else { "native_rust_serial_cpu" };
+    for (key, expected) in [("schema", "cfd-solvers-rs/run/1"), ("upstream_revision", SOLVER_REVISION), ("backend", backend)] {
         if manifest.get(key).and_then(Value::as_str) != Some(expected) {
             return Err(Error::Invalid(format!("unsupported run {key}")));
         }

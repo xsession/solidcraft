@@ -490,6 +490,10 @@ pub struct ModelLink {
     /// than a cell stay walls (lumped plates) and an enclosure keeps only its real openings.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub close_thin_walls: bool,
+    /// Run the flow on a graphics card, on a lattice this many times finer than the grid along
+    /// each axis, 1 to 16 (companion `gpu_lattice_flow_v1`). None: the processor's solver.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu_refine: Option<u8>,
     /// The air around an external study: a breeze, open sides and a floor.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub surroundings: Option<crate::environment::ModelSurroundings>,
@@ -508,6 +512,9 @@ pub struct ModelLink {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub built_from: Option<String>,
 }
+
+/// The finest lattice a graphics card runs: this many lattice cells per grid cell along each axis.
+pub const MAX_GPU_REFINE: u8 = 16;
 
 /// The fastest an internal fan may be said to turn, rpm.
 pub const MAX_FAN_RPM: f64 = 100_000.0;
@@ -930,6 +937,14 @@ impl ModelLink {
             fan.validate()?;
             if self.cut_cells {
                 return Err(bad("cut cells do not work with a fan yet; turn cut cells off"));
+            }
+        }
+        if let Some(refine) = self.gpu_refine {
+            if !(1..=MAX_GPU_REFINE).contains(&refine) {
+                return Err(bad(format!("the graphics card's lattice is 1 to {MAX_GPU_REFINE} times finer than the grid")));
+            }
+            if self.cut_cells {
+                return Err(bad("the graphics card does not do cut cells yet; turn cut cells off"));
             }
         }
         if self.built_from.as_ref().is_some_and(|hash| hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit())) {
@@ -1894,6 +1909,15 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
     if link.rotating.iter().any(|r| r.turning) {
         turn_parts(&mut case, link, volume.fluid_cells, &mut notes)?;
     }
+    match link.gpu_refine {
+        Some(refine) => gpu_flow(&mut case, refine, &mut notes)?,
+        // Back on the processor: a case built from one for the card no longer asks for it.
+        None => {
+            if let Some(object) = case.as_object_mut() {
+                object.remove("gpu");
+            }
+        }
+    }
     let issues = crate::validate_case(&case).err().map(|e| vec![e.to_string()]).unwrap_or_default();
     Ok(Built {
         digest: input.digest(stored)?,
@@ -1906,6 +1930,53 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
         notes,
         issues,
     })
+}
+
+/// Makes the flow run on a graphics card (`gpu`), on a lattice `refine` times finer than the
+/// grid: the flow alone, since the card's solver has no heat, goals or early stop yet, and only
+/// on a grid without local refinement and without what it does not do.
+fn gpu_flow(case: &mut Value, refine: u8, notes: &mut Vec<String>) -> Result<()> {
+    // Cells of one size along each axis (the card lays its own lattice of cubes over them).
+    let even = case_scene::nodes(case)?.iter().all(|axis| {
+        let sizes: Vec<f64> = axis.windows(2).map(|w| w[1] - w[0]).collect();
+        let (low, high) = sizes.iter().fold((f64::INFINITY, 0.0f64), |(low, high), s| (low.min(*s), high.max(*s)));
+        low > 0.0 && high - low <= 1e-6 * high
+    });
+    if !even || case.pointer("/mesh/coordinates").is_some_and(|c| !c.is_null()) {
+        return Err(bad("the graphics card needs cells of one size along each axis: remove the local refinements, or run on the processor"));
+    }
+    for (key, what) in [
+        ("cut_cells", "cut cells"),
+        ("face_conditions", "conditions on faces of bodies"),
+        ("dust", "dust"),
+        ("motion_frames", "parts moving through the air"),
+    ] {
+        let present = case.get(key).is_some_and(|v| match v {
+            Value::Null | Value::Bool(false) => false,
+            Value::Array(rows) => !rows.is_empty(),
+            _ => true,
+        });
+        if present {
+            return Err(bad(format!("the graphics card does not do {what} yet; leave them out, or run on the processor")));
+        }
+    }
+    let object = case.as_object_mut().ok_or_else(|| bad("the case must be an object"))?;
+    if object.remove("thermal").is_some() {
+        notes.push("the graphics card solves the flow alone; for temperatures, run on the processor".into());
+        if let Some(blocks) = object.get_mut("porous_blocks").and_then(Value::as_array_mut) {
+            for block in blocks.iter_mut().filter_map(Value::as_object_mut) {
+                block.remove("power_w");
+            }
+        }
+    }
+    if object.remove("goals").is_some() {
+        notes.push("goals are not followed on the graphics card: the run goes its whole time".into());
+    }
+    object.remove("goal_control");
+    object.remove("turbulence");
+    object.insert("gpu".into(), json!({"refine": refine}));
+    notes.push(format!("the flow runs on the graphics card, on a lattice {refine} times finer than the grid along each axis"));
+    Ok(())
 }
 
 /// How far the parts may turn in a step at the region's outer edge, in cells: a part's staircase
@@ -2962,6 +3033,51 @@ mod tests {
         coarse.heat = Some(ModelHeat::default());
         let why = build(&channel(), &coarse, &duct()).expect_err("thermal").to_string();
         assert!(why.contains("cut cells do not work with heat transfer"), "{why}");
+    }
+
+    #[test]
+    fn a_study_on_the_graphics_card_asks_for_its_lattice_and_the_flow_alone() {
+        let mut card = link(&[]);
+        card.cell_mm = Some(10.0);
+        // On the processor the case has no `gpu` and needs no such solver.
+        let built = build(&channel(), &card, &duct()).expect("on the processor");
+        assert!(built.case.get("gpu").is_none() && !crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "gpu_lattice_flow_v1"));
+        card.gpu_refine = Some(4);
+        card.validate().expect("a lattice four times finer");
+        let built = build(&channel(), &card, &duct()).expect("on the graphics card");
+        assert_eq!(built.case["gpu"], serde_json::json!({"refine": 4}));
+        assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "gpu_lattice_flow_v1"));
+        crate::airflow::validate(&built.case).expect("a valid case for the graphics card");
+        assert!(built.notes.iter().any(|n| n.contains("on the graphics card")), "{:?}", built.notes);
+        // The flow alone: heat and goals are left out, and the notes say so.
+        card.heat = Some(ModelHeat::default());
+        let built = build(&channel(), &card, &duct()).expect("heat left out");
+        assert!(built.case.get("thermal").is_none() && built.case.get("goals").is_none() && built.case.get("goal_control").is_none());
+        assert!(built.notes.iter().any(|n| n.contains("flow alone")), "{:?}", built.notes);
+        card.heat = None;
+        // Back on the processor, a case built from the card's no longer asks for the card.
+        let mut processor = card.clone();
+        processor.gpu_refine = None;
+        assert!(build(&built.case, &processor, &duct()).expect("back on the processor").case.get("gpu").is_none());
+        // Cells of one size only, and no cut cells; the lattice is 1 to 16 times finer.
+        card.refinements = vec![Refinement {
+            name: "near".into(),
+            target: RefineTarget::Region { low_mm: [20.0, 10.0, 10.0], high_mm: [40.0, 30.0, 30.0] },
+            factor: 2,
+            margin_cells: 0.0,
+        }];
+        if let Ok(built) = build(&channel(), &card, &duct()) {
+            panic!("a locally refined grid went to the graphics card: {:?}", built.case["mesh"]);
+        }
+        card.refinements.clear();
+        card.cut_cells = true;
+        assert!(card.validate().expect_err("cut cells").to_string().contains("cut cells"));
+        card.cut_cells = false;
+        for refine in [0, 17] {
+            card.gpu_refine = Some(refine);
+            assert!(card.validate().is_err(), "{refine}");
+        }
+        assert!(crate::airflow::validate(&serde_json::json!({"solver": "collocated_flow3d", "gpu": {"refine": 17}})).is_err());
     }
 
     #[test]

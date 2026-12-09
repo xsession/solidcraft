@@ -15,6 +15,8 @@ pub mod em;
 pub mod fdtd;
 pub mod fem;
 pub mod fvm;
+#[cfg(feature = "gpu")]
+pub mod gpu;
 pub mod io;
 pub mod kinetic;
 pub mod lbm;

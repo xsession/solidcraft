@@ -231,6 +231,9 @@ pub(super) fn set(session: &mut Session, params: &Value) -> Result<Value> {
     if let Some(close) = input.close_thin_walls {
         link.close_thin_walls = close;
     }
+    if let Some(refine) = input.gpu_refine {
+        link.gpu_refine = (refine != 0).then_some(refine);
+    }
     if let Some(cut) = input.cut_cells {
         link.cut_cells = cut;
     }

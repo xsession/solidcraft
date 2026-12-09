@@ -1186,6 +1186,12 @@ fn a_climate_year_is_set_up_split_into_studies_and_added_up() {
     let reply = s.execute("multiphysics.model.create", &json!({"name":"Duct year","cell_mm":4.0})).unwrap();
     let id = reply["study"]["id"].as_str().unwrap().to_string();
     let revision = |s: &Session, id: &str| s.doc.multiphysics.study(id).unwrap().revision;
+    // The flow goes to the graphics card, on a lattice twice as fine, and back to the processor.
+    let reply = s.execute("multiphysics.model.set", &json!({"id":id,"expected_revision":revision(&s, &id),"gpu_refine":2})).unwrap();
+    assert_eq!((&reply["study"]["model"]["gpu_refine"], &reply["study"]["case"]["gpu"]), (&json!(2), &json!({"refine":2})), "{reply}");
+    assert!(s.execute("multiphysics.model.set", &json!({"id":id,"expected_revision":revision(&s, &id),"gpu_refine":17})).is_err());
+    let reply = s.execute("multiphysics.model.set", &json!({"id":id,"expected_revision":revision(&s, &id),"gpu_refine":0})).unwrap();
+    assert!(reply["study"]["model"].get("gpu_refine").is_none() && reply["study"]["case"].get("gpu").is_none(), "{reply}");
     // Surroundings belong to studies of the air around the model.
     let breeze = json!({"id":id,"expected_revision":revision(&s, &id),"breeze_m_per_s":0.2});
     assert!(s.execute("multiphysics.model.surroundings", &breeze).unwrap_err().to_string().contains("external"));

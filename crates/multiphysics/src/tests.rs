@@ -443,6 +443,18 @@ fn fan_and_porous_cases_require_their_own_producer_capabilities() {
         let error = validate_producer(&manifest, &case).expect_err("missing capability");
         assert!(error.to_string().contains(missing), "{error}");
     }
+    // A case for the graphics card needs that capability and a run made on the card; a run made
+    // on the card answers no other case.
+    let mut on_card = case.clone();
+    on_card["gpu"] = json!({"refine": 2});
+    manifest["capabilities"] = json!(["grid_obstacles_v1", "fan_curve_v1", "porous_blocks_v1", "gpu_lattice_flow_v1"]);
+    assert!(validate_producer(&manifest, &on_card).expect_err("made on the processor").to_string().contains("backend"));
+    manifest["backend"] = json!("native_rust_wgpu_gpu");
+    validate_producer(&manifest, &on_card).expect("made on the graphics card");
+    assert!(validate_producer(&manifest, &case).is_err(), "a card's run for a processor's case");
+    manifest["capabilities"] = json!(["grid_obstacles_v1", "fan_curve_v1", "porous_blocks_v1"]);
+    assert!(validate_producer(&manifest, &on_card).expect_err("no card capability").to_string().contains("gpu_lattice_flow_v1"));
+    manifest["backend"] = json!("native_rust_serial_cpu");
     let mut fan_only = case.clone();
     fan_only["obstacles"] = json!([]);
     fan_only["porous_blocks"] = json!([]);

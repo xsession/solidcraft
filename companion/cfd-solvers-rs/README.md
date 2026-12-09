@@ -331,7 +331,7 @@ cargo run --release -- run examples/maxwell1d.json --out results/em
 cargo run --release -- coverage
 ```
 
-`build.sh` and `build.bat` run tests and create the native executable. The `parallel` feature enables Rayon for D2Q9 cell updates on grids of at least 8,192 cells. Other methods remain serial. `step_serial` is also available for comparisons. The feature does not provide MPI, GPU, CUDA or SYCL execution.
+`build.sh` and `build.bat` run tests and create the native executable. The `parallel` feature enables Rayon for D2Q9 cell updates on grids of at least 8,192 cells. Other methods remain serial. `step_serial` is also available for comparisons. The feature does not provide MPI, CUDA or SYCL execution. The `gpu` feature adds flow on a graphics card (`gpu_lattice_flow_v1`): a `collocated_flow3d` case with a `gpu` member runs as a lattice Boltzmann method on any card with a Vulkan driver, through wgpu; without a card such a case fails with a message that says so, and every other case runs as before.
 
 The source archive includes vendored Rust dependency sources. With the pinned toolchain and linker already installed, `cargo build --offline --locked --release --all-features` builds without fetching crates. Any included Linux executable is a convenience build for the documented environment; build from source on other targets.
 

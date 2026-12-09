@@ -59,6 +59,8 @@ pub(super) struct ModelUi {
     thermal_ambient: String,
     /// The mesh level being dragged (applied when the drag ends), and the grid drawn on the model.
     level: Option<u8>,
+    /// The graphics card's lattice refinement being dragged (applied when the drag ends).
+    gpu_refine: Option<u8>,
     pub(super) show_grid: bool,
     /// What the last adaptation found, for the study.
     adapted: Option<(String, Value)>,
@@ -539,6 +541,10 @@ pub(super) fn rotating_panel(app: &mut SolveApp, state: &mut State, study: &Stud
     }
 }
 
+/// The lattice a study first gets when its flow is put on the graphics card: four lattice cells
+/// per grid cell along each axis.
+const DEFAULT_GPU_REFINE: u8 = 4;
+
 /// The Mesh node of a study of the model: local refinements around its bodies and faces.
 pub(super) fn mesh_panel(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::Ui) {
     let Some(link) = study.model.clone() else { return };
@@ -569,6 +575,39 @@ pub(super) fn mesh_panel(app: &mut SolveApp, state: &mut State, study: &Study, u
     }
     let response = crate::ui_kit::checkbox(ui, tr("multiphysics.model_show_grid"), &mut state.model_ui.show_grid);
     crate::scenario::publish_target("multiphysics:model_show_grid", response.rect);
+    ui.separator();
+    // The flow on a graphics card: a lattice some times finer than the grid.
+    let mut on_card = link.gpu_refine.is_some();
+    let response = crate::ui_kit::checkbox(ui, tr("multiphysics.model_gpu"), &mut on_card);
+    crate::scenario::publish_target("multiphysics:model_gpu", response.rect);
+    if on_card != link.gpu_refine.is_some() {
+        state.model_ui.gpu_refine = None;
+        let refine = if on_card { DEFAULT_GPU_REFINE } else { 0 };
+        model_command(app, state, study, "multiphysics.model.set", json!({"id":study.id,"expected_revision":study.revision,"gpu_refine":refine}));
+        return;
+    }
+    ui.label(RichText::new(tr("multiphysics.model_gpu_hint")).small().color(t.text_dim));
+    if let Some(current) = link.gpu_refine {
+        ui.label(tr("multiphysics.model_gpu_refine"));
+        let mut refine = state.model_ui.gpu_refine.unwrap_or(current);
+        let options = crate::ui_kit::Slider { integer: true, format: |v| format!("{v:.0}"), ..Default::default() };
+        let response = crate::ui_kit::slider(ui, &mut refine, 1..=solidcraft_engine::multiphysics::model::MAX_GPU_REFINE, options);
+        crate::scenario::publish_target("multiphysics:model_gpu_refine", response.rect);
+        state.model_ui.gpu_refine = Some(refine);
+        let settled = response.drag_stopped() || (response.changed() && !response.dragged());
+        if settled && refine != current {
+            state.model_ui.gpu_refine = None;
+            model_command(app, state, study, "multiphysics.model.set", json!({"id":study.id,"expected_revision":study.revision,"gpu_refine":refine}));
+            return;
+        }
+        if !response.dragged() && !response.has_focus() {
+            state.model_ui.gpu_refine = None;
+        }
+        if let Ok((dimensions, _)) = solidcraft_engine::multiphysics::case_scene::grid(&study.case) {
+            let fine = dimensions.map(|n| n * usize::from(refine));
+            ui.monospace(format!("{} × {} × {} = {}", fine[0], fine[1], fine[2], fine.iter().product::<usize>()));
+        }
+    }
     ui.separator();
     // Solution-adaptive refinement from a kept run.
     ui.strong(tr("multiphysics.model_adaptive"));

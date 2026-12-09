@@ -6114,8 +6114,16 @@ mod tests {
         // A click on the level slider sets a level and drops the typed 4 mm cells.
         h.step(&json!({"click":{"handle":"multiphysics:model_mesh_level"}})).unwrap();
         h.frames(2);
-        let link = link(&h);
-        assert!(link.mesh_level.is_some() && link.cell_mm.is_none(), "{:?} {:?}", link, ws(&mut h.app).error);
+        let levelled = link(&h);
+        assert!(levelled.mesh_level.is_some() && levelled.cell_mm.is_none(), "{:?} {:?}", levelled, ws(&mut h.app).error);
+        // The graphics card's switch puts the flow on a lattice four times finer, and takes it off again.
+        h.step(&json!({"click":{"handle":"multiphysics:model_gpu"}})).unwrap();
+        h.frames(2);
+        assert_eq!(link(&h).gpu_refine, Some(4), "{:?}", ws(&mut h.app).error);
+        assert!(crate::scenario::handle_at("multiphysics:model_gpu_refine").is_some());
+        h.step(&json!({"click":{"handle":"multiphysics:model_gpu"}})).unwrap();
+        h.frames(2);
+        assert_eq!(link(&h).gpu_refine, None, "{:?}", ws(&mut h.app).error);
     }
 
     /// A cut plot and a surface plot of a study of the model drawn on the model, and a click probing it.

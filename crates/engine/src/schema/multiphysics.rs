@@ -634,6 +634,10 @@ pub struct ModelSet {
     /// Close the grid faces thin walls cross between fluid cells (lumped plates).
     #[serde(default)]
     pub close_thin_walls: Option<bool>,
+    /// Run the flow on a graphics card, on a lattice this many times finer than the grid along
+    /// each axis (1 to 16); 0 goes back to the processor's solver.
+    #[serde(default)]
+    pub gpu_refine: Option<u8>,
 }
 
 /// `multiphysics.model.surroundings`: the air around an external study, or remove it.
