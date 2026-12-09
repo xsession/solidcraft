@@ -1933,8 +1933,8 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
 }
 
 /// Makes the flow run on a graphics card (`gpu`), on a lattice `refine` times finer than the
-/// grid: the flow alone, since the card's solver has no heat, goals or early stop yet, and only
-/// on a grid without local refinement and without what it does not do.
+/// grid, with the study's heat, goals and dust, and only on a grid without local refinement and
+/// without what the card's solver does not do.
 fn gpu_flow(case: &mut Value, refine: u8, notes: &mut Vec<String>) -> Result<()> {
     // Cells of one size along each axis (the card lays its own lattice of cubes over them).
     let even = case_scene::nodes(case)?.iter().all(|axis| {
@@ -1945,12 +1945,9 @@ fn gpu_flow(case: &mut Value, refine: u8, notes: &mut Vec<String>) -> Result<()>
     if !even || case.pointer("/mesh/coordinates").is_some_and(|c| !c.is_null()) {
         return Err(bad("the graphics card needs cells of one size along each axis: remove the local refinements, or run on the processor"));
     }
-    for (key, what) in [
-        ("cut_cells", "cut cells"),
-        ("face_conditions", "conditions on faces of bodies"),
-        ("dust", "dust"),
-        ("motion_frames", "parts moving through the air"),
-    ] {
+    for (key, what) in
+        [("cut_cells", "cut cells"), ("face_conditions", "conditions on faces of bodies"), ("motion_frames", "parts moving through the air")]
+    {
         let present = case.get(key).is_some_and(|v| match v {
             Value::Null | Value::Bool(false) => false,
             Value::Array(rows) => !rows.is_empty(),
@@ -3044,6 +3041,20 @@ mod tests {
         let built = build(&channel(), &card, &duct()).expect("a goal kept");
         assert_eq!(built.case["goals"][0]["kind"], "global_max_speed");
         assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "gpu_lattice_goals_v1"));
+        // Dust goes too, and asks for the card's.
+        use crate::environment::{DustEntry, ModelDust, default_sizes};
+        card.dust = Some(ModelDust {
+            concentration_mg_per_m3: 0.5,
+            sizes: default_sizes(),
+            density_kg_per_m3: 2000.0,
+            particles_per_size: 100,
+            entry: DustEntry::Box { low_mm: [0.0, 4.0, 4.0], high_mm: [100.0, 36.0, 36.0] },
+            max_time_s: 600.0,
+        });
+        let built = build(&channel(), &card, &duct()).expect("dust kept");
+        assert!(built.case.get("dust").is_some());
+        assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "gpu_lattice_dust_v1"));
+        card.dust = None;
         // Heat goes with the flow to the card and asks for the card's heat.
         card.heat = Some(ModelHeat::default());
         let built = build(&channel(), &card, &duct()).expect("heat kept");

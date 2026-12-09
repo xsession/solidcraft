@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- `gpu_lattice_dust_v1` (with the `gpu` feature): `dust` with `gpu`. After the run the dust is
+  followed as in the finite-volume run, through the lattice's flow averaged over the second half
+  of the run, each grid cell the mean of its lattice cells (and through the run's temperatures,
+  with `thermal`). Not with rotating regions, as on the processor.
 - `gpu_lattice_goals_v1` (with the `gpu` feature): `goals` and `goal_control` with `gpu`. The
   goals are the finite-volume run's, read on the case's grid of fluid cells: each cell the mean
   of its lattice cells, each face the lattice's flow through it, both averaged over eight looks

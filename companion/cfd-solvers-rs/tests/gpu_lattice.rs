@@ -230,6 +230,48 @@ fn heat_that_drives_the_flow_on_the_card_turns_the_cavity_over() {
     assert!((nusselt - 1.118).abs() < 0.05 * 1.118, "Nusselt number {nusselt}");
 }
 
+/// Dust after a flow on the card is the processor's own tracking, through the lattice's mean
+/// flow on the case's grid: in a settling chamber with plug flow (Hinds, Aerosol Technology,
+/// §3.7), particles entering evenly over the inlet land on the floor in the share
+/// v_s·L/(U·H), and what enters is the concentration times the inflow.
+#[test]
+fn dust_after_a_flow_on_the_card_settles_as_the_plug_flow_formula_says() {
+    let Some(_turn) = card() else { return };
+    let (length, height, speed, d) = (0.2, 0.02, 0.1, 8e-6f64);
+    let case = json!({
+        "solver": "collocated_flow3d", "method": "piso",
+        "mesh": {"dimensions": [20, 8, 2], "lengths": {"x": length, "y": height, "z": 0.02}},
+        "config": {"dt": 0.01, "density": 1.2, "kinematic_viscosity": 1.5e-5},
+        "initial_velocity": {"x": speed, "y": 0.0, "z": 0.0},
+        "output": {"steps": 400, "output_interval": 400},
+        "velocity_boundaries": [
+            {"patch": "left", "kind": "fixed_value", "value": {"x": speed, "y": 0.0, "z": 0.0}},
+            {"patch": "right", "kind": "zero_gradient"},
+            {"patch": "bottom", "kind": "slip"}, {"patch": "top", "kind": "slip"},
+            {"patch": "front", "kind": "slip"}, {"patch": "back", "kind": "slip"}],
+        "pressure_boundaries": [{"patch": "right", "kind": "fixed_value", "value": 0.0}],
+        "dust": {"classes": [{"diameter_m": d, "concentration_kg_per_m3": 1e-7}],
+            "gravity_m_per_s2": [0.0, -9.81, 0.0], "brownian": false, "particles_per_class": 4000},
+        "gpu": {"refine": 2}
+    });
+    let scratch = Scratch::new("dust");
+    let case: Case = serde_json::from_value(case).unwrap();
+    assert!(case.run(&scratch.0).unwrap().execution_completed);
+    let report: serde_json::Value = serde_json::from_slice(&std::fs::read(scratch.0.join("dust_deposition.json")).unwrap()).unwrap();
+    let class = &report["classes"][0];
+    // Stokes's settling speed with Cunningham's correction.
+    let kn = 2.0 * 6.8e-8 / d;
+    let slip = 1.0 + kn * (1.257 + 0.4 * (-1.1 / kn).exp());
+    let settling = 2650.0 * d * d * slip / (18.0 * 1.2 * 1.5e-5) * 9.81 * (1.0 - 1.2 / 2650.0);
+    let expected = settling * length / (speed * height);
+    let landed = class["targets"]["bottom"]["count"].as_f64().unwrap() / 4000.0;
+    let entering = report["entering"].as_f64().unwrap();
+    eprintln!("dust: {landed} landed, {expected} expected; entering {entering}");
+    assert!((landed - expected).abs() < 0.03, "{landed} landed, {expected} expected");
+    assert_eq!(class["deposited"].as_u64().unwrap() + class["escaped"].as_u64().unwrap(), 4000);
+    assert!((entering / (1e-7 * speed * height * 0.02) - 1.0).abs() < 0.02, "{entering}");
+}
+
 /// What the lattice does not do yet is refused by name, before anything runs.
 #[test]
 fn cut_cells_on_the_graphics_card_are_refused_by_name() {

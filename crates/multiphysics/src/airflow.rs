@@ -148,6 +148,8 @@ pub const GPU_HEAT: Requirement = Requirement { capability: "gpu_lattice_heat_v1
 pub const GPU_BUOYANCY: Requirement = Requirement { capability: "gpu_lattice_buoyancy_v1", versions: &["0.19.0"] };
 /// Goals followed in a flow on the graphics card, on the case's grid.
 pub const GPU_GOALS: Requirement = Requirement { capability: "gpu_lattice_goals_v1", versions: &["0.19.0"] };
+/// Dust followed through a flow on the graphics card, on the case's grid.
+pub const GPU_DUST: Requirement = Requirement { capability: "gpu_lattice_dust_v1", versions: &["0.19.0"] };
 /// Air no open side of the domain reaches is filled (`mesh.open_sides`).
 pub const CLOSED_AIR_FILL: Requirement = Requirement { capability: "closed_air_fill_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
@@ -307,6 +309,9 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
         }
         if nonempty_array(case, "goals") {
             out.push(GPU_GOALS);
+        }
+        if case.get("dust").is_some_and(|dust| !dust.is_null()) {
+            out.push(GPU_DUST);
         }
     }
     if case.pointer("/config/piso_neighbour_update").and_then(Value::as_bool) == Some(true) {

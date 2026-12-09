@@ -7,9 +7,9 @@
 //! move; the parts themselves stand) are carried over. Heat is solved after the flow, on the
 //! case's grid, as the finite-volume run solves it; with `thermal.buoyancy` it is stepped with
 //! the flow and lifts the air.
-//! Goals are followed on the case's grid, on the flow averaged between their evaluations. Dust,
-//! cut cells and the other finite-volume members are refused: a run never drops what the case
-//! asked for.
+//! Goals are followed on the case's grid, on the flow averaged between their evaluations. Dust is
+//! followed through the grid's mean flow. Cut cells and the other finite-volume members are
+//! refused: a run never drops what the case asked for.
 //!
 //! The fields are written on the case's grid, each cell the mean of its lattice cells, in the
 //! finite-volume run's files and names, so whatever reads those reads these.
@@ -141,7 +141,7 @@ fn side_axis(side: usize) -> (usize, bool) {
 
 pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, m: &mut RunManifest) -> Result<()> {
     for (present, what) in [
-        (case.dust.is_some(), "dust"),
+        (case.dust.is_some() && !case.rotating_regions.is_empty(), "dust with rotating regions"),
         (case.cut_cells, "cut cells"),
         (!case.face_conditions.is_empty(), "conditions on body faces"),
         (!case.transferred.is_empty(), "transferred boundary conditions"),
@@ -699,7 +699,11 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     // Goals, as on the processor: followed on the case's grid of fluid cells, each cell with
     // the mean of its lattice cells, each face with the lattice's flow through it. A goal's
     // step counts the case's own time steps.
-    let goal_mesh = if case.goals.is_empty() { None } else { Some(case.build_mesh()?.0) };
+    // Dust, as on the processor, is followed through that grid's flow after the run.
+    if let Some(dust) = &case.dust {
+        dust.validate()?;
+    }
+    let goal_mesh = if case.goals.is_empty() && case.dust.is_none() { None } else { Some(case.build_mesh()?.0) };
     let mut monitor = match &goal_mesh {
         Some(mesh) => super::goals::GoalMonitor::new(case, mesh)?,
         None => None,
@@ -845,7 +849,8 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
                 lattice.set_acceleration(&lift)?;
                 last_flux = Some(flux);
             }
-        } else if energy.is_some() && (step >= next_sample || step == total) {
+        }
+        if ((energy.is_some() && buoyancy.is_none()) || case.dust.is_some()) && (step >= next_sample || step == total) {
             sample(&lattice)?;
             sampled = true;
             next_sample = step + sample_every;
@@ -886,7 +891,7 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
                 latest_goals = goals.latest();
             }
         }
-        if stopped && energy.is_some() && buoyancy.is_none() && !sampled {
+        if stopped && ((energy.is_some() && buoyancy.is_none()) || case.dust.is_some()) && !sampled {
             // Stopped before the flow was sampled for the heat: the flow as it stands.
             sample(&lattice)?;
         }
@@ -943,6 +948,24 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     }
     if let (Some((state, heat)), Some(flux)) = (energy.as_mut(), heat_flux.as_ref()) {
         state.finish(case, heat, flux, out, m)?;
+    }
+    // Dust through the flow averaged over the second half of the run, on the case's grid.
+    if let (Some(dust), Some(mesh)) = (&case.dust, goal_mesh.as_ref()) {
+        let by = 1.0 / samples.max(1) as f32;
+        let mean: Vec<[f32; 4]> = mean_flow.iter().map(|v| [1.0, v[0] * by, v[1] * by, v[2] * by]).collect();
+        let speed = scales.speed();
+        let (velocity, _) = grid_fields(mesh, &mean);
+        let face_flux: Vec<f64> = match heat_flux.as_ref().filter(|_| buoyancy.is_none()) {
+            Some(flux) => flux.clone(),
+            None => mesh.faces().iter().map(|f| through(&|cell, axis| mean.get(cell).map_or(0.0, |v| f64::from(v[axis + 1]) * speed), f.center, f.area)).collect(),
+        };
+        let fields = super::dust::DustFields {
+            velocity: &velocity,
+            face_flux: &face_flux,
+            background_temperature_k: energy.as_ref().map(|(state, heat)| state.cell_temperature(heat.inflow_temperature_k)),
+            gas_conductivity_w_per_m_k: case.thermal.as_ref().map_or(0.026, |t| t.fluid.conductivity_w_per_m_k),
+        };
+        super::dust::run(case, dust, mesh, &fields, out, m)?;
     }
 
     // Reports.
