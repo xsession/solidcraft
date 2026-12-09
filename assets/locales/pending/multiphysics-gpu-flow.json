@@ -1,42 +1,42 @@
 {
   "en": {
     "multiphysics.model_gpu": "Run on the graphics card",
-    "multiphysics.model_gpu_hint": "Solves the flow on the graphics card, on a lattice finer than the grid, so far more cells fit. Temperatures are then solved on the grid from that flow. Not on the card yet: heat that drives the flow (buoyancy) and goals. Needs a grid without local refinement and without cut cells, and a solver built for graphics cards.",
+    "multiphysics.model_gpu_hint": "Solves the flow on the graphics card, on a lattice finer than the grid, so far more cells fit. Temperatures are then solved on the grid from that flow. Goals are not followed on the card yet. Needs a grid without local refinement and without cut cells, and a solver built for graphics cards.",
     "multiphysics.model_gpu_refine": "Lattice cells per grid cell, along each axis"
   },
   "ar": {
     "multiphysics.model_gpu": "التشغيل على بطاقة الرسوميات",
-    "multiphysics.model_gpu_hint": "يحل الجريان على بطاقة الرسومات، على شبكة أدق من الشبكة الأصلية، فيتسع عدد أكبر بكثير من الخلايا. ثم تُحل درجات الحرارة على الشبكة من ذلك الجريان. غير متاح على البطاقة بعد: الحرارة التي تحرك الجريان (الطفو) والأهداف. يحتاج إلى شبكة بلا تنعيم موضعي وبلا خلايا مقطوعة، وإلى حلّال مبني لبطاقات الرسومات.",
+    "multiphysics.model_gpu_hint": "يحل الجريان على بطاقة الرسومات، على شبكة أدق من الشبكة الأصلية، فيتسع عدد أكبر بكثير من الخلايا. ثم تُحل درجات الحرارة على الشبكة من ذلك الجريان. لا تُتابع الأهداف على البطاقة بعد. يحتاج إلى شبكة بلا تنعيم موضعي وبلا خلايا مقطوعة، وإلى حلّال مبني لبطاقات الرسومات.",
     "multiphysics.model_gpu_refine": "خلايا الشبكة الدقيقة لكل خلية، على كل محور"
   },
   "de": {
     "multiphysics.model_gpu": "Auf der Grafikkarte rechnen",
-    "multiphysics.model_gpu_hint": "Löst die Strömung auf der Grafikkarte, auf einem Gitter, das feiner als das Netz ist, sodass weit mehr Zellen Platz finden. Die Temperaturen werden danach auf dem Netz aus dieser Strömung gelöst. Noch nicht auf der Karte: Wärme, die die Strömung antreibt (Auftrieb), und Ziele. Benötigt ein Netz ohne lokale Verfeinerung und ohne geschnittene Zellen sowie einen für Grafikkarten gebauten Löser.",
+    "multiphysics.model_gpu_hint": "Löst die Strömung auf der Grafikkarte, auf einem Gitter, das feiner als das Netz ist, sodass weit mehr Zellen Platz finden. Die Temperaturen werden danach auf dem Netz aus dieser Strömung gelöst. Ziele werden auf der Karte noch nicht verfolgt. Benötigt ein Netz ohne lokale Verfeinerung und ohne geschnittene Zellen sowie einen für Grafikkarten gebauten Löser.",
     "multiphysics.model_gpu_refine": "Gitterzellen je Netzzelle, entlang jeder Achse"
   },
   "he": {
     "multiphysics.model_gpu": "הרצה על הכרטיס הגרפי",
-    "multiphysics.model_gpu_hint": "פותר את הזרימה בכרטיס הגרפי, על סריג עדין מהרשת, כך שנכנסים הרבה יותר תאים. הטמפרטורות נפתרות לאחר מכן על הרשת מתוך הזרימה הזו. עדיין לא בכרטיס: חום שמניע את הזרימה (ציפה) ויעדים. דורש רשת ללא עידון מקומי וללא תאים חתוכים, ופותר שנבנה לכרטיסים גרפיים.",
+    "multiphysics.model_gpu_hint": "פותר את הזרימה בכרטיס הגרפי, על סריג עדין מהרשת, כך שנכנסים הרבה יותר תאים. הטמפרטורות נפתרות לאחר מכן על הרשת מתוך הזרימה הזו. יעדים עדיין אינם במעקב בכרטיס. דורש רשת ללא עידון מקומי וללא תאים חתוכים, ופותר שנבנה לכרטיסים גרפיים.",
     "multiphysics.model_gpu_refine": "תאי סריג לכל תא רשת, לאורך כל ציר"
   },
   "ja": {
     "multiphysics.model_gpu": "グラフィックカードで実行",
-    "multiphysics.model_gpu_hint": "グリッドより細かい格子を使ってグラフィックスカード上で流れを解くため、はるかに多くのセルを扱えます。温度はその流れを使ってグリッド上で後から解きます。カードではまだ扱えないもの: 流れを駆動する熱（浮力）とゴール。局所細分化とカットセルのないグリッドと、グラフィックスカード用にビルドされたソルバーが必要です。",
+    "multiphysics.model_gpu_hint": "グリッドより細かい格子を使ってグラフィックスカード上で流れを解くため、はるかに多くのセルを扱えます。温度はその流れを使ってグリッド上で後から解きます。ゴールはカードではまだ追跡されません。局所細分化とカットセルのないグリッドと、グラフィックスカード用にビルドされたソルバーが必要です。",
     "multiphysics.model_gpu_refine": "格子セル1個あたりのラティスセル数（各軸方向）"
   },
   "ko": {
     "multiphysics.model_gpu": "그래픽 카드에서 실행",
-    "multiphysics.model_gpu_hint": "그리드보다 촘촘한 격자로 그래픽 카드에서 유동을 풀어 훨씬 많은 셀을 다룰 수 있습니다. 온도는 그 유동으로 그리드에서 이어서 풉니다. 카드에서 아직 지원하지 않는 것: 유동을 일으키는 열(부력)과 목표. 국부 세분화와 컷 셀이 없는 그리드, 그리고 그래픽 카드용으로 빌드된 솔버가 필요합니다.",
+    "multiphysics.model_gpu_hint": "그리드보다 촘촘한 격자로 그래픽 카드에서 유동을 풀어 훨씬 많은 셀을 다룰 수 있습니다. 온도는 그 유동으로 그리드에서 이어서 풉니다. 목표는 카드에서 아직 추적되지 않습니다. 국부 세분화와 컷 셀이 없는 그리드, 그리고 그래픽 카드용으로 빌드된 솔버가 필요합니다.",
     "multiphysics.model_gpu_refine": "격자 셀 하나당 래티스 셀 수(각 축 방향)"
   },
   "vi": {
     "multiphysics.model_gpu": "Chạy trên card đồ họa",
-    "multiphysics.model_gpu_hint": "Giải dòng chảy trên card đồ họa, trên một mạng lưới mịn hơn lưới tính, nên chứa được nhiều ô hơn hẳn. Sau đó nhiệt độ được giải trên lưới từ dòng chảy đó. Chưa có trên card: nhiệt làm dòng chảy chuyển động (lực nổi) và các mục tiêu. Cần lưới không có tinh chỉnh cục bộ, không có ô cắt, và bộ giải được dựng cho card đồ họa.",
+    "multiphysics.model_gpu_hint": "Giải dòng chảy trên card đồ họa, trên một mạng lưới mịn hơn lưới tính, nên chứa được nhiều ô hơn hẳn. Sau đó nhiệt độ được giải trên lưới từ dòng chảy đó. Các mục tiêu chưa được theo dõi trên card. Cần lưới không có tinh chỉnh cục bộ, không có ô cắt, và bộ giải được dựng cho card đồ họa.",
     "multiphysics.model_gpu_refine": "Số ô mạng trên mỗi ô lưới, theo mỗi trục"
   },
   "zh": {
     "multiphysics.model_gpu": "在显卡上运行",
-    "multiphysics.model_gpu_hint": "在图形卡上用比网格更细的格子求解流动，因此可容纳多得多的单元。随后根据该流动在网格上求解温度。图形卡上尚不支持：驱动流动的热（浮力）和目标。需要没有局部加密、没有切割单元的网格，以及为图形卡构建的求解器。",
+    "multiphysics.model_gpu_hint": "在图形卡上用比网格更细的格子求解流动，因此可容纳多得多的单元。随后根据该流动在网格上求解温度。图形卡上尚不跟踪目标。需要没有局部加密、没有切割单元的网格，以及为图形卡构建的求解器。",
     "multiphysics.model_gpu_refine": "每个网格单元的格子单元数（沿每个轴）"
   }
 }

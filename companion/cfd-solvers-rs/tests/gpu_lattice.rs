@@ -151,11 +151,42 @@ fn heat_after_a_flow_on_the_card_matches_the_processors() {
     assert!((out - 2.0).abs() < 0.1, "{out} W");
 }
 
+/// Heat that drives the flow: de Vahl Davis's square cavity (1983), a warm wall facing a cool
+/// one at Rayleigh number 1000 and Prandtl number 0.71, whose warm wall gives off 1.118 times
+/// what still air would conduct. The lattice carries the flow, the grid the heat, each lifting
+/// or carrying the other every few steps.
+#[test]
+fn heat_that_drives_the_flow_on_the_card_turns_the_cavity_over() {
+    let Some(_turn) = card() else { return };
+    let (alpha, nu) = (0.01, 0.0071);
+    let case = json!({
+        "solver": "collocated_flow3d", "method": "piso",
+        "mesh": {"dimensions": [16, 16, 1], "lengths": {"x": 1.0, "y": 1.0, "z": 0.0625}},
+        "config": {"dt": 0.04, "density": 1.0, "kinematic_viscosity": nu},
+        "output": {"steps": 2000, "output_interval": 2000},
+        "velocity_boundaries": [
+            {"patch": "left", "kind": "fixed_value"}, {"patch": "right", "kind": "fixed_value"},
+            {"patch": "bottom", "kind": "fixed_value"}, {"patch": "top", "kind": "fixed_value"},
+            {"patch": "front", "kind": "slip"}, {"patch": "back", "kind": "slip"}],
+        "thermal": {"fluid": {"specific_heat_j_per_kg_k": 1.0, "conductivity_w_per_m_k": alpha}, "inflow_temperature_k": 300.0, "solids": [],
+            "boundaries": [
+                {"patch": "left", "condition": {"kind": "temperature", "temperature_k": 300.5}},
+                {"patch": "right", "condition": {"kind": "temperature", "temperature_k": 299.5}}],
+            "buoyancy": {"gravity_m_per_s2": [0.0, -1.0, 0.0], "expansion_per_k": 1.0e3 * nu * alpha, "reference_temperature_k": 300.0}},
+        "gpu": {"refine": 2, "reference_speed_m_per_s": 0.3}
+    });
+    let report = heat_report("cavity", case);
+    let hot = report["conducted_heat_out_w"].as_array().unwrap().iter().find(|p| p["patch"] == "left").unwrap();
+    let nusselt = -hot["w"].as_f64().unwrap() / (alpha * 1.0 * 0.0625);
+    eprintln!("cavity: Nusselt {nusselt}, storage {} W, model {}", report["storage_rate_w"], report["model"]);
+    assert!((nusselt - 1.118).abs() < 0.05 * 1.118, "Nusselt number {nusselt}");
+}
+
 /// What the lattice does not do yet is refused by name, before anything runs.
 #[test]
-fn heat_that_drives_the_flow_is_refused_on_the_card_by_name() {
-    let mut case = heated();
-    case["thermal"]["buoyancy"] = json!({"gravity_m_per_s2": [0.0, -9.81, 0.0], "expansion_per_k": 0.0033, "reference_temperature_k": 300.0});
+fn goals_on_the_graphics_card_are_refused_by_name() {
+    let mut case = channel();
+    case["goals"] = json!([{"kind": "global_mean_speed", "name": "mean"}]);
     let scratch = Scratch::new("refused");
     let case: Case = serde_json::from_value(case).unwrap();
     let why = case.run(&scratch.0).unwrap_err().to_string();

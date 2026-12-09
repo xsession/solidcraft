@@ -509,6 +509,8 @@ impl Case {
                 "gpu_lattice_flow_v1".into(),
                 #[cfg(feature = "gpu")]
                 "gpu_lattice_heat_v1".into(),
+                #[cfg(feature = "gpu")]
+                "gpu_lattice_buoyancy_v1".into(),
             ],
             complete_clone: false,
             execution_completed: false,

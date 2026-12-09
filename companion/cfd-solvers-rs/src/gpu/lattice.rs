@@ -39,6 +39,7 @@ struct Params {
     probes: u32,
     gravity: [f32; 4],
     sides: [u32; 8],
+    grid: [u32; 4],
 }
 
 /// One fan, as the kernel reads it (see `Fan` in `lattice.wgsl`).
@@ -87,6 +88,9 @@ pub struct Setup {
     pub regions: Vec<RegionGpu>,
     pub inlets: [[f32; 4]; INLETS],
     pub probes: Vec<ProbeGpu>,
+    /// The case's grid, when each of its cells carries an acceleration of its own (buoyancy):
+    /// see `Lattice::set_acceleration`.
+    pub grid: Option<[usize; 3]>,
 }
 
 /// Bytes of graphics memory a lattice of `cells` cells takes: two copies of the populations
@@ -105,6 +109,8 @@ pub struct Lattice {
     moments: wgpu::Buffer,
     sums: wgpu::Buffer,
     probes: usize,
+    /// Cells of the grid that carries accelerations (0 without one).
+    grid_cells: usize,
     groups: [wgpu::BindGroup; 2],
     step: wgpu::ComputePipeline,
     measure: wgpu::ComputePipeline,
@@ -168,7 +174,17 @@ impl Lattice {
         let fans = filled(&device, &queue, "fans", &padded(&setup.fans, MAX_FANS));
         let porous = filled(&device, &queue, "porous", &porous);
         let regions = filled(&device, &queue, "regions", &setup.regions);
-        let inlets = filled(&device, &queue, "inlets", &setup.inlets);
+        // The inlets, then (with a grid) each grid cell's acceleration, none to start with.
+        let grid_cells = match setup.grid {
+            Some(g) => {
+                let cells = g.iter().try_fold(1usize, |p, x| p.checked_mul(*x)).filter(|c| *c > 0 && g.iter().all(|x| *x <= 1 << 20));
+                cells.ok_or_else(|| failure("the grid for accelerations must have cells, at most 1 048 576 along an axis"))?
+            }
+            None => 0,
+        };
+        let mut inlet_values = setup.inlets.to_vec();
+        inlet_values.resize(INLETS + grid_cells, [0.0; 4]);
+        let inlets = filled(&device, &queue, "inlets", &inlet_values);
         let probes = filled(&device, &queue, "probes", &setup.probes);
         // Rows of the 2-D dispatch: no dimension may pass the card's limit.
         let groups = cells.div_ceil(64) as u64;
@@ -192,6 +208,7 @@ impl Lattice {
             probes: setup.probes.len() as u32,
             gravity: [setup.gravity[0], setup.gravity[1], setup.gravity[2], 0.0],
             sides: [s[0], s[1], s[2], s[3], s[4], s[5], 0, 0],
+            grid: setup.grid.map_or([0; 4], |g| [g[0] as u32, g[1] as u32, g[2] as u32, 1]),
         };
         let params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("lattice parameters"),
@@ -258,6 +275,7 @@ impl Lattice {
             moments,
             sums,
             probes: setup.probes.len(),
+            grid_cells,
             groups,
             step,
             measure,
@@ -296,6 +314,14 @@ impl Lattice {
         if !fans.is_empty() {
             self.queue.write_buffer(&self.fans, 0, bytemuck::cast_slice(fans));
         }
+    }
+
+    /// The acceleration (lattice units) of each cell of the setup's grid, x fastest: every
+    /// lattice cell in a grid cell is pushed by it, on top of the case's own acceleration.
+    pub fn set_acceleration(&self, cells: &[[f32; 4]]) -> Result<()> {
+        require(self.grid_cells > 0 && cells.len() == self.grid_cells, "one acceleration per cell of the lattice's grid")?;
+        self.queue.write_buffer(&self.inlets, 16 * INLETS as u64, bytemuck::cast_slice(cells));
+        Ok(())
     }
 
     /// New inlet velocities.

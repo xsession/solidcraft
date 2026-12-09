@@ -2,14 +2,20 @@
 
 ## Unreleased
 
+- `gpu_lattice_buoyancy_v1` (with the `gpu` feature): `thermal.buoyancy` with `gpu`. The energy
+  equation on the case's grid takes a step every `config.dt` (at least 20 lattice steps, at most
+  4000 steps a run) with the lattice's flow of that moment through each grid face, and every
+  lattice cell is lifted by its grid cell's temperature (Boussinesq) until the next. Flow frames
+  carry `temperature_k`. de Vahl Davis's cavity at Rayleigh number 1000 gives a Nusselt number
+  of 1.100 on a 32 × 32 lattice (benchmark 1.118). Without `gpu.reference_speed_m_per_s` the
+  lattice's speed scale allows for a 30 K rise over the domain's longest side.
 - `gpu_lattice_heat_v1` (with the `gpu` feature): a case with `gpu` and `thermal` solves its heat
   after the flow, as the finite-volume run does: the steady conjugate energy equation on the
   case's grid, with every `thermal` member (devices, face sources, partial cells, porous
   `power_w`), fed the lattice's flow through each grid face, averaged over the second half of
   the run from up to 32 read-backs. The same `thermal.vtu`, `thermal_report.json` and
   `thermal_components.csv` are written. A chip in a channel comes out 1% from the
-  finite-volume run's temperature. `thermal.buoyancy` (heat that drives the flow) is still
-  refused with `gpu`.
+  finite-volume run's temperature.
 - `gpu_lattice_flow_v1`, cargo feature `gpu`, optional `gpu` on `collocated_flow3d`: the flow runs
   on a graphics card instead of the finite-volume solver, as a lattice Boltzmann method on a
   lattice `gpu.refine` (1 to 16) times finer than the case's grid along each axis: D3Q19, a

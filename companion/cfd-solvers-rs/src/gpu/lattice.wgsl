@@ -30,6 +30,9 @@ struct Params {
     // Per side (-x, +x, -y, +y, -z, +z): 0 wall, 1 slip, 2 open (its edge cells are boundary cells).
     sides_a: vec4<u32>,
     sides_b: vec4<u32>,
+    // The case's grid (cells along x, y, z) whose cells each carry an acceleration of their
+    // own (buoyancy); w is 1 when they do.
+    grid: vec4<u32>,
 }
 
 // One internal fan: its push along `axis` (lattice acceleration) and, with a speed, its turn.
@@ -71,7 +74,8 @@ struct Probe {
 @group(0) @binding(10) var<storage, read> fans: array<Fan>;
 @group(0) @binding(11) var<storage, read> porous: array<Porous>;
 @group(0) @binding(12) var<storage, read> regions: array<Region>;
-// Inlet velocities (lattice), by inlet index.
+// Inlet velocities (lattice), by inlet index, in the first 8 entries; after them, with
+// `p.grid.w`, the acceleration (lattice) of each cell of the case's grid.
 @group(0) @binding(13) var<storage, read> inlets: array<vec4<f32>>;
 @group(0) @binding(14) var<storage, read_write> moments: array<vec4<f32>>;
 @group(0) @binding(15) var<storage, read> probes: array<Probe>;
@@ -154,6 +158,20 @@ fn wall_velocity(n: u32, x: i32, y: i32, z: i32) -> vec3<f32> {
         }
     }
     return cross(a * region.axis.w, radial);
+}
+
+// The cell of the case's grid along one axis that lattice cell `i` of `n` lies in, the grid
+// having `d` cells there: the grid's node plane c is at lattice plane (c n + d / 2) / d.
+fn grid_index(i: u32, n: u32, d: u32) -> u32 {
+    return min(((i + 1u) * d - d / 2u - 1u) / n, d - 1u);
+}
+
+// The acceleration of the grid cell that the lattice cell at `at` lies in.
+fn grid_acceleration(at: vec3<i32>) -> vec3<f32> {
+    let cx = grid_index(u32(at.x), p.nx, p.grid.x);
+    let cy = grid_index(u32(at.y), p.ny, p.grid.y);
+    let cz = grid_index(u32(at.z), p.nz, p.grid.z);
+    return inlets[8u + (cz * p.grid.y + cy) * p.grid.x + cx].xyz;
 }
 
 fn equilibrium(q: u32, rho: f32, u: vec3<f32>) -> f32 {
@@ -286,6 +304,9 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     // Body force per unit volume (lattice): the case's acceleration and the fans' push.
     var force = p.gravity.xyz * rho;
+    if (p.grid.w == 1u) {
+        force += grid_acceleration(at) * rho;
+    }
     var u = (m + 0.5 * force) / rho;
     let fan = (word >> 3u) & 31u;
     if (fan > 0u) {

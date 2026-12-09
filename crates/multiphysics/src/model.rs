@@ -1961,17 +1961,6 @@ fn gpu_flow(case: &mut Value, refine: u8, notes: &mut Vec<String>) -> Result<()>
         }
     }
     let object = case.as_object_mut().ok_or_else(|| bad("the case must be an object"))?;
-    // Heat is solved after the flow on the card, the way the processor solves it, unless the
-    // heat is to drive the flow: that the card does not do yet.
-    let buoyant = object.get("thermal").is_some_and(|t| t.get("buoyancy").is_some_and(|b| !b.is_null()));
-    if buoyant && object.remove("thermal").is_some() {
-        notes.push("the graphics card does not let heat drive the flow (buoyancy) yet, so it solves the flow alone; for temperatures, turn buoyancy off or run on the processor".into());
-        if let Some(blocks) = object.get_mut("porous_blocks").and_then(Value::as_array_mut) {
-            for block in blocks.iter_mut().filter_map(Value::as_object_mut) {
-                block.remove("power_w");
-            }
-        }
-    }
     if object.remove("goals").is_some() {
         notes.push("goals are not followed on the graphics card: the run goes its whole time".into());
     }
@@ -3057,14 +3046,11 @@ mod tests {
         let built = build(&channel(), &card, &duct()).expect("heat kept");
         assert!(built.case.get("thermal").is_some() && built.case.get("goals").is_none() && built.case.get("goal_control").is_none());
         assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "gpu_lattice_heat_v1"));
-        // Heat that drives the flow is not the card's yet: the flow alone, and the notes say so.
-        card.heat = Some(ModelHeat {
-            buoyancy: Some(ModelBuoyancy { gravity_m_per_s2: [0.0, 0.0, -9.81], expansion_per_k: 3.41e-3, reference_temperature_k: None }),
-            ..ModelHeat::default()
-        });
-        let built = build(&channel(), &card, &duct()).expect("heat left out");
-        assert!(built.case.get("thermal").is_none());
-        assert!(built.notes.iter().any(|n| n.contains("flow alone")), "{:?}", built.notes);
+        // Heat that drives the flow goes too, and asks for that of the card.
+        card.heat = Some(ModelHeat { buoyancy: Some(ModelBuoyancy::AIR), ..ModelHeat::default() });
+        let built = build(&channel(), &card, &duct()).expect("buoyancy kept");
+        assert!(built.case.pointer("/thermal/buoyancy").is_some());
+        assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "gpu_lattice_buoyancy_v1"));
         card.heat = None;
         // Back on the processor, a case built from the card's no longer asks for the card.
         let mut processor = card.clone();
