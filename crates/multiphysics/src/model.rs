@@ -1961,10 +1961,6 @@ fn gpu_flow(case: &mut Value, refine: u8, notes: &mut Vec<String>) -> Result<()>
         }
     }
     let object = case.as_object_mut().ok_or_else(|| bad("the case must be an object"))?;
-    if object.remove("goals").is_some() {
-        notes.push("goals are not followed on the graphics card: the run goes its whole time".into());
-    }
-    object.remove("goal_control");
     object.remove("turbulence");
     object.insert("gpu".into(), json!({"refine": refine}));
     notes.push(format!("the flow runs on the graphics card, on a lattice {refine} times finer than the grid along each axis"));
@@ -3041,10 +3037,17 @@ mod tests {
         assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "gpu_lattice_flow_v1"));
         crate::airflow::validate(&built.case).expect("a valid case for the graphics card");
         assert!(built.notes.iter().any(|n| n.contains("on the graphics card")), "{:?}", built.notes);
-        // Heat goes with the flow to the card and asks for the card's heat; goals are left out.
+        // A goal goes to the card and asks for the card's.
+        assert!(!crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "gpu_lattice_goals_v1"));
+        card.goals =
+            vec![ModelGoal { name: "v_max".into(), kind: ModelGoalKind::GlobalMaxSpeed, face: None, point_mm: None, expression: None, body: None }];
+        let built = build(&channel(), &card, &duct()).expect("a goal kept");
+        assert_eq!(built.case["goals"][0]["kind"], "global_max_speed");
+        assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "gpu_lattice_goals_v1"));
+        // Heat goes with the flow to the card and asks for the card's heat.
         card.heat = Some(ModelHeat::default());
         let built = build(&channel(), &card, &duct()).expect("heat kept");
-        assert!(built.case.get("thermal").is_some() && built.case.get("goals").is_none() && built.case.get("goal_control").is_none());
+        assert!(built.case.get("thermal").is_some());
         assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "gpu_lattice_heat_v1"));
         // Heat that drives the flow goes too, and asks for that of the card.
         card.heat = Some(ModelHeat { buoyancy: Some(ModelBuoyancy::AIR), ..ModelHeat::default() });

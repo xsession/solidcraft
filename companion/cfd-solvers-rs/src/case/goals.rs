@@ -389,6 +389,11 @@ impl GoalMonitor {
         step % self.control.window_steps == 0 && self.goals.iter().any(|g| g.kind.thermal())
     }
 
+    /// Whether any goal reads a temperature or a heat flow.
+    pub fn thermal(&self) -> bool {
+        self.goals.iter().any(|g| g.kind.thermal())
+    }
+
     pub fn due(&self, step: usize) -> bool {
         step % self.control.window_steps == 0
     }

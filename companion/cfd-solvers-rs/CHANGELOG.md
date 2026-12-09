@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `gpu_lattice_goals_v1` (with the `gpu` feature): `goals` and `goal_control` with `gpu`. The
+  goals are the finite-volume run's, read on the case's grid of fluid cells: each cell the mean
+  of its lattice cells, each face the lattice's flow through it, both averaged over eight looks
+  between two evaluations, so the lattice's sound waves do not pass for change. A goal's step
+  counts the case's own time steps. Without `thermal.buoyancy`, temperatures are solved anew at
+  each evaluation, and the last evaluation reads the run's reports. A heated channel's goals
+  agree with the processor's: flow out 0.9%, mean speed 0.9%, chip's rise 1.4%, inlet pressure
+  2.3%. Pressures settle more slowly than on the processor.
 - `gpu_lattice_buoyancy_v1` (with the `gpu` feature): `thermal.buoyancy` with `gpu`. The energy
   equation on the case's grid takes a step every `config.dt` (at least 20 lattice steps, at most
   4000 steps a run) with the lattice's flow of that moment through each grid face, and every

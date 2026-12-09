@@ -7,8 +7,9 @@
 //! move; the parts themselves stand) are carried over. Heat is solved after the flow, on the
 //! case's grid, as the finite-volume run solves it; with `thermal.buoyancy` it is stepped with
 //! the flow and lifts the air.
-//! Goals, dust, cut cells and the other finite-volume members are refused: a run never drops
-//! what the case asked for.
+//! Goals are followed on the case's grid, on the flow averaged between their evaluations. Dust,
+//! cut cells and the other finite-volume members are refused: a run never drops what the case
+//! asked for.
 //!
 //! The fields are written on the case's grid, each cell the mean of its lattice cells, in the
 //! finite-volume run's files and names, so whatever reads those reads these.
@@ -41,6 +42,51 @@ const FLOW_SAMPLES: usize = 32;
 const HEAT_STEPS: usize = 4000;
 /// The temperature rise the lattice's speed scale allows for where heat drives the flow, K.
 const BUOYANT_RISE_K: f64 = 30.0;
+
+/// How many times the flow is read back between two evaluations of the goals.
+const GOAL_LOOKS: usize = 8;
+
+/// The flow the goals read, summed over the looks since their last evaluation: the volume flow
+/// through each face of the goals' mesh, and each cell's velocity and kinematic pressure.
+#[derive(Default)]
+struct GoalFlow {
+    flux: Vec<f64>,
+    velocity: Vec<Vec3>,
+    pressure: Vec<f64>,
+    looks: u32,
+}
+
+impl GoalFlow {
+    fn add(&mut self, flux: &[f64], velocity: &[Vec3], pressure: &[f64]) {
+        if self.looks == 0 {
+            self.flux = flux.to_vec();
+            self.velocity = velocity.to_vec();
+            self.pressure = pressure.to_vec();
+        } else {
+            for (sum, v) in self.flux.iter_mut().zip(flux) {
+                *sum += v;
+            }
+            for (sum, v) in self.velocity.iter_mut().zip(velocity) {
+                *sum = *sum + *v;
+            }
+            for (sum, v) in self.pressure.iter_mut().zip(pressure) {
+                *sum += v;
+            }
+        }
+        self.looks += 1;
+    }
+
+    /// The means, and a fresh start.
+    fn take(&mut self) -> (Vec<f64>, Vec<Vec3>, Vec<f64>) {
+        let by = 1.0 / f64::from(self.looks.max(1));
+        self.looks = 0;
+        (
+            std::mem::take(&mut self.flux).into_iter().map(|v| v * by).collect(),
+            std::mem::take(&mut self.velocity).into_iter().map(|v| v * by).collect(),
+            std::mem::take(&mut self.pressure).into_iter().map(|v| v * by).collect(),
+        )
+    }
+}
 
 const SIDES: [&str; 6] = ["left", "right", "bottom", "top", "front", "back"];
 
@@ -95,7 +141,6 @@ fn side_axis(side: usize) -> (usize, bool) {
 
 pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, m: &mut RunManifest) -> Result<()> {
     for (present, what) in [
-        (!case.goals.is_empty() || case.goal_control.is_some(), "goals"),
         (case.dust.is_some(), "dust"),
         (case.cut_cells, "cut cells"),
         (!case.face_conditions.is_empty(), "conditions on body faces"),
@@ -608,8 +653,8 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     // (m/s, by lattice cell and axis): through a grid face go the lattice faces on it, each
     // with the mean of the two lattice cells it lies between (none where either is solid), or
     // at a side of the domain with its edge cell's own (none at a wall).
-    let face_flows = |state: &super::conjugate::EnergyState, speed_at: &dyn Fn(usize, usize) -> f64| -> Vec<f64> {
-        state.fluid_flux_from(|centre: Vec3, area: Vec3| -> f64 {
+    let through = |speed_at: &dyn Fn(usize, usize) -> f64, centre: Vec3, area: Vec3| -> f64 {
+        {
             let (centre, area) = ([centre.x, centre.y, centre.z], [area.x, area.y, area.z]);
             let axis = (0..3).fold(0, |best, a| if area[a].abs() > area[best].abs() { a } else { best });
             let (b, c) = ((axis + 1) % 3, (axis + 2) % 3);
@@ -646,7 +691,63 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
                 }
             }
             sum * spacing[b] * spacing[c] * area[axis].signum()
-        })
+        }
+    };
+    let face_flows = |state: &super::conjugate::EnergyState, speed_at: &dyn Fn(usize, usize) -> f64| -> Vec<f64> {
+        state.fluid_flux_from(|centre, area| through(speed_at, centre, area))
+    };
+    // Goals, as on the processor: followed on the case's grid of fluid cells, each cell with
+    // the mean of its lattice cells, each face with the lattice's flow through it. A goal's
+    // step counts the case's own time steps.
+    let goal_mesh = if case.goals.is_empty() { None } else { Some(case.build_mesh()?.0) };
+    let mut monitor = match &goal_mesh {
+        Some(mesh) => super::goals::GoalMonitor::new(case, mesh)?,
+        None => None,
+    };
+    let fixed_pressure = goal_mesh.as_ref().map(|mesh| super::goals::fixed_pressure_lookup(case, mesh)).unwrap_or_default();
+    let case_steps = |step: usize| (step as f64 * scales.dt / config.dt).round() as usize;
+    let goal_every = ((case.goal_control.unwrap_or_default().window_steps as f64 * config.dt / scales.dt).round() as usize).max(1);
+    let mut next_goal = goal_every;
+    let goal_look_every = (goal_every / GOAL_LOOKS).max(1);
+    let mut next_goal_look = goal_look_every;
+    let mut goal_flow = GoalFlow::default();
+    // The grid cell each lattice cell lies in, by axis.
+    let grid_of: [Vec<usize>; 3] = [0, 1, 2].map(|a| (0..d[a]).flat_map(|c| std::iter::repeat_n(c, edge(a, c + 1) - edge(a, c))).collect());
+    // The velocity (m/s) and kinematic pressure (m²/s²) of every cell of the goals' mesh.
+    let grid_fields = |mesh: &crate::fvm::PolyMesh, moments: &[[f32; 4]]| -> (Vec<Vec3>, Vec<f64>) {
+        let mut sums = vec![[0.0f64; 5]; d[0] * d[1] * d[2]];
+        for k in 0..n[2] {
+            for j in 0..n[1] {
+                for i in 0..n[0] {
+                    let at = index(i, j, k);
+                    if solid.get(at).copied().unwrap_or(true) {
+                        continue;
+                    }
+                    let cell = match (grid_of[0].get(i), grid_of[1].get(j), grid_of[2].get(k)) {
+                        (Some(x), Some(y), Some(z)) => (z * d[1] + y) * d[0] + x,
+                        _ => continue,
+                    };
+                    if let (Some(v), Some(sum)) = (moments.get(at), sums.get_mut(cell)) {
+                        for c in 0..4 {
+                            sum[c] += f64::from(v[c]);
+                        }
+                        sum[4] += 1.0;
+                    }
+                }
+            }
+        }
+        let speed = scales.speed();
+        mesh.cells()
+            .iter()
+            .map(|cell| {
+                let c = [cell.center.x, cell.center.y, cell.center.z];
+                let at: [usize; 3] = [0, 1, 2].map(|a| ((c[a] / hs[a]).floor().max(0.0) as usize).min(d[a] - 1));
+                match sums.get((at[2] * d[1] + at[1]) * d[0] + at[0]).filter(|s| s[4] > 0.0) {
+                    Some(s) => (Vec3::new(s[1], s[2], s[3]) * (speed / s[4]), (s[0] / s[4] - 1.0) / 3.0 * speed * speed),
+                    None => (Vec3::ZERO, 0.0),
+                }
+            })
+            .unzip()
     };
     if !case.skip_initial_frame {
         let start = energy.as_ref().filter(|_| buoyancy.is_some()).map(|(state, heat)| state.cell_temperature(heat.inflow_temperature_k));
@@ -674,10 +775,16 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     let started = std::time::Instant::now();
     let mut step = 0;
     let mut next_frame = frame_every;
+    // The goals' latest values, for the progress file while the run goes on.
+    let mut latest_goals = serde_json::Value::Null;
+    let mut sampled = false;
     while step < total {
         let mut batch = CONTROL_STEPS.min(total - step).min(next_frame.saturating_sub(step).max(1));
         if buoyancy.is_some() {
             batch = batch.min(next_heat.saturating_sub(step).max(1));
+        }
+        if monitor.is_some() {
+            batch = batch.min(next_goal.min(next_goal_look).saturating_sub(step).max(1));
         }
         lattice.advance(batch)?;
         step += batch;
@@ -740,14 +847,58 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
             }
         } else if energy.is_some() && (step >= next_sample || step == total) {
             sample(&lattice)?;
+            sampled = true;
             next_sample = step + sample_every;
         }
-        progress.step(step, step as f64 * scales.dt, &serde_json::Value::Null);
+        // The goals read the flow averaged over the looks since the last evaluation, so the
+        // lattice's sound waves do not pass for change. No evaluation just short of the end:
+        // the one after the run stands for it.
+        let mut stopped = false;
+        if let (Some(goals), Some(mesh)) = (monitor.as_mut(), goal_mesh.as_ref()) {
+            let due = step >= next_goal && total - step > goal_every / 2;
+            if due || step >= next_goal_look || step == total {
+                next_goal_look = step + goal_look_every;
+                let moments = lattice.moments()?;
+                let speed = scales.speed();
+                let speed_at = |cell: usize, axis: usize| moments.get(cell).map_or(0.0, |v: &[f32; 4]| f64::from(v[axis + 1]) * speed);
+                let flux: Vec<f64> = match energy.as_ref() {
+                    Some((state, _)) => face_flows(state, &speed_at),
+                    None => mesh.faces().iter().map(|f| through(&speed_at, f.center, f.area)).collect(),
+                };
+                let (velocity, pressure) = grid_fields(mesh, &moments);
+                goal_flow.add(&flux, &velocity, &pressure);
+            }
+            if due {
+                next_goal = step + goal_every;
+                let (mut flux, velocity, pressure) = goal_flow.take();
+                if let Some((state, heat)) = energy.as_mut() {
+                    state.conserve(&mut flux)?;
+                    if buoyancy.is_none() && goals.thermal() {
+                        state.steady(&flux, heat.inflow_temperature_k)?;
+                    }
+                }
+                let lookup = |patch: usize| fixed_pressure.get(patch).copied().flatten();
+                let at = case_steps(step);
+                if goals.record(at, mesh, &flux, &pressure, &velocity, &lookup, energy.as_ref().map(|(state, _)| state))? {
+                    goals.stopped_at = Some(at);
+                    stopped = true;
+                }
+                latest_goals = goals.latest();
+            }
+        }
+        if stopped && energy.is_some() && buoyancy.is_none() && !sampled {
+            // Stopped before the flow was sampled for the heat: the flow as it stands.
+            sample(&lattice)?;
+        }
+        progress.step(step, step as f64 * scales.dt, &latest_goals);
         // No frame just short of the end: the last step's frame stands for it.
-        if (step >= next_frame && total - step > frame_every / 2) || step == total {
+        if (step >= next_frame && total - step > frame_every / 2) || step == total || stopped {
             let now = energy.as_ref().filter(|_| buoyancy.is_some()).map(|(state, heat)| state.cell_temperature(heat.inflow_temperature_k));
             write(&lattice, step, now.as_deref(), m, &mut frames)?;
             next_frame = step + frame_every;
+        }
+        if stopped {
+            break;
         }
     }
     let wall = started.elapsed().as_secs_f64();
@@ -757,8 +908,8 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         m.files.push("flow.pvd".into());
     }
 
-    if let Some((state, heat)) = energy.as_mut() {
-        let flux = match last_flux.take() {
+    let heat_flux = match energy.as_mut() {
+        Some((state, heat)) => Some(match last_flux.take() {
             // Heat that drove the flow has been stepped with it: its state stands as it is.
             Some(flux) => {
                 m.metrics.insert("gpu_heat_steps".into(), f64::from(heat_steps));
@@ -775,8 +926,23 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
                 state.steady(&flux, heat.inflow_temperature_k)?;
                 flux
             }
-        };
-        state.finish(case, heat, &flux, out, m)?;
+        }),
+        None => None,
+    };
+    // The goals after the run, with the temperatures the reports give.
+    if let (Some(goals), Some(mesh)) = (monitor.as_mut(), goal_mesh.as_ref()) {
+        if goals.stopped_at.is_none() {
+            let (mut flux, velocity, pressure) = goal_flow.take();
+            if let Some((state, _)) = energy.as_ref() {
+                state.conserve(&mut flux)?;
+            }
+            let lookup = |patch: usize| fixed_pressure.get(patch).copied().flatten();
+            goals.record(case_steps(step), mesh, &flux, &pressure, &velocity, &lookup, energy.as_ref().map(|(state, _)| state))?;
+        }
+        goals.write(out, m)?;
+    }
+    if let (Some((state, heat)), Some(flux)) = (energy.as_mut(), heat_flux.as_ref()) {
+        state.finish(case, heat, flux, out, m)?;
     }
 
     // Reports.

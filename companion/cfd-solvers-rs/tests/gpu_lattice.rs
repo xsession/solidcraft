@@ -127,7 +127,18 @@ fn heat_report(tag: &str, case: serde_json::Value) -> serde_json::Value {
     let scratch = Scratch::new(tag);
     let case: Case = serde_json::from_value(case).unwrap();
     assert!(case.run(&scratch.0).unwrap().execution_completed);
-    serde_json::from_str(&std::fs::read_to_string(scratch.0.join("thermal_report.json")).unwrap()).unwrap()
+    let mut report: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(scratch.0.join("thermal_report.json")).unwrap()).unwrap();
+    // The goals' report with it, where the case has goals.
+    if let Ok(goals) = std::fs::read_to_string(scratch.0.join("goals.json")) {
+        report["goals_report"] = serde_json::from_str(&goals).unwrap();
+    }
+    report
+}
+
+/// A goal's last value in a run's report.
+fn goal(report: &serde_json::Value, name: &str) -> f64 {
+    let goals = report["goals_report"]["goals"].as_array().unwrap();
+    goals.iter().find(|g| g["name"] == name).unwrap()["final_value"].as_f64().unwrap()
 }
 
 /// Heat after a flow on the card is the processor's own steady solve, fed the lattice's flow:
@@ -149,6 +160,43 @@ fn heat_after_a_flow_on_the_card_matches_the_processors() {
     // All of the chip's 2 W leaves with the air.
     let out = card["advected_heat_out_w"].as_f64().unwrap();
     assert!((out - 2.0).abs() < 0.1, "{out} W");
+}
+
+/// Goals on the card are the processor's goals, read from the lattice's flow on the case's
+/// grid: what leaves the channel is what the inlet sends in, and the chip's temperature, the
+/// air's speed and the pressure that drives it agree with the processor's run.
+#[test]
+fn goals_on_the_card_follow_the_flow_and_the_heat_as_the_processors_do() {
+    let Some(_turn) = card() else { return };
+    let mut case = heated();
+    case["goals"] = json!([
+        {"name": "out", "kind": "patch_volume_flow", "target": "right"},
+        {"name": "inlet_pressure", "kind": "patch_mean_pressure", "target": "left"},
+        {"name": "mean_speed", "kind": "global_mean_speed"},
+        {"name": "chip", "kind": "solid_max_temperature", "target": "chip"},
+        {"name": "rise", "kind": "equation", "expression": "chip - 300"}]);
+    case["goal_control"] = json!({"window_steps": 100, "relative_tolerance": 0.01});
+    let card = heat_report("goals-card", case.clone());
+    case.as_object_mut().unwrap().remove("gpu");
+    let processor = heat_report("goals-processor", case);
+    for name in ["out", "inlet_pressure", "mean_speed", "chip", "rise"] {
+        let change = |r: &serde_json::Value| r["goals_report"]["goals"].as_array().unwrap().iter().find(|g| g["name"] == name).unwrap()["last_relative_change"].clone();
+        eprintln!("goal {name}: card {} (change {}), processor {} (change {})", goal(&card, name), change(&card), goal(&processor, name), change(&processor));
+    }
+    // 0.1 m/s through 0.32 m × 0.08 m.
+    assert!((goal(&card, "out") - 0.1 * 0.32 * 0.08).abs() < 0.02 * 0.1 * 0.32 * 0.08);
+    for (name, within) in [("inlet_pressure", 0.1), ("mean_speed", 0.03), ("rise", 0.05)] {
+        let (a, b) = (goal(&card, name), goal(&processor, name));
+        assert!((a - b).abs() < within * b.abs(), "{name}: card {a}, processor {b}");
+    }
+    assert!((goal(&card, "rise") - (goal(&card, "chip") - 300.0)).abs() < 1e-9);
+    // The flow and the chip have settled within the 1% asked for. The pressure has not yet: the
+    // lattice's air is slightly compressible, and its sound waves die out slowly in a channel.
+    for g in card["goals_report"]["goals"].as_array().unwrap() {
+        let settled = g["converged"] == true;
+        assert_eq!(settled, g["name"] != "inlet_pressure", "{g}");
+    }
+    assert_eq!(card["goals_report"]["goals"].as_array().unwrap().len(), 5);
 }
 
 /// Heat that drives the flow: de Vahl Davis's square cavity (1983), a warm wall facing a cool
@@ -184,9 +232,9 @@ fn heat_that_drives_the_flow_on_the_card_turns_the_cavity_over() {
 
 /// What the lattice does not do yet is refused by name, before anything runs.
 #[test]
-fn goals_on_the_graphics_card_are_refused_by_name() {
+fn cut_cells_on_the_graphics_card_are_refused_by_name() {
     let mut case = channel();
-    case["goals"] = json!([{"kind": "global_mean_speed", "name": "mean"}]);
+    case["cut_cells"] = json!(true);
     let scratch = Scratch::new("refused");
     let case: Case = serde_json::from_value(case).unwrap();
     let why = case.run(&scratch.0).unwrap_err().to_string();
