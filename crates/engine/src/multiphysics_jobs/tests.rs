@@ -143,6 +143,14 @@ fn results_keep_only_current_evidence_and_artifacts_survive_reopen() {
     assert!(s.multiphysics_jobs()[0].stale);
     assert!(s.execute("multiphysics.run.keep", &json!({"job_id":job["id"]})).is_err());
     assert_eq!(s.doc.multiphysics.study(&id).unwrap().runs.len(), 1);
+    // A design opened again counts its runs from one again: the next run still gets a name
+    // of its own, so it can be kept beside the one the design holds.
+    s.multiphysics_jobs.next_run = 0;
+    let again = s.execute("multiphysics.run.start", &json!({"id":id})).unwrap();
+    assert_ne!(again["id"], job["id"]);
+    complete(&mut s, &host);
+    s.execute("multiphysics.run.keep", &json!({"job_id":again["id"]})).unwrap();
+    assert_eq!(s.doc.multiphysics.study(&id).unwrap().runs.len(), 2);
 }
 #[test]
 fn running_jobs_report_the_solvers_progress_until_they_end() {

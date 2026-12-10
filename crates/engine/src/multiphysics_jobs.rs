@@ -223,8 +223,16 @@ impl Session {
                 return Err(EngineError::Other("Numerical job history is full".into()));
             }
         }
-        let next = self.multiphysics_jobs.next_run.checked_add(1).ok_or_else(|| EngineError::Other("Numerical run identities exhausted".into()))?;
-        let job_id = format!("mp-{}-{next}", self.uid);
+        // A name no run kept with the study has: a design opened again counts its runs from one
+        // again, and a run named as a kept one could not be kept beside it.
+        let mut next = self.multiphysics_jobs.next_run;
+        let job_id = loop {
+            next = next.checked_add(1).ok_or_else(|| EngineError::Other("Numerical run identities exhausted".into()))?;
+            let candidate = format!("mp-{}-{next}", self.uid);
+            if !study.runs.iter().any(|run| run.id == candidate) {
+                break candidate;
+            }
+        };
         let hash = case_hash(&study.case).map_err(|e| EngineError::Other(e.to_string()))?;
         study.runs.clear();
         let handle = host.start(FrozenRun { id: job_id.clone(), study: study.clone(), case_hash: hash.clone() }).map_err(EngineError::Other)?;
