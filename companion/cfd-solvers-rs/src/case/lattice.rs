@@ -8,8 +8,9 @@
 //! case's grid, as the finite-volume run solves it; with `thermal.buoyancy` it is stepped with
 //! the flow and lifts the air.
 //! Goals are followed on the case's grid, on the flow averaged between their evaluations. Dust is
-//! followed through the grid's mean flow. Cut cells and the other finite-volume members are
-//! refused: a run never drops what the case asked for.
+//! followed through the grid's mean flow. With cut cells, a lattice cell a body's surface crosses
+//! keeps its air and turns back the share of the flow the body fills (Noble and Torczynski 1998).
+//! The other finite-volume members are refused: a run never drops what the case asked for.
 //!
 //! The fields are written on the case's grid, each cell the mean of its lattice cells, in the
 //! finite-volume run's files and names, so whatever reads those reads these.
@@ -88,6 +89,11 @@ impl GoalFlow {
     }
 }
 
+/// With cut cells, the most points along an axis a lattice cell's filled share is measured on,
+/// and the most such points in all.
+const CUT_SUB: usize = 4;
+const MAX_CUT_POINTS: usize = 1 << 28;
+
 const SIDES: [&str; 6] = ["left", "right", "bottom", "top", "front", "back"];
 
 fn unsupported(what: &str) -> SolverError {
@@ -142,7 +148,7 @@ fn side_axis(side: usize) -> (usize, bool) {
 pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, m: &mut RunManifest) -> Result<()> {
     for (present, what) in [
         (case.dust.is_some() && !case.rotating_regions.is_empty(), "dust with rotating regions"),
-        (case.cut_cells, "cut cells"),
+        (case.cut_cells && !case.rotating_regions.is_empty(), "cut cells with rotating regions"),
         (!case.face_conditions.is_empty(), "conditions on body faces"),
         (!case.transferred.is_empty(), "transferred boundary conditions"),
         (case.motion_frames.is_some(), "motion frames"),
@@ -158,6 +164,16 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
             return Err(unsupported(what));
         }
     }
+    // Cut cells are the lattice's own here: what is solved on the case's grid (heat, goals,
+    // dust) keeps the grid's whole cells.
+    let cut = case.cut_cells;
+    let whole_cells;
+    let case = if cut {
+        whole_cells = CollocatedFlowCase { cut_cells: false, ..case.clone() };
+        &whole_cells
+    } else {
+        case
+    };
     require((1..=16).contains(&settings.refine), "gpu.refine must be 1 to 16")?;
     require((1..=settings.refine).contains(&settings.output_refine), "gpu.output_refine must be 1 to gpu.refine")?;
     require(settings.smagorinsky.is_finite() && (0.0..=0.5).contains(&settings.smagorinsky), "gpu.smagorinsky must be 0 to 0.5")?;
@@ -205,9 +221,38 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         fill(&mut solid, obstacle.min, obstacle.max);
     }
     let fine = PolyMeshSpec { dimensions: n, lengths: case.mesh.lengths, xy_shear: 0.0, coordinates: None, open_sides: vec![] };
-    for body in &case.bodies {
-        for (slot, inside) in solid.iter_mut().zip(body.voxelize(&fine)?) {
-            *slot |= inside;
+    // With cut cells, a lattice cell a body's surface crosses keeps its air: how much of it the
+    // bodies fill is measured on `sub` points along each axis, by the rule that says whether a
+    // cell's centre is inside, and the cell is solid only when all of it is filled. `cover` is
+    // each cell's filled share, in 255ths (empty without cut cells).
+    let mut cover: Vec<u8> = Vec::new();
+    if cut && !case.bodies.is_empty() {
+        let sub = (1..=CUT_SUB).rev().find(|s| cells.saturating_mul(s * s * s) <= MAX_CUT_POINTS).unwrap_or(1);
+        require(sub >= 2, "the lattice is too fine for cut cells: lower gpu.refine, or leave cut cells out")?;
+        let finer = PolyMeshSpec { dimensions: [n[0] * sub, n[1] * sub, n[2] * sub], ..fine.clone() };
+        let mut filled = vec![false; cells * sub * sub * sub];
+        for body in &case.bodies {
+            for (slot, inside) in filled.iter_mut().zip(body.voxelize(&finer)?) {
+                *slot |= inside;
+            }
+        }
+        let mut count = vec![0u8; cells];
+        for (at, _) in filled.iter().enumerate().filter(|(_, inside)| **inside) {
+            let (i, j, k) = (at % (n[0] * sub) / sub, at / (n[0] * sub) % (n[1] * sub) / sub, at / (n[0] * sub * n[1] * sub) / sub);
+            if let Some(slot) = count.get_mut(index(i, j, k)) {
+                *slot += 1;
+            }
+        }
+        let all = (sub * sub * sub) as u32;
+        cover = count.iter().map(|c| (u32::from(*c) * 255 / all) as u8).collect();
+        for (slot, c) in solid.iter_mut().zip(&count) {
+            *slot |= u32::from(*c) == all;
+        }
+    } else {
+        for body in &case.bodies {
+            for (slot, inside) in solid.iter_mut().zip(body.voxelize(&fine)?) {
+                *slot |= inside;
+            }
         }
     }
 
@@ -315,6 +360,13 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     for (slot, solid) in info.iter_mut().zip(&solid) {
         if *solid {
             *slot = lb::cell(lb::SOLID, 0, 0, 0, 0);
+        }
+    }
+    // A cut cell's filled share rides in its word; the kernel turns back that share of what
+    // would stream through it.
+    for (slot, share) in info.iter_mut().zip(&cover) {
+        if *slot & 7 == lb::FLUID {
+            *slot |= u32::from(*share) << lb::COVER_SHIFT;
         }
     }
     let mut blocks = |min: [usize; 3], max: [usize; 3], mark: &dyn Fn(u32) -> Option<u32>| -> usize {

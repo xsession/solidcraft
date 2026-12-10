@@ -935,17 +935,12 @@ impl ModelLink {
         }
         if let Some(fan) = &self.fan {
             fan.validate()?;
-            if self.cut_cells {
-                return Err(bad("cut cells do not work with a fan yet; turn cut cells off"));
+            if self.cut_cells && self.gpu_refine.is_none() {
+                return Err(bad("cut cells do not work with a fan yet; turn cut cells off, or run on the graphics card"));
             }
         }
-        if let Some(refine) = self.gpu_refine {
-            if !(1..=MAX_GPU_REFINE).contains(&refine) {
-                return Err(bad(format!("the graphics card's lattice is 1 to {MAX_GPU_REFINE} times finer than the grid")));
-            }
-            if self.cut_cells {
-                return Err(bad("the graphics card does not do cut cells yet; turn cut cells off"));
-            }
+        if self.gpu_refine.is_some_and(|refine| !(1..=MAX_GPU_REFINE).contains(&refine)) {
+            return Err(bad(format!("the graphics card's lattice is 1 to {MAX_GPU_REFINE} times finer than the grid")));
         }
         if self.built_from.as_ref().is_some_and(|hash| hash.len() != 64 || !hash.bytes().all(|b| b.is_ascii_hexdigit())) {
             return Err(Error::Invalid("the model digest must be 64 hexadecimal digits".into()));
@@ -1548,6 +1543,9 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
     let grid_nodes = case_scene::nodes(&case)?;
     let cell_mm = [0, 1, 2].map(|a| grid_nodes[a].windows(2).map(|w| w[1] - w[0]).fold(f64::INFINITY, f64::min) * 1000.0);
     if link.cut_cells {
+        // On the graphics card the cut cells are the lattice's own, and what is solved on the
+        // grid keeps its whole cells: only what turns does not go with them there.
+        let on_card = link.gpu_refine.is_some();
         for (key, what) in [
             ("thermal", "heat transfer"),
             ("transferred", "transferred boundary conditions"),
@@ -1556,6 +1554,9 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
             ("porous_blocks", "porous blocks"),
             ("fan", "an external fan"),
         ] {
+            if on_card && key != "rotating_regions" {
+                continue;
+            }
             if case.get(key).is_some_and(|v| !v.is_null() && v.as_array().is_none_or(|rows| !rows.is_empty())) {
                 return Err(bad(format!("cut cells do not work with {what} yet; turn cut cells off")));
             }
@@ -1945,9 +1946,7 @@ fn gpu_flow(case: &mut Value, refine: u8, notes: &mut Vec<String>) -> Result<()>
     if !even || case.pointer("/mesh/coordinates").is_some_and(|c| !c.is_null()) {
         return Err(bad("the graphics card needs cells of one size along each axis: remove the local refinements, or run on the processor"));
     }
-    for (key, what) in
-        [("cut_cells", "cut cells"), ("face_conditions", "conditions on faces of bodies"), ("motion_frames", "parts moving through the air")]
-    {
+    for (key, what) in [("face_conditions", "conditions on faces of bodies"), ("motion_frames", "parts moving through the air")] {
         let present = case.get(key).is_some_and(|v| match v {
             Value::Null | Value::Bool(false) => false,
             Value::Array(rows) => !rows.is_empty(),
@@ -3070,7 +3069,7 @@ mod tests {
         let mut processor = card.clone();
         processor.gpu_refine = None;
         assert!(build(&built.case, &processor, &duct()).expect("back on the processor").case.get("gpu").is_none());
-        // Cells of one size only, and no cut cells; the lattice is 1 to 16 times finer.
+        // Cells of one size only; the lattice is 1 to 16 times finer.
         card.refinements = vec![Refinement {
             name: "near".into(),
             target: RefineTarget::Region { low_mm: [20.0, 10.0, 10.0], high_mm: [40.0, 30.0, 30.0] },
@@ -3081,9 +3080,16 @@ mod tests {
             panic!("a locally refined grid went to the graphics card: {:?}", built.case["mesh"]);
         }
         card.refinements.clear();
+        // Cut cells go to the card, with the heat they do not go with on the processor, and
+        // ask for the card's.
         card.cut_cells = true;
-        assert!(card.validate().expect_err("cut cells").to_string().contains("cut cells"));
+        card.heat = Some(ModelHeat::default());
+        card.validate().expect("cut cells on the card");
+        let built = build(&channel(), &card, &duct()).expect("cut cells kept");
+        assert!(built.case["cut_cells"] == true && built.case.get("thermal").is_some());
+        assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "gpu_lattice_cut_cells_v1"));
         card.cut_cells = false;
+        card.heat = None;
         for refine in [0, 17] {
             card.gpu_refine = Some(refine);
             assert!(card.validate().is_err(), "{refine}");

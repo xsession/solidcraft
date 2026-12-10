@@ -272,11 +272,52 @@ fn dust_after_a_flow_on_the_card_settles_as_the_plug_flow_formula_says() {
     assert!((entering / (1e-7 * speed * height * 0.02) - 1.0).abs() < 0.02, "{entering}");
 }
 
+/// The channel with a plate lying on its floor from end to end, 26 mm thick: 1.3 lattice cells,
+/// so the staircase puts the plate's top a third of a cell too low. Returns how far the
+/// pressure's fall along the channel is from the 12 ν Q / H³ the true height asks for the flow
+/// that passes, as a share of it.
+fn plate_error(tag: &str, cut: bool) -> f64 {
+    let (top, long, deep) = (0.026, 1.28, 0.08);
+    let corner = |i: usize| [if i & 1 == 0 { 0.0 } else { long }, if i & 2 == 0 { 0.0 } else { top }, if i & 4 == 0 { 0.0 } else { deep }];
+    let mut case = channel();
+    case["bodies"] = json!([{"name": "plate", "vertices": (0..8).map(corner).collect::<Vec<_>>(), "triangles": [
+        [0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
+        [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]]}]);
+    case["cut_cells"] = json!(cut);
+    let scratch = Scratch::new(tag);
+    let case: Case = serde_json::from_value(case).unwrap();
+    assert!(case.run(&scratch.0).unwrap().execution_completed);
+    let report: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(scratch.0.join("gpu_lattice.json")).unwrap()).unwrap();
+    let vtu = std::fs::read_to_string(scratch.0.join(format!("flow_{:06}.vtu", report["steps"].as_u64().unwrap()))).unwrap();
+    let (velocity, pressure) = (array(&vtu, "velocity_m_per_s"), array(&vtu, "kinematic_pressure_m2_per_s2"));
+    // The cells written are the fluid ones, row by row: every row of this channel loses the
+    // same cells to the plate.
+    let rows = pressure.len() / (64 * 4);
+    let at = |i: usize, j: usize| (64 * rows + j * 64) + i;
+    let flow: f64 = (0..rows).map(|j| velocity[3 * at(48, j)] * 0.02).sum();
+    let fall = (pressure[at(56, rows / 2)] - pressure[at(40, rows / 2)]) / (16.0 * 0.02);
+    let height = 0.32 - top;
+    let exact = -12.0 * 0.002 * flow / (height * height * height);
+    eprintln!("plate ({}): {rows} rows, flow {flow}, fall {fall} for {exact}", if cut { "cut cells" } else { "staircase" });
+    fall / exact - 1.0
+}
+
+/// Cut cells on the card put a wall where the body's surface is, not on the nearest edge of a
+/// lattice cell: the pressure that drives the flow over a plate whose top lies inside a cell is
+/// the one its true height asks for, which the staircase misses.
+#[test]
+fn cut_cells_on_the_card_put_the_wall_where_the_surface_is() {
+    let Some(_turn) = card() else { return };
+    let (cut, staircase) = (plate_error("plate-cut", true), plate_error("plate-staircase", false));
+    assert!(cut.abs() < 0.03, "cut cells are {cut} off");
+    assert!(cut.abs() < 0.5 * staircase.abs(), "cut cells {cut}, staircase {staircase}");
+}
+
 /// What the lattice does not do yet is refused by name, before anything runs.
 #[test]
-fn cut_cells_on_the_graphics_card_are_refused_by_name() {
+fn motion_frames_on_the_graphics_card_are_refused_by_name() {
     let mut case = channel();
-    case["cut_cells"] = json!(true);
+    case["motion_frames"] = json!({"from_step": 1, "every_steps": 1});
     let scratch = Scratch::new("refused");
     let case: Case = serde_json::from_value(case).unwrap();
     let why = case.run(&scratch.0).unwrap_err().to_string();

@@ -360,12 +360,22 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
     // equilibrium is kept and relaxed; the rest, which carries no flow and feeds instability
     // where the relaxation time nears one half, is dropped.
     let trace = (pxx + pyy + pzz) / 3.0;
+    // The share of the cell bodies fill (cut cells), weighted as the relaxation asks.
+    let filled = f32((word >> 18u) & 255u) / 255.0;
+    let turned = filled * (tau - 0.5) / ((1.0 - filled) + (tau - 0.5));
     for (var q = 0u; q < 19u; q++) {
         let c = vec3<f32>(f32(CX[q]), f32(CY[q]), f32(CZ[q]));
         let off = 4.5 * W[q] * (c.x * c.x * pxx + c.y * c.y * pyy + c.z * c.z * pzz
             + 2.0 * (c.x * c.y * pxy + c.x * c.z * pxz + c.y * c.z * pyz) - trace);
         let source = W[q] * dot(3.0 * (c - u) + 9.0 * dot(c, u) * c, force);
-        store(q, n, feq[q] + (1.0 - omega) * off + keep * source);
+        var out = feq[q] + (1.0 - omega) * off + keep * source;
+        if (turned > 0.0) {
+            // A cell a body partly fills (Noble and Torczynski 1998): that share of each
+            // population is turned back as off a wall at rest.
+            let o = opposite(q);
+            out = (1.0 - turned) * out + turned * (f[o] - feq[o] + equilibrium(q, rho, vec3<f32>(0.0)));
+        }
+        store(q, n, out);
     }
 }
 

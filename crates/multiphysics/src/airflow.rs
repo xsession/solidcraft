@@ -150,6 +150,8 @@ pub const GPU_BUOYANCY: Requirement = Requirement { capability: "gpu_lattice_buo
 pub const GPU_GOALS: Requirement = Requirement { capability: "gpu_lattice_goals_v1", versions: &["0.19.0"] };
 /// Dust followed through a flow on the graphics card, on the case's grid.
 pub const GPU_DUST: Requirement = Requirement { capability: "gpu_lattice_dust_v1", versions: &["0.19.0"] };
+/// Cut cells in a flow on the graphics card: walls where the bodies' surfaces cross a lattice cell.
+pub const GPU_CUT_CELLS: Requirement = Requirement { capability: "gpu_lattice_cut_cells_v1", versions: &["0.19.0"] };
 /// Air no open side of the domain reaches is filled (`mesh.open_sides`).
 pub const CLOSED_AIR_FILL: Requirement = Requirement { capability: "closed_air_fill_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
@@ -312,6 +314,9 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
         }
         if case.get("dust").is_some_and(|dust| !dust.is_null()) {
             out.push(GPU_DUST);
+        }
+        if case.get("cut_cells").and_then(Value::as_bool) == Some(true) {
+            out.push(GPU_CUT_CELLS);
         }
     }
     if case.pointer("/config/piso_neighbour_update").and_then(Value::as_bool) == Some(true) {

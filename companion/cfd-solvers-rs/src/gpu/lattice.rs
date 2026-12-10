@@ -18,6 +18,9 @@ pub const MAX_REGIONS: usize = 3;
 pub const INLETS: usize = 8;
 pub const MAX_PROBES: usize = 64;
 
+/// Where a cell's word holds the share of it that bodies fill, in 255ths (eight bits).
+pub const COVER_SHIFT: u32 = 18;
+
 pub fn cell(kind: u32, fan: usize, porous: usize, inlet: usize, region: usize) -> u32 {
     kind | ((fan as u32 & 31) << 3) | ((porous as u32 & 31) << 8) | ((inlet as u32 & 7) << 13) | ((region as u32 & 3) << 16)
 }

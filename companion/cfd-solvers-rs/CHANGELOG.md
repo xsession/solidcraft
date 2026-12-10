@@ -2,6 +2,13 @@
 
 ## Unreleased
 
+- `gpu_lattice_cut_cells_v1` (with the `gpu` feature): `cut_cells` with `gpu`. A lattice cell a
+  body's surface crosses keeps its air: the share of it the bodies fill is measured on up to
+  4 × 4 × 4 points, and that share of what streams through the cell is turned back as off a wall
+  at rest (Noble and Torczynski 1998), so a wall lies where the surface is and not on a cell's
+  edge. The pressure's fall over a plate whose top lies 0.3 of a cell inside one is 0.9% from
+  what the true height asks, against 7.1% for the staircase. Heat, goals and dust keep the
+  grid's whole cells, so cut cells go with them here. Not with rotating regions.
 - `gpu_lattice_dust_v1` (with the `gpu` feature): `dust` with `gpu`. After the run the dust is
   followed as in the finite-volume run, through the lattice's flow averaged over the second half
   of the run, each grid cell the mean of its lattice cells (and through the run's temperatures,
