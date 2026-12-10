@@ -1946,13 +1946,12 @@ fn gpu_flow(case: &mut Value, refine: u8, notes: &mut Vec<String>) -> Result<()>
     if !even || case.pointer("/mesh/coordinates").is_some_and(|c| !c.is_null()) {
         return Err(bad("the graphics card needs cells of one size along each axis: remove the local refinements, or run on the processor"));
     }
-    let present = case.get("face_conditions").is_some_and(|v| match v {
-        Value::Null | Value::Bool(false) => false,
-        Value::Array(rows) => !rows.is_empty(),
-        _ => true,
-    });
-    if present {
-        return Err(bad("the graphics card does not do conditions on faces of bodies yet; leave them out, or run on the processor"));
+    // Cut cells and openings on body faces do not go together on the card.
+    let faces = case.get("face_conditions").and_then(Value::as_array).is_some_and(|rows| !rows.is_empty());
+    if faces && case.get("cut_cells").and_then(Value::as_bool) == Some(true) {
+        return Err(bad(
+            "the graphics card does not do conditions on faces of bodies with cut cells yet; leave cut cells out, or run on the processor",
+        ));
     }
     let object = case.as_object_mut().ok_or_else(|| bad("the case must be an object"))?;
     object.remove("turbulence");
@@ -2525,6 +2524,14 @@ mod tests {
         let built = build(&channel(), &link(&[("Side vent", inlet)]), &input).expect("inlet");
         let velocity = built.case["velocity_boundaries"].as_array().into_iter().flatten().find(|r| r["patch"] == "Side_vent").cloned();
         assert_eq!(velocity.map(|r| r["value"].clone()), Some(serde_json::json!({"x":0.0,"y":0.5,"z":0.0})));
+        // On the graphics card the inlet stays on its face, and asks for the card's.
+        let mut card = link(&[("Side vent", inlet)]);
+        card.gpu_refine = Some(2);
+        let on_card = build(&channel(), &card, &input).expect("a face inlet on the card");
+        assert_eq!(on_card.case["face_conditions"], built.case["face_conditions"]);
+        assert!(crate::airflow::requirements(&on_card.case).iter().any(|r| r.capability == "gpu_lattice_faces_v1"));
+        card.cut_cells = true;
+        assert!(build(&channel(), &card, &input).is_err(), "cut cells with a face inlet went to the card");
         // Building again without the condition leaves none of it behind.
         let mut without = duct();
         without.faces = vec![];

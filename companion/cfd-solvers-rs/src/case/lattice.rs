@@ -7,7 +7,9 @@
 //! solids' surfaces move while the parts stand, or, with `motion: turning`, its parts turn
 //! through the lattice: marked where they stand at the start, each step they fill the cells
 //! they have turned to, a body by the share of the cell it covers (so its surface moves
-//! smoothly, not cell by cell), a porous block by its drag on the air moving past it. Heat is solved after the flow, on the
+//! smoothly, not cell by cell), a porous block by its drag on the air moving past it. An inlet or
+//! opening on a body's face (`face_conditions`) makes boundary cells of the body's lattice cells
+//! behind the face. Heat is solved after the flow, on the
 //! case's grid, as the finite-volume run solves it; with `thermal.buoyancy` it is stepped with
 //! the flow and lifts the air.
 //! Goals are followed on the case's grid, on the flow averaged between their evaluations. Dust is
@@ -152,7 +154,7 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     for (present, what) in [
         (case.dust.is_some() && !case.rotating_regions.is_empty(), "dust with rotating regions"),
         (case.cut_cells && !case.rotating_regions.is_empty(), "cut cells with rotating regions"),
-        (!case.face_conditions.is_empty(), "conditions on body faces"),
+        (case.cut_cells && !case.face_conditions.is_empty(), "conditions on body faces with cut cells"),
         (!case.transferred.is_empty(), "transferred boundary conditions"),
         (case.mesh.coordinates.is_some(), "locally refined grids (`mesh.coordinates`)"),
         (case.mesh.xy_shear != 0.0, "sheared grids"),
@@ -289,8 +291,28 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     let mut side_open = [false; 6];
     let mut next_inlet = 0;
     let mut pressure: Option<f64> = None;
+    // Conditions on body faces: a patch that lets air through makes boundary cells of the
+    // body's cells behind its face (`face_kind`: such a cell's word); a wall stays the wall.
+    let condition_of = |name: &str| case.face_conditions.iter().position(|c| c.name == name);
+    let mut face_kind: Vec<Option<u32>> = vec![None; case.face_conditions.len()];
     for b in &case.velocity_boundaries {
         let Some(side) = side_of(&b.patch) else {
+            if let Some(slot) = condition_of(&b.patch).and_then(|ci| face_kind.get_mut(ci)) {
+                match b.kind {
+                    VelocityBoundaryType::Slip => return Err(unsupported("slip on body faces")),
+                    VelocityBoundaryType::ZeroGradient => {
+                        slot.get_or_insert(lb::cell(lb::PRESSURE, 0, 0, 0, 0) | lb::BODY_FACE);
+                    }
+                    VelocityBoundaryType::FixedValue if b.value == Vec3::ZERO => {}
+                    VelocityBoundaryType::FixedValue => {
+                        require(next_inlet < lb::INLETS - 1, "at most 7 inlets are supported on the graphics card")?;
+                        inlets[next_inlet] = [b.value.x, b.value.y, b.value.z];
+                        *slot = Some(lb::cell(lb::VELOCITY, 0, 0, next_inlet, 0) | lb::BODY_FACE);
+                        next_inlet += 1;
+                    }
+                }
+                continue;
+            }
             // A solid's own patch: only the stationary wall it already is.
             require(
                 b.kind == VelocityBoundaryType::FixedValue && b.value == Vec3::ZERO,
@@ -311,12 +333,24 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         }
     }
     for b in &case.pressure_boundaries {
-        let Some(side) = side_of(&b.patch) else { continue };
+        let Some(side) = side_of(&b.patch) else {
+            if let Some(slot) = condition_of(&b.patch).and_then(|ci| face_kind.get_mut(ci)).filter(|_| b.kind == PressureBoundaryType::FixedValue) {
+                require(pressure.is_none_or(|p| p == b.value), "the graphics-card flow solver takes one fixed pressure for all openings")?;
+                pressure = Some(b.value);
+                slot.get_or_insert(lb::cell(lb::PRESSURE, 0, 0, 0, 0) | lb::BODY_FACE);
+            }
+            continue;
+        };
         if b.kind == PressureBoundaryType::FixedValue {
             require(pressure.is_none_or(|p| p == b.value), "the graphics-card flow solver takes one fixed pressure for all openings")?;
             pressure = Some(b.value);
             side_open[side] = true;
         }
+    }
+    let through_faces = face_kind.iter().any(Option::is_some);
+    if through_faces && case.thermal.is_some() {
+        // As on the processor: flow through a body's face would carry heat out of the solid.
+        return Err(unsupported("flow through body faces with heat"));
     }
     // The external fan owns its side's velocity.
     let mut external: Option<(usize, usize, &FanInlet)> = None;
@@ -386,6 +420,54 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         if *solid {
             *slot = lb::cell(lb::SOLID, 0, 0, 0, 0);
         }
+    }
+    // The bodies' cells behind faces that let air through: of each body with such a face, the
+    // cells with air beside them whose face to it is nearest one of the condition's triangles.
+    let mut face_cells = vec![false; if through_faces { cells } else { 0 }];
+    if through_faces {
+        let mut taken: std::collections::BTreeSet<String> = SIDES.iter().map(|s| s.to_string()).chain(case.bodies.iter().map(|b| b.name.clone())).collect();
+        let tables = super::obstacles::condition_tables(&case.bodies, &case.face_conditions, &mut taken)?;
+        for (body, table) in case.bodies.iter().zip(&tables) {
+            let Some(table) = table else { continue };
+            let inside = body.voxelize(&fine)?;
+            let mut points = Vec::new();
+            let mut behind = Vec::new();
+            for k in 0..n[2] {
+                for j in 0..n[1] {
+                    for i in 0..n[0] {
+                        let at = index(i, j, k);
+                        if !inside.get(at).copied().unwrap_or(false) {
+                            continue;
+                        }
+                        let here = [i, j, k];
+                        for (axis, up) in [(0, false), (0, true), (1, false), (1, true), (2, false), (2, true)] {
+                            if (up && here[axis] + 1 >= n[axis]) || (!up && here[axis] == 0) {
+                                continue;
+                            }
+                            let mut beside = here;
+                            beside[axis] = if up { here[axis] + 1 } else { here[axis] - 1 };
+                            if solid.get(index(beside[0], beside[1], beside[2])).copied().unwrap_or(true) {
+                                continue;
+                            }
+                            let mut point = [0, 1, 2].map(|a| (here[a] as f64 + 0.5) * spacing[a]);
+                            point[axis] += if up { 0.5 * spacing[axis] } else { -0.5 * spacing[axis] };
+                            points.push(point);
+                            // With the direction the face looks, as the kernel counts them.
+                            behind.push((at, (2 * axis + usize::from(!up) + 1) as u32));
+                        }
+                    }
+                }
+            }
+            for ((at, looks), triangle) in behind.into_iter().zip(body.nearest_triangles(&points)?) {
+                let kind = table.get(triangle).copied().flatten().and_then(|ci| face_kind.get(ci).copied().flatten());
+                // A cell behind two such faces keeps the first.
+                if let (Some(kind), Some(slot), Some(flag)) = (kind, info.get_mut(at), face_cells.get_mut(at).filter(|f| !**f)) {
+                    *slot = kind | (looks << 3);
+                    *flag = true;
+                }
+            }
+        }
+        require(face_cells.iter().any(|f| *f), "no lattice cell lies behind the body faces that let air through: raise gpu.refine")?;
     }
     // A cut cell's filled share rides in its word; the kernel turns back that share of what
     // would stream through it.
@@ -776,7 +858,16 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
                             0.0
                         }
                     } else {
-                        match (one(plane - 1), one(plane)) {
+                        // A body's cell behind a face that lets air through carries air too.
+                        let faced = |layer: usize| {
+                            let mut ijk = [0; 3];
+                            ijk[axis] = layer;
+                            ijk[b] = u;
+                            ijk[c] = v;
+                            let at = index(ijk[0], ijk[1], ijk[2]);
+                            face_cells.get(at).copied().unwrap_or(false).then(|| speed_at(at, axis))
+                        };
+                        match (one(plane - 1).or_else(|| faced(plane - 1)), one(plane).or_else(|| faced(plane))) {
                             (Some(low), Some(high)) => 0.5 * (low + high),
                             _ => 0.0,
                         }

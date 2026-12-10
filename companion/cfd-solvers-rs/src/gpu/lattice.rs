@@ -10,7 +10,9 @@ use bytemuck::{Pod, Zeroable};
 /// whose surface moves, or of a fluid cell the region's turning parts may sweep), 18–25 the
 /// share bodies fill, 26–27 the region whose turning part stands here at angle 0, with bit 28
 /// for a body and bit 29 for a porous block (the cell's porous bits then name the block that
-/// turns, not one that stands here).
+/// turns, not one that stands here), bit 30 for an inlet or opening on a body's face (a cell of
+/// the body, which takes what it cannot know from the air cell its face looks at: the direction
+/// to it, 1 to 6 as +x, −x, +y, −y, +z, −z, is in the fan's bits).
 pub const FLUID: u32 = 0;
 pub const SOLID: u32 = 1;
 pub const VELOCITY: u32 = 2;
@@ -28,6 +30,8 @@ pub const COVER_SHIFT: u32 = 18;
 pub const REST_SHIFT: u32 = 26;
 pub const REST_BODY: u32 = 1 << 28;
 pub const REST_POROUS: u32 = 1 << 29;
+/// An inlet or opening that is a body's cell behind one of its faces, not an edge cell of a side.
+pub const BODY_FACE: u32 = 1 << 30;
 
 pub fn cell(kind: u32, fan: usize, porous: usize, inlet: usize, region: usize) -> u32 {
     kind | ((fan as u32 & 31) << 3) | ((porous as u32 & 31) << 8) | ((inlet as u32 & 7) << 13) | ((region as u32 & 3) << 16)

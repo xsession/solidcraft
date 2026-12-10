@@ -390,7 +390,7 @@ pub(super) fn build(
 
 /// The condition tables of `conditions`: per body, which condition (if any) owns each of its
 /// triangles, after checking names and triangle lists as [`build`] does.
-fn condition_tables(
+pub(super) fn condition_tables(
     bodies: &[super::bodies::SurfaceBody],
     conditions: &[super::bodies::BodyFaceCondition],
     taken: &mut BTreeSet<String>,

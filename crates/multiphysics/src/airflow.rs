@@ -156,6 +156,8 @@ pub const GPU_CUT_CELLS: Requirement = Requirement { capability: "gpu_lattice_cu
 pub const GPU_TURNING: Requirement = Requirement { capability: "gpu_lattice_turning_v1", versions: &["0.19.0"] };
 /// Frames for playback from a flow on the graphics card (`motion_frames`).
 pub const GPU_MOTION: Requirement = Requirement { capability: "gpu_lattice_motion_v1", versions: &["0.19.0"] };
+/// Conditions on body faces in a flow on the graphics card (`face_conditions`).
+pub const GPU_FACES: Requirement = Requirement { capability: "gpu_lattice_faces_v1", versions: &["0.19.0"] };
 /// Air no open side of the domain reaches is filled (`mesh.open_sides`).
 pub const CLOSED_AIR_FILL: Requirement = Requirement { capability: "closed_air_fill_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
@@ -327,6 +329,9 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
         }
         if case.get("motion_frames").is_some_and(|m| !m.is_null()) {
             out.push(GPU_MOTION);
+        }
+        if nonempty_array(case, "face_conditions") {
+            out.push(GPU_FACES);
         }
     }
     if case.pointer("/config/piso_neighbour_update").and_then(Value::as_bool) == Some(true) {

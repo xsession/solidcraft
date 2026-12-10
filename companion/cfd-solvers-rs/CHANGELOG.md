@@ -2,6 +2,11 @@
 
 ## Unreleased
 
+- `gpu_lattice_faces_v1` (with the `gpu` feature): `face_conditions` with `gpu`. A patch on a
+  body's face that has a velocity or a fixed pressure makes inlets or openings of the body's
+  lattice cells behind the face, each taking what it cannot know from the air cell beside it; a
+  wall patch stays the wall it is, and goals read it on the grid. Slip on a body's face is
+  refused, and so is air through a body's face with `thermal` (as on the processor) or cut cells.
 - `gpu_lattice_turning_v1` and `gpu_lattice_motion_v1` (with the `gpu` feature): with `gpu`, a
   rotating region's `motion` `turning` turns its `parts` through the lattice, and
   `motion_frames` keeps its frames for playback. The parts are marked on the lattice where they

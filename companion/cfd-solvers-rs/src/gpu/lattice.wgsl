@@ -321,13 +321,22 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         // cannot know (an inlet's density, an opening's velocity, and the part of the
         // populations off equilibrium) is taken from it (Guo, Zheng and Shi 2002).
         var inward = at;
-        if (at.x == 0 && p.sides_a[0] == 2u) { inward.x = 1; }
+        let size = vec3<i32>(i32(p.nx), i32(p.ny), i32(p.nz));
+        if ((word & (1u << 30u)) != 0u) {
+            // On a body's face: the air cell the face looks at (its direction rides in the
+            // fan's bits), from this cell of the body.
+            let q = (word >> 3u) & 7u;
+            let t = at + vec3<i32>(CX[q], CY[q], CZ[q]);
+            if (all(t >= vec3<i32>(0)) && all(t < size)) {
+                inward = t;
+            }
+        }
+        else if (at.x == 0 && p.sides_a[0] == 2u) { inward.x = 1; }
         else if (at.x == i32(p.nx) - 1 && p.sides_a[1] == 2u) { inward.x = at.x - 1; }
         else if (at.y == 0 && p.sides_a[2] == 2u) { inward.y = 1; }
         else if (at.y == i32(p.ny) - 1 && p.sides_a[3] == 2u) { inward.y = at.y - 1; }
         else if (at.z == 0 && p.sides_b[0] == 2u) { inward.z = 1; }
         else if (at.z == i32(p.nz) - 1 && p.sides_b[1] == 2u) { inward.z = at.z - 1; }
-        let size = vec3<i32>(i32(p.nx), i32(p.ny), i32(p.nz));
         var donor = n;
         if (all(inward >= vec3<i32>(0)) && all(inward < size)) {
             let candidate = cell_index(inward.x, inward.y, inward.z);

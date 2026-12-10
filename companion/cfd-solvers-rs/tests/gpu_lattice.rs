@@ -372,6 +372,40 @@ fn a_part_turning_on_the_card_is_where_the_turn_takes_it() {
     assert!((row["turns"].as_f64().unwrap() - 0.25).abs() < 0.01, "{row}");
 }
 
+/// An inlet on a body's face: a block on the floor of a channel closed at the left blows 0.1 m/s
+/// up out of its top (0.16 m × 0.08 m). All of it leaves through the opening at the right, and
+/// the goals on the face and on the opening read that flow.
+#[test]
+fn an_inlet_on_a_bodys_face_on_the_card_feeds_the_flow() {
+    let Some(_turn) = card() else { return };
+    let corner = |i: usize| [if i & 1 == 0 { 0.32 } else { 0.48 }, if i & 2 == 0 { 0.0 } else { 0.08 }, if i & 4 == 0 { 0.0 } else { 0.08 }];
+    let mut case = channel();
+    case["mesh"]["open_sides"] = json!(["right"]);
+    case["initial_velocity"] = json!({"x": 0.0, "y": 0.0, "z": 0.0});
+    case["velocity_boundaries"][0] = json!({"kind": "fixed_value", "patch": "left"});
+    case["velocity_boundaries"].as_array_mut().unwrap().push(json!({"kind": "fixed_value", "patch": "vent", "value": {"x": 0.0, "y": 0.1, "z": 0.0}}));
+    case["bodies"] = json!([{"name": "block", "vertices": (0..8).map(corner).collect::<Vec<_>>(), "triangles": [
+        [0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
+        [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]]}]);
+    case["face_conditions"] = json!([{"name": "vent", "body": "block", "triangles": [6, 7]}]);
+    case["goals"] = json!([
+        {"name": "in", "kind": "patch_volume_flow", "target": "vent"},
+        {"name": "out", "kind": "patch_volume_flow", "target": "right"}]);
+    case["goal_control"] = json!({"window_steps": 100, "relative_tolerance": 1e-9});
+    let scratch = Scratch::new("face");
+    let case: Case = serde_json::from_value(case).unwrap();
+    assert!(case.run(&scratch.0).unwrap().execution_completed);
+    let goals: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(scratch.0.join("goals.json")).unwrap()).unwrap();
+    let report = json!({"goals_report": goals});
+    let exact = 0.1 * 0.16 * 0.08;
+    let (inflow, outflow) = (goal(&report, "in"), goal(&report, "out"));
+    eprintln!("face inlet: in {inflow}, out {outflow}, for {exact}");
+    // The face is eight lattice cells wide: at each end a quarter of a cell's flow is lost to
+    // the walls beside it.
+    assert!((outflow.abs() - exact).abs() < 0.05 * exact, "out {outflow} for {exact}");
+    assert!((inflow + outflow).abs() < 0.01 * exact, "in {inflow}, out {outflow}");
+}
+
 /// What the lattice does not do yet is refused by name, before anything runs.
 #[test]
 fn sheared_grids_on_the_graphics_card_are_refused_by_name() {
