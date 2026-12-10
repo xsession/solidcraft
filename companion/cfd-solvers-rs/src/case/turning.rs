@@ -45,6 +45,14 @@ pub(super) struct Parts {
     walls: Vec<String>,
 }
 
+impl Parts {
+    /// The region, the bodies and porous blocks that move through the grid, and the lumped
+    /// bodies' names.
+    pub(super) fn into_parts(self) -> (RotatingRegion, Vec<SurfaceBody>, Vec<PorousBlock>, Vec<String>) {
+        (self.region, self.bodies, self.porous, self.walls)
+    }
+}
+
 /// The turning regions of a case, split off the parts that stand still.
 pub(super) struct TurningParts {
     turning: Vec<Turning>,

@@ -313,11 +313,70 @@ fn cut_cells_on_the_card_put_the_wall_where_the_surface_is() {
     assert!(cut.abs() < 0.5 * staircase.abs(), "cut cells {cut}, staircase {staircase}");
 }
 
+/// A block turning about the middle of a closed box, a quarter turn in the run: it is where the
+/// turn takes it, moving as a rigid body does, the air where it started is free again, and the
+/// frames for playback are kept with the turn made.
+#[test]
+fn a_part_turning_on_the_card_is_where_the_turn_takes_it() {
+    let Some(_turn) = card() else { return };
+    let corner = |i: usize| [if i & 1 == 0 { 0.22 } else { 0.28 }, if i & 2 == 0 { 0.13 } else { 0.19 }, if i & 4 == 0 { 0.0 } else { 0.04 }];
+    let case = json!({
+        "solver": "collocated_flow3d", "method": "piso",
+        "mesh": {"dimensions": [32, 32, 4], "lengths": {"x": 0.32, "y": 0.32, "z": 0.04}},
+        "config": {"density": 1.2, "dt": 0.005, "kinematic_viscosity": 0.001},
+        "velocity_boundaries": [
+            {"kind": "fixed_value", "patch": "left"}, {"kind": "fixed_value", "patch": "right"},
+            {"kind": "fixed_value", "patch": "bottom"}, {"kind": "fixed_value", "patch": "top"},
+            {"kind": "slip", "patch": "front"}, {"kind": "slip", "patch": "back"}
+        ],
+        "bodies": [{"name": "paddle", "vertices": (0..8).map(corner).collect::<Vec<_>>(), "triangles": [
+            [0, 2, 1], [1, 2, 3], [4, 5, 6], [5, 7, 6], [0, 1, 4], [1, 5, 4],
+            [2, 6, 3], [3, 6, 7], [0, 4, 2], [2, 4, 6], [1, 3, 5], [3, 7, 5]]}],
+        "rotating_regions": [{"name": "rotor", "min": [2, 2, 0], "max": [30, 30, 4],
+            "axis_point": {"x": 0.16, "y": 0.16, "z": 0.0}, "axis": {"x": 0.0, "y": 0.0, "z": 1.0}, "rpm": 60.0,
+            "motion": "turning", "parts": ["paddle"]}],
+        "motion_frames": {"from_step": 10, "every_steps": 20},
+        "output": {"steps": 50, "output_interval": 50},
+        "gpu": {"refine": 2}
+    });
+    let scratch = Scratch::new("turning");
+    let case: Case = serde_json::from_value(case).unwrap();
+    assert!(case.run(&scratch.0).unwrap().execution_completed);
+    let report: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(scratch.0.join("gpu_lattice.json")).unwrap()).unwrap();
+    let vtu = std::fs::read_to_string(scratch.0.join(format!("flow_{:06}.vtu", report["steps"].as_u64().unwrap()))).unwrap();
+    let velocity = array(&vtu, "velocity_m_per_s");
+    // The turning part is no solid of the grid: every cell is written.
+    assert_eq!(velocity.len(), 3 * 32 * 32 * 4);
+    let at = |i: usize, j: usize| {
+        let c = (32 * 32 + j * 32) + i;
+        [velocity[3 * c], velocity[3 * c + 1]]
+    };
+    let omega = std::f64::consts::TAU;
+    // Inside the block now, a quarter turn on: Ω × r.
+    for (i, j) in [(15, 24), (16, 25), (14, 26)] {
+        let (x, y) = ((i as f64 + 0.5) * 0.01 - 0.16, (j as f64 + 0.5) * 0.01 - 0.16);
+        let (rigid, v) = ([-omega * y, omega * x], at(i, j));
+        let off = ((v[0] - rigid[0]).powi(2) + (v[1] - rigid[1]).powi(2)).sqrt();
+        eprintln!("turning: cell ({i}, {j}) moves at {v:?}, the block at {rigid:?}");
+        assert!(off < 0.1 * omega * 0.09, "cell ({i}, {j}): {v:?} for {rigid:?}");
+    }
+    // Where it started, the air is no rigid body's: it would move up at 0.57 m/s there.
+    let left = at(25, 16);
+    eprintln!("turning: where the block started the air moves at {left:?}");
+    assert!((left[1] - omega * 0.095).abs() > 0.2 * omega * 0.095, "{left:?}");
+    let motion: serde_json::Value = serde_json::from_slice(&std::fs::read(scratch.0.join("flow_motion.json")).unwrap()).unwrap();
+    assert_eq!(motion["frames"].as_array().unwrap().len(), 3);
+    assert_eq!(motion["cells"].as_u64(), Some(32 * 32 * 4));
+    let row = &motion["turning"][0];
+    assert_eq!(row["name"].as_str(), Some("rotor"));
+    assert!((row["turns"].as_f64().unwrap() - 0.25).abs() < 0.01, "{row}");
+}
+
 /// What the lattice does not do yet is refused by name, before anything runs.
 #[test]
-fn motion_frames_on_the_graphics_card_are_refused_by_name() {
+fn sheared_grids_on_the_graphics_card_are_refused_by_name() {
     let mut case = channel();
-    case["motion_frames"] = json!({"from_step": 1, "every_steps": 1});
+    case["mesh"]["xy_shear"] = json!(0.1);
     let scratch = Scratch::new("refused");
     let case: Case = serde_json::from_value(case).unwrap();
     let why = case.run(&scratch.0).unwrap_err().to_string();

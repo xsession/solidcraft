@@ -1,7 +1,8 @@
 // Lattice Boltzmann flow, D3Q19, on the graphics card (`gpu_lattice_flow_v1`).
 //
 // One thread per lattice cell. Each step pulls the populations streaming into the cell from its
-// neighbours (halfway bounce-back off solids, moving where a solid turns with a rotating region;
+// neighbours (halfway bounce-back off solids, moving where a solid's surface turns with a rotating
+// region; a region's parts that turn through the lattice fill the cells they pass, see `turning_part`;
 // mirrored off slip sides), adds the body forces (Guo's forcing: fans, porous resistance, the
 // case's acceleration), relaxes toward equilibrium with a Smagorinsky eddy viscosity from the
 // non-equilibrium stress (Hou et al. 1996), keeping only the stress part of what is off
@@ -49,9 +50,10 @@ struct Porous {
 }
 
 struct Region {
-    point: vec4<f32>,     // a point of the axis (lattice cells)
+    point: vec4<f32>,     // a point of the axis (lattice cells); w the angle its parts have turned
     axis: vec4<f32>,      // xyz unit axis, w ω (per step, signed)
-    radii: vec4<f32>,     // x inner, y outer (lattice cells); z 1 when radii apply
+    radii: vec4<f32>,     // x inner, y outer (lattice cells); z 1 when radii apply;
+                          // w 1 when the region's parts turn through the lattice
 }
 
 // A box of cells whose axial velocity (kind 0) or density (kind 1) is summed.
@@ -172,6 +174,63 @@ fn grid_acceleration(at: vec3<i32>) -> vec3<f32> {
     let cy = grid_index(u32(at.y), p.ny, p.grid.y);
     let cz = grid_index(u32(at.z), p.nz, p.grid.z);
     return inlets[8u + (cz * p.grid.y + cy) * p.grid.x + cx].xyz;
+}
+
+// What a turning region's parts make of a cell at this step: the share of it a body fills, the
+// porous block over it (0 for none), and the parts' velocity there.
+struct Part {
+    filled: f32,
+    block: u32,
+    velocity: vec3<f32>,
+}
+
+// The parts are marked where they stand at angle 0 (bits 26–29 of those cells' words). The cell's
+// centre, turned back by the angle the region has turned, falls among eight such cells: a body
+// fills the cell by their marks, weighted by nearness, so its surface moves smoothly through the
+// lattice; the porous block is that of the nearest.
+fn turning_part(word: u32, at: vec3<i32>) -> Part {
+    var part = Part(0.0, 0u, vec3<f32>(0.0));
+    let r = (word >> 16u) & 3u;
+    if (r == 0u) {
+        return part;
+    }
+    let region = regions[r - 1u];
+    if (region.radii.w < 0.5) {
+        return part;
+    }
+    let a = region.axis.xyz;
+    let d = vec3<f32>(f32(at.x) + 0.5, f32(at.y) + 0.5, f32(at.z) + 0.5) - region.point.xyz;
+    let across = cross(a, d);
+    part.velocity = across * region.axis.w;
+    let turned = region.point.w;
+    let back = d * cos(turned) - across * sin(turned) + a * (dot(a, d) * (1.0 - cos(turned)));
+    let g = region.point.xyz + back - vec3<f32>(0.5);
+    let base = floor(g);
+    let t = g - base;
+    let size = vec3<i32>(i32(p.nx), i32(p.ny), i32(p.nz));
+    var nearest = 0.0;
+    for (var k = 0u; k < 8u; k++) {
+        let o = vec3<i32>(i32(k & 1u), i32((k >> 1u) & 1u), i32((k >> 2u) & 1u));
+        let c = vec3<i32>(base) + o;
+        if (any(c < vec3<i32>(0)) || any(c >= size)) {
+            continue;
+        }
+        let w = mix(vec3<f32>(1.0) - t, t, vec3<f32>(o));
+        let share = w.x * w.y * w.z;
+        let rest = info[cell_index(c.x, c.y, c.z)];
+        let mine = ((rest >> 26u) & 3u) == r;
+        if (mine && (rest & (1u << 28u)) != 0u) {
+            part.filled += share;
+        }
+        if (share > nearest) {
+            nearest = share;
+            part.block = 0u;
+            if (mine && (rest & (1u << 29u)) != 0u) {
+                part.block = (rest >> 8u) & 31u;
+            }
+        }
+    }
+    return part;
 }
 
 fn equilibrium(q: u32, rho: f32, u: vec3<f32>) -> f32 {
@@ -328,13 +387,25 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         force += push * rho;
         u = (m + 0.5 * force) / rho;
     }
-    let block = (word >> 8u) & 31u;
+    let part = turning_part(word, at);
+    var block = (word >> 8u) & 31u;
+    // What the block moves at: a block that turns is where it has turned to, not where it is marked.
+    var carried = vec3<f32>(0.0);
+    if ((word & (1u << 29u)) != 0u) {
+        block = 0u;
+    }
+    if (part.block > 0u) {
+        block = part.block;
+        carried = part.velocity;
+    }
     if (block > 0u) {
-        // Darcy and Forchheimer resistance, taken implicitly so a dense block stays stable.
+        // Darcy and Forchheimer resistance to the air's velocity past the block, taken implicitly
+        // so a dense block stays stable.
         let k = porous[block - 1u].k;
-        let drag = k.x + k.y * length(u);
-        u = u / (1.0 + 0.5 * drag);
-        force -= rho * drag * u;
+        let drag = k.x + k.y * length(u - carried);
+        let past = (u - carried) / (1.0 + 0.5 * drag);
+        u = carried + past;
+        force -= rho * drag * past;
     }
     // The stress the populations carry off equilibrium (with the half force step taken out, as
     // Guo's forcing asks).
@@ -361,7 +432,13 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
     // where the relaxation time nears one half, is dropped.
     let trace = (pxx + pyy + pzz) / 3.0;
     // The share of the cell bodies fill (cut cells), weighted as the relaxation asks.
-    let filled = f32((word >> 18u) & 255u) / 255.0;
+    // A turning body fills its share too, and moves.
+    var filled = f32((word >> 18u) & 255u) / 255.0;
+    var wall = vec3<f32>(0.0);
+    if (part.filled > filled) {
+        filled = min(part.filled, 1.0);
+        wall = part.velocity;
+    }
     let turned = filled * (tau - 0.5) / ((1.0 - filled) + (tau - 0.5));
     for (var q = 0u; q < 19u; q++) {
         let c = vec3<f32>(f32(CX[q]), f32(CY[q]), f32(CZ[q]));
@@ -371,9 +448,9 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
         var out = feq[q] + (1.0 - omega) * off + keep * source;
         if (turned > 0.0) {
             // A cell a body partly fills (Noble and Torczynski 1998): that share of each
-            // population is turned back as off a wall at rest.
+            // population is turned back as off a wall, at rest or moving with a turning body.
             let o = opposite(q);
-            out = (1.0 - turned) * out + turned * (f[o] - feq[o] + equilibrium(q, rho, vec3<f32>(0.0)));
+            out = (1.0 - turned) * out + turned * (f[o] - feq[o] + equilibrium(q, rho, wall));
         }
         store(q, n, out);
     }

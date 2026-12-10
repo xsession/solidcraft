@@ -3,8 +3,11 @@
 //! `refine` times finer than the case's grid along each axis, instead of the finite-volume
 //! solver. The case's grid must be of equal cubes. Solids are the grid obstacles and the surface
 //! bodies, taken cell by cell on the lattice; fans, porous blocks, fixed-velocity inlets, the
-//! external fan, pressure openings, slip sides and rotating regions (their solids' surfaces
-//! move; the parts themselves stand) are carried over. Heat is solved after the flow, on the
+//! external fan, pressure openings, slip sides and rotating regions are carried over. A region's
+//! solids' surfaces move while the parts stand, or, with `motion: turning`, its parts turn
+//! through the lattice: marked where they stand at the start, each step they fill the cells
+//! they have turned to, a body by the share of the cell it covers (so its surface moves
+//! smoothly, not cell by cell), a porous block by its drag on the air moving past it. Heat is solved after the flow, on the
 //! case's grid, as the finite-volume run solves it; with `thermal.buoyancy` it is stepped with
 //! the flow and lifts the air.
 //! Goals are followed on the case's grid, on the flow averaged between their evaluations. Dust is
@@ -151,10 +154,8 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         (case.cut_cells && !case.rotating_regions.is_empty(), "cut cells with rotating regions"),
         (!case.face_conditions.is_empty(), "conditions on body faces"),
         (!case.transferred.is_empty(), "transferred boundary conditions"),
-        (case.motion_frames.is_some(), "motion frames"),
         (case.mesh.coordinates.is_some(), "locally refined grids (`mesh.coordinates`)"),
         (case.mesh.xy_shear != 0.0, "sheared grids"),
-        (case.rotating_regions.iter().any(|r| !r.parts.is_empty()), "parts turning through the grid"),
         (
             case.turbulence.is_some_and(|t| !matches!(t.model, TurbulenceModel::Smagorinsky | TurbulenceModel::Laminar)),
             "turbulence models other than Smagorinsky",
@@ -174,6 +175,30 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     } else {
         case
     };
+    // Parts that turn through the grid are no solids of it: per region, their bodies (a body
+    // thinner than a grid cell too, which the lattice may well resolve) and porous blocks.
+    let all_parts = case;
+    let standing;
+    let mut turning_bodies: Vec<(String, Vec<super::bodies::SurfaceBody>)> = Vec::new();
+    let mut turning_porous: Vec<(String, String)> = Vec::new();
+    let case = match super::turning::TurningParts::split(case)? {
+        Some((mut still, parts)) => {
+            for part in parts {
+                let (region, mut bodies, porous, thin) = part.into_parts();
+                for name in thin {
+                    if let Some(at) = still.bodies.iter().position(|b| b.name == name) {
+                        bodies.push(still.bodies.remove(at));
+                    }
+                }
+                turning_porous.extend(porous.into_iter().map(|block| (block.name, region.name.clone())));
+                turning_bodies.push((region.name, bodies));
+            }
+            standing = still;
+            &standing
+        }
+        None => case,
+    };
+    let turns = !turning_bodies.is_empty();
     require((1..=16).contains(&settings.refine), "gpu.refine must be 1 to 16")?;
     require((1..=settings.refine).contains(&settings.output_refine), "gpu.output_refine must be 1 to gpu.refine")?;
     require(settings.smagorinsky.is_finite() && (0.0..=0.5).contains(&settings.smagorinsky), "gpu.smagorinsky must be 0 to 0.5")?;
@@ -425,9 +450,10 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
             dir: [unit.x as f32, unit.y as f32, unit.z as f32, 0.0],
         });
     }
-    require(case.porous_blocks.len() <= lb::MAX_POROUS, "at most 31 porous blocks are supported on the graphics card")?;
+    require(all_parts.porous_blocks.len() <= lb::MAX_POROUS, "at most 31 porous blocks are supported on the graphics card")?;
+    let region_of = |name: &str| case.rotating_regions.iter().position(|r| r.name == name).map_or(0, |ri| ri as u32 + 1);
     let mut porous = Vec::new();
-    for (pi, block) in case.porous_blocks.iter().enumerate() {
+    for (pi, block) in all_parts.porous_blocks.iter().enumerate() {
         require(inside(block.min, block.max), format!("porous block {} must be a nonempty block of grid cells", block.name))?;
         require(
             block.viscous_resistance_per_m2.is_finite()
@@ -439,7 +465,9 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         if block.power_w.is_some() && case.thermal.is_none() {
             return Err(SolverError::InvalidInput(format!("porous block {} gives heat (`power_w`), which needs `thermal`", block.name)));
         }
-        blocks(block.min, block.max, &|cell| (cell & 7 == lb::FLUID).then(|| cell | ((pi as u32 + 1) << 8)));
+        // A block that turns is marked where it stands at the start, for its region.
+        let rest = turning_porous.iter().find(|(name, _)| *name == block.name).map_or(0, |(_, region)| lb::REST_POROUS | (region_of(region) << lb::REST_SHIFT));
+        blocks(block.min, block.max, &|cell| (cell & 7 == lb::FLUID).then(|| (cell & !(3 << lb::REST_SHIFT)) | ((pi as u32 + 1) << 8) | rest));
         porous.push([
             (config.kinematic_viscosity * block.viscous_resistance_per_m2 * scales.dt) as f32,
             (0.5 * block.inertial_resistance_per_m * dx) as f32,
@@ -451,7 +479,11 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         let axis = region.axis;
         let norm = axis.norm();
         require(norm.is_finite() && norm > 0.0 && region.rpm.is_finite(), format!("rotating region {} needs an axis and a speed", region.name))?;
-        blocks(region.min, region.max, &|cell| (cell & 7 == lb::SOLID).then(|| cell | ((ri as u32 + 1) << 16)));
+        // The solids' surfaces move with the region; where its parts turn through the lattice,
+        // the solids stand and the region's air cells are those the parts may pass.
+        let moving = !region.motion.is_frame();
+        let marked = if moving { lb::FLUID } else { lb::SOLID };
+        blocks(region.min, region.max, &|cell| (cell & 7 == marked).then(|| cell | ((ri as u32 + 1) << 16)));
         let radii = region.radii.unwrap_or([0.0, 0.0]);
         regions.push(RegionGpu {
             point: [(region.axis_point.x / spacing[0]) as f32, (region.axis_point.y / spacing[1]) as f32, (region.axis_point.z / spacing[2]) as f32, 0.0],
@@ -461,8 +493,17 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
                 (axis.z / norm) as f32,
                 (region.rpm * std::f64::consts::TAU / 60.0 * scales.dt) as f32,
             ],
-            radii: [(radii[0] / dx) as f32, (radii[1] / dx) as f32, if region.radii.is_some() { 1.0 } else { 0.0 }, 0.0],
+            radii: [(radii[0] / dx) as f32, (radii[1] / dx) as f32, if region.radii.is_some() { 1.0 } else { 0.0 }, if moving { 1.0 } else { 0.0 }],
         });
+    }
+    // The turning bodies, marked where they stand at the start.
+    for (region, bodies) in &turning_bodies {
+        let rest = lb::REST_BODY | (region_of(region) << lb::REST_SHIFT);
+        for body in bodies {
+            for (slot, _) in info.iter_mut().zip(body.voxelize(&fine)?).filter(|(_, inside)| *inside) {
+                *slot = (*slot & !(3 << lb::REST_SHIFT)) | rest;
+            }
+        }
     }
     // The open and inlet sides' edge cells.
     let mut inlet_cells = [0usize; 6];
@@ -805,6 +846,18 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
             })
             .unzip()
     };
+    // Frames for playback, at the lattice steps nearest the case's steps they are asked at.
+    let mut motion = match &case.motion_frames {
+        Some(spec) => Some(super::motion::MotionSeries::new(spec)?),
+        None => None,
+    };
+    let motion_at = |k: usize| -> Option<(usize, usize)> {
+        let spec = case.motion_frames.as_ref()?;
+        let at = spec.from_step.checked_add(k.checked_mul(spec.every_steps)?)?;
+        let step = if at >= case.output.steps { total } else { ((at as f64 * config.dt / scales.dt).round() as usize).clamp(1, total) };
+        (k < super::motion::MAX_MOTION_FRAMES && at <= case.output.steps).then_some((at, step))
+    };
+    let mut next_motion = 0;
     if !case.skip_initial_frame {
         let start = energy.as_ref().filter(|_| buoyancy.is_some()).map(|(state, heat)| state.cell_temperature(heat.inflow_temperature_k));
         write(&lattice, 0, start.as_deref(), m, &mut frames)?;
@@ -841,6 +894,9 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         }
         if monitor.is_some() {
             batch = batch.min(next_goal.min(next_goal_look).saturating_sub(step).max(1));
+        }
+        if let Some((_, due)) = motion.as_ref().and_then(|_| motion_at(next_motion)) {
+            batch = batch.min(due.saturating_sub(step).max(1));
         }
         lattice.advance(batch)?;
         step += batch;
@@ -936,7 +992,8 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
                 }
                 let lookup = |patch: usize| fixed_pressure.get(patch).copied().flatten();
                 let at = case_steps(step);
-                if goals.record(at, mesh, &flux, &pressure, &velocity, &lookup, energy.as_ref().map(|(state, _)| state))? {
+                // Parts that turn have no settled state to stop at.
+                if goals.record(at, mesh, &flux, &pressure, &velocity, &lookup, energy.as_ref().map(|(state, _)| state))? && !turns {
                     goals.stopped_at = Some(at);
                     stopped = true;
                 }
@@ -946,6 +1003,15 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         if stopped && ((energy.is_some() && buoyancy.is_none()) || case.dust.is_some()) && !sampled {
             // Stopped before the flow was sampled for the heat: the flow as it stands.
             sample(&lattice)?;
+        }
+        if let Some(series) = motion.as_mut() {
+            while let Some((at, due)) = motion_at(next_motion).filter(|(_, due)| *due <= step) {
+                // Frames that fall on one lattice step are one frame.
+                if motion_at(next_motion + 1).is_none_or(|(_, next)| next > due) {
+                    series.offer(at, step as f64 * scales.dt, &frame(&lattice)?)?;
+                }
+                next_motion += 1;
+            }
         }
         progress.step(step, step as f64 * scales.dt, &latest_goals);
         // No frame just short of the end: the last step's frame stands for it.
@@ -1021,6 +1087,20 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     }
 
     // Reports.
+    let turned: Vec<serde_json::Value> = case
+        .rotating_regions
+        .iter()
+        .filter(|r| !r.motion.is_frame())
+        .map(|r| {
+            let cells: usize = (0..3).map(|a| edge(a, r.max[a]) - edge(a, r.min[a])).product();
+            serde_json::json!({"name": r.name, "model": "turning_parts", "rpm": r.rpm, "parts": r.parts,
+                "axis_point_m": [r.axis_point.x, r.axis_point.y, r.axis_point.z], "axis": [r.axis.x, r.axis.y, r.axis.z],
+                "cells": cells, "turns": r.rpm / 60.0 * step as f64 * scales.dt})
+        })
+        .collect();
+    if let Some(series) = &motion {
+        series.write(out, m, turned.clone())?;
+    }
     if !fans.is_empty() {
         let rows: Vec<_> = case
             .internal_fans
@@ -1096,6 +1176,8 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         "million_cell_updates_per_s": rate,
         "model": "d3q19_regularised_bgk_smagorinsky_guo_forcing_halfway_bounce_back",
         "rotating_regions": "moving_surfaces_of_standing_parts",
+        "turning_parts": "partially_saturated_cells_from_the_parts_marked_at_rest_turned_back_each_step",
+        "turning": turned,
         "heat": case.thermal.as_ref().map(|t| if t.buoyancy.is_some() {
             "transient_two_way_boussinesq_energy_on_the_grid_stepped_with_the_lattice_face_flows"
         } else {

@@ -517,6 +517,10 @@ impl Case {
                 "gpu_lattice_dust_v1".into(),
                 #[cfg(feature = "gpu")]
                 "gpu_lattice_cut_cells_v1".into(),
+                #[cfg(feature = "gpu")]
+                "gpu_lattice_turning_v1".into(),
+                #[cfg(feature = "gpu")]
+                "gpu_lattice_motion_v1".into(),
             ],
             complete_clone: false,
             execution_completed: false,

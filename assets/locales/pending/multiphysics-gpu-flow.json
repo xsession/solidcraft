@@ -1,42 +1,42 @@
 {
   "en": {
     "multiphysics.model_gpu": "Run on the graphics card",
-    "multiphysics.model_gpu_hint": "Solves the flow on the graphics card, on a lattice finer than the grid, so far more cells fit. Temperatures are then solved on the grid from that flow. Goals are followed there too. With cut cells, walls lie where the bodies' surfaces cross a lattice cell. Needs a grid without local refinement, and a solver built for graphics cards.",
+    "multiphysics.model_gpu_hint": "Solves the flow on the graphics card, on a lattice finer than the grid, so far more cells fit. Temperatures are then solved on the grid from that flow. Goals are followed there too. With cut cells, walls lie where the bodies' surfaces cross a lattice cell. Parts that move through the air turn through the lattice. Needs a grid without local refinement, and a solver built for graphics cards.",
     "multiphysics.model_gpu_refine": "Lattice cells per grid cell, along each axis"
   },
   "ar": {
     "multiphysics.model_gpu": "التشغيل على بطاقة الرسوميات",
-    "multiphysics.model_gpu_hint": "يحل الجريان على بطاقة الرسومات، على شبكة أدق من الشبكة الأصلية، فيتسع عدد أكبر بكثير من الخلايا. ثم تُحل درجات الحرارة على الشبكة من ذلك الجريان. تُتابع الأهداف هناك أيضًا. مع الخلايا المقطوعة تقع الجدران حيث تقطع أسطح الأجسام خلية الشبيكة. يحتاج إلى شبكة بلا تنعيم موضعي، وإلى حلّال مبني لبطاقات الرسومات.",
+    "multiphysics.model_gpu_hint": "يحل الجريان على بطاقة الرسومات، على شبكة أدق من الشبكة الأصلية، فيتسع عدد أكبر بكثير من الخلايا. ثم تُحل درجات الحرارة على الشبكة من ذلك الجريان. تُتابع الأهداف هناك أيضًا. مع الخلايا المقطوعة تقع الجدران حيث تقطع أسطح الأجسام خلية الشبيكة. الأجزاء التي تتحرك في الهواء تدور عبر الشبيكة. يحتاج إلى شبكة بلا تنعيم موضعي، وإلى حلّال مبني لبطاقات الرسومات.",
     "multiphysics.model_gpu_refine": "خلايا الشبكة الدقيقة لكل خلية، على كل محور"
   },
   "de": {
     "multiphysics.model_gpu": "Auf der Grafikkarte rechnen",
-    "multiphysics.model_gpu_hint": "Löst die Strömung auf der Grafikkarte, auf einem Gitter, das feiner als das Netz ist, sodass weit mehr Zellen Platz finden. Die Temperaturen werden danach auf dem Netz aus dieser Strömung gelöst. Ziele werden dort ebenfalls verfolgt. Mit geschnittenen Zellen liegen die Wände dort, wo die Oberflächen der Körper eine Gitterzelle schneiden. Benötigt ein Netz ohne lokale Verfeinerung sowie einen für Grafikkarten gebauten Löser.",
+    "multiphysics.model_gpu_hint": "Löst die Strömung auf der Grafikkarte, auf einem Gitter, das feiner als das Netz ist, sodass weit mehr Zellen Platz finden. Die Temperaturen werden danach auf dem Netz aus dieser Strömung gelöst. Ziele werden dort ebenfalls verfolgt. Mit geschnittenen Zellen liegen die Wände dort, wo die Oberflächen der Körper eine Gitterzelle schneiden. Teile, die sich durch die Luft bewegen, drehen sich durch das Gitter. Benötigt ein Netz ohne lokale Verfeinerung sowie einen für Grafikkarten gebauten Löser.",
     "multiphysics.model_gpu_refine": "Gitterzellen je Netzzelle, entlang jeder Achse"
   },
   "he": {
     "multiphysics.model_gpu": "הרצה על הכרטיס הגרפי",
-    "multiphysics.model_gpu_hint": "פותר את הזרימה בכרטיס הגרפי, על סריג עדין מהרשת, כך שנכנסים הרבה יותר תאים. הטמפרטורות נפתרות לאחר מכן על הרשת מתוך הזרימה הזו. גם היעדים במעקב שם. עם תאים חתוכים הקירות נמצאים במקום שבו משטחי הגופים חוצים תא סריג. דורש רשת ללא עידון מקומי, ופותר שנבנה לכרטיסים גרפיים.",
+    "multiphysics.model_gpu_hint": "פותר את הזרימה בכרטיס הגרפי, על סריג עדין מהרשת, כך שנכנסים הרבה יותר תאים. הטמפרטורות נפתרות לאחר מכן על הרשת מתוך הזרימה הזו. גם היעדים במעקב שם. עם תאים חתוכים הקירות נמצאים במקום שבו משטחי הגופים חוצים תא סריג. חלקים שנעים באוויר מסתובבים דרך הסריג. דורש רשת ללא עידון מקומי, ופותר שנבנה לכרטיסים גרפיים.",
     "multiphysics.model_gpu_refine": "תאי סריג לכל תא רשת, לאורך כל ציר"
   },
   "ja": {
     "multiphysics.model_gpu": "グラフィックカードで実行",
-    "multiphysics.model_gpu_hint": "グリッドより細かい格子を使ってグラフィックスカード上で流れを解くため、はるかに多くのセルを扱えます。温度はその流れを使ってグリッド上で後から解きます。ゴールもそこで追跡されます。カットセルを使うと、壁はボディの表面が格子セルを横切る位置に置かれます。局所細分化のないグリッドと、グラフィックスカード用にビルドされたソルバーが必要です。",
+    "multiphysics.model_gpu_hint": "グリッドより細かい格子を使ってグラフィックスカード上で流れを解くため、はるかに多くのセルを扱えます。温度はその流れを使ってグリッド上で後から解きます。ゴールもそこで追跡されます。カットセルを使うと、壁はボディの表面が格子セルを横切る位置に置かれます。空気中を動く部品は格子の中を回転します。局所細分化のないグリッドと、グラフィックスカード用にビルドされたソルバーが必要です。",
     "multiphysics.model_gpu_refine": "格子セル1個あたりのラティスセル数（各軸方向）"
   },
   "ko": {
     "multiphysics.model_gpu": "그래픽 카드에서 실행",
-    "multiphysics.model_gpu_hint": "그리드보다 촘촘한 격자로 그래픽 카드에서 유동을 풀어 훨씬 많은 셀을 다룰 수 있습니다. 온도는 그 유동으로 그리드에서 이어서 풉니다. 목표도 거기에서 추적됩니다. 컷 셀을 쓰면 벽은 바디 표면이 격자 셀을 가로지르는 자리에 놓입니다. 국부 세분화가 없는 그리드, 그리고 그래픽 카드용으로 빌드된 솔버가 필요합니다.",
+    "multiphysics.model_gpu_hint": "그리드보다 촘촘한 격자로 그래픽 카드에서 유동을 풀어 훨씬 많은 셀을 다룰 수 있습니다. 온도는 그 유동으로 그리드에서 이어서 풉니다. 목표도 거기에서 추적됩니다. 컷 셀을 쓰면 벽은 바디 표면이 격자 셀을 가로지르는 자리에 놓입니다. 공기 중에서 움직이는 부품은 격자를 지나며 회전합니다. 국부 세분화가 없는 그리드, 그리고 그래픽 카드용으로 빌드된 솔버가 필요합니다.",
     "multiphysics.model_gpu_refine": "격자 셀 하나당 래티스 셀 수(각 축 방향)"
   },
   "vi": {
     "multiphysics.model_gpu": "Chạy trên card đồ họa",
-    "multiphysics.model_gpu_hint": "Giải dòng chảy trên card đồ họa, trên một mạng lưới mịn hơn lưới tính, nên chứa được nhiều ô hơn hẳn. Sau đó nhiệt độ được giải trên lưới từ dòng chảy đó. Các mục tiêu cũng được theo dõi ở đó. Với ô cắt, thành nằm đúng nơi bề mặt của các khối cắt qua ô mạng. Cần lưới không có tinh chỉnh cục bộ, và bộ giải được dựng cho card đồ họa.",
+    "multiphysics.model_gpu_hint": "Giải dòng chảy trên card đồ họa, trên một mạng lưới mịn hơn lưới tính, nên chứa được nhiều ô hơn hẳn. Sau đó nhiệt độ được giải trên lưới từ dòng chảy đó. Các mục tiêu cũng được theo dõi ở đó. Với ô cắt, thành nằm đúng nơi bề mặt của các khối cắt qua ô mạng. Các chi tiết chuyển động trong không khí quay qua lưới. Cần lưới không có tinh chỉnh cục bộ, và bộ giải được dựng cho card đồ họa.",
     "multiphysics.model_gpu_refine": "Số ô mạng trên mỗi ô lưới, theo mỗi trục"
   },
   "zh": {
     "multiphysics.model_gpu": "在显卡上运行",
-    "multiphysics.model_gpu_hint": "在图形卡上用比网格更细的格子求解流动，因此可容纳多得多的单元。随后根据该流动在网格上求解温度。目标也在那里跟踪。使用切割单元时，壁面位于实体表面穿过格子单元的位置。需要没有局部加密的网格，以及为图形卡构建的求解器。",
+    "multiphysics.model_gpu_hint": "在图形卡上用比网格更细的格子求解流动，因此可容纳多得多的单元。随后根据该流动在网格上求解温度。目标也在那里跟踪。使用切割单元时，壁面位于实体表面穿过格子单元的位置。在空气中运动的零件在格子中转动。需要没有局部加密的网格，以及为图形卡构建的求解器。",
     "multiphysics.model_gpu_refine": "每个网格单元的格子单元数（沿每个轴）"
   }
 }

@@ -1934,8 +1934,8 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
 }
 
 /// Makes the flow run on a graphics card (`gpu`), on a lattice `refine` times finer than the
-/// grid, with the study's heat, goals and dust, and only on a grid without local refinement and
-/// without what the card's solver does not do.
+/// grid, with the study's heat, goals, dust and moving parts, and only on a grid without local
+/// refinement and without what the card's solver does not do.
 fn gpu_flow(case: &mut Value, refine: u8, notes: &mut Vec<String>) -> Result<()> {
     // Cells of one size along each axis (the card lays its own lattice of cubes over them).
     let even = case_scene::nodes(case)?.iter().all(|axis| {
@@ -1946,15 +1946,13 @@ fn gpu_flow(case: &mut Value, refine: u8, notes: &mut Vec<String>) -> Result<()>
     if !even || case.pointer("/mesh/coordinates").is_some_and(|c| !c.is_null()) {
         return Err(bad("the graphics card needs cells of one size along each axis: remove the local refinements, or run on the processor"));
     }
-    for (key, what) in [("face_conditions", "conditions on faces of bodies"), ("motion_frames", "parts moving through the air")] {
-        let present = case.get(key).is_some_and(|v| match v {
-            Value::Null | Value::Bool(false) => false,
-            Value::Array(rows) => !rows.is_empty(),
-            _ => true,
-        });
-        if present {
-            return Err(bad(format!("the graphics card does not do {what} yet; leave them out, or run on the processor")));
-        }
+    let present = case.get("face_conditions").is_some_and(|v| match v {
+        Value::Null | Value::Bool(false) => false,
+        Value::Array(rows) => !rows.is_empty(),
+        _ => true,
+    });
+    if present {
+        return Err(bad("the graphics card does not do conditions on faces of bodies yet; leave them out, or run on the processor"));
     }
     let object = case.as_object_mut().ok_or_else(|| bad("the case must be an object"))?;
     object.remove("turbulence");
@@ -2861,6 +2859,16 @@ mod tests {
             assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == capability), "{capability}");
         }
         crate::airflow::validate(&built.case).expect("a valid case of moving parts");
+        // On the graphics card the parts move through the lattice, with the frames for playback.
+        turning.gpu_refine = Some(2);
+        let built = build(&channel(), &turning, &input).expect("moving parts on the graphics card");
+        assert_eq!((built.case["gpu"]["refine"].as_u64(), built.case["rotating_regions"][0]["motion"].as_str()), (Some(2), Some("turning")));
+        assert!(built.case.get("motion_frames").is_some() && built.case.get("turbulence").is_none());
+        for capability in ["gpu_lattice_flow_v1", "gpu_lattice_turning_v1", "gpu_lattice_motion_v1"] {
+            assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == capability), "{capability}");
+        }
+        crate::airflow::validate(&built.case).expect("a valid case of moving parts on the card");
+        turning.gpu_refine = None;
         turning.rotating[0].turning = false;
         for bad in [[9.0, 4.0], [-1.0, 4.0], [0.0, f64::NAN]] {
             turning.rotating[0].radii_mm = Some(bad);

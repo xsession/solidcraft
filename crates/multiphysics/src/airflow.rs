@@ -152,6 +152,10 @@ pub const GPU_GOALS: Requirement = Requirement { capability: "gpu_lattice_goals_
 pub const GPU_DUST: Requirement = Requirement { capability: "gpu_lattice_dust_v1", versions: &["0.19.0"] };
 /// Cut cells in a flow on the graphics card: walls where the bodies' surfaces cross a lattice cell.
 pub const GPU_CUT_CELLS: Requirement = Requirement { capability: "gpu_lattice_cut_cells_v1", versions: &["0.19.0"] };
+/// Parts turning through a flow on the graphics card (`rotating_regions[].motion` `turning`).
+pub const GPU_TURNING: Requirement = Requirement { capability: "gpu_lattice_turning_v1", versions: &["0.19.0"] };
+/// Frames for playback from a flow on the graphics card (`motion_frames`).
+pub const GPU_MOTION: Requirement = Requirement { capability: "gpu_lattice_motion_v1", versions: &["0.19.0"] };
 /// Air no open side of the domain reaches is filled (`mesh.open_sides`).
 pub const CLOSED_AIR_FILL: Requirement = Requirement { capability: "closed_air_fill_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
@@ -277,13 +281,13 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     if case.get("rotating_regions").and_then(Value::as_array).into_iter().flatten().any(|row| row.get("radii").is_some_and(|r| !r.is_null())) {
         out.push(ROTATING_RINGS);
     }
-    if case
+    let turning = case
         .get("rotating_regions")
         .and_then(Value::as_array)
         .into_iter()
         .flatten()
-        .any(|row| row.get("motion").and_then(Value::as_str) == Some("turning"))
-    {
+        .any(|row| row.get("motion").and_then(Value::as_str) == Some("turning"));
+    if turning {
         out.push(TURNING_PARTS);
     }
     if case.get("turbulence").is_some_and(|t| !t.is_null()) && case.get("solver").and_then(Value::as_str) == Some("collocated_flow3d") {
@@ -317,6 +321,12 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
         }
         if case.get("cut_cells").and_then(Value::as_bool) == Some(true) {
             out.push(GPU_CUT_CELLS);
+        }
+        if turning {
+            out.push(GPU_TURNING);
+        }
+        if case.get("motion_frames").is_some_and(|m| !m.is_null()) {
+            out.push(GPU_MOTION);
         }
     }
     if case.pointer("/config/piso_neighbour_update").and_then(Value::as_bool) == Some(true) {

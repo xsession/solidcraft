@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `gpu_lattice_turning_v1` and `gpu_lattice_motion_v1` (with the `gpu` feature): with `gpu`, a
+  rotating region's `motion` `turning` turns its `parts` through the lattice, and
+  `motion_frames` keeps its frames for playback. The parts are marked on the lattice where they
+  stand at the start; each step every lattice cell of the region looks up, turned back by the
+  angle so far, what stood there: a body fills the cell by the share of it that it covers and
+  turns that share of the flow back as off a wall moving with it (Noble and Torczynski 1998), so
+  its surface moves smoothly and not cell by cell; a porous block resists the air moving past
+  it. Bodies thinner than a grid cell (`lumped`) turn too. Not with `thermal`, `dust` or cut
+  cells; goals do not stop such a run early.
 - `gpu_lattice_cut_cells_v1` (with the `gpu` feature): `cut_cells` with `gpu`. A lattice cell a
   body's surface crosses keeps its air: the share of it the bodies fill is measured on up to
   4 × 4 × 4 points, and that share of what streams through the cell is turned back as off a wall

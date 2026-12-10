@@ -6,7 +6,11 @@ use crate::{require, Result};
 use bytemuck::{Pod, Zeroable};
 
 /// A cell of the lattice, as `info` holds it: bits 0–2 the kind, 3–7 the fan (1-based), 8–12
-/// the porous block (1-based), 13–15 the inlet, 16–17 the rotating region (1-based, solids).
+/// the porous block (1-based), 13–15 the inlet, 16–17 the rotating region (1-based: of a solid
+/// whose surface moves, or of a fluid cell the region's turning parts may sweep), 18–25 the
+/// share bodies fill, 26–27 the region whose turning part stands here at angle 0, with bit 28
+/// for a body and bit 29 for a porous block (the cell's porous bits then name the block that
+/// turns, not one that stands here).
 pub const FLUID: u32 = 0;
 pub const SOLID: u32 = 1;
 pub const VELOCITY: u32 = 2;
@@ -20,6 +24,10 @@ pub const MAX_PROBES: usize = 64;
 
 /// Where a cell's word holds the share of it that bodies fill, in 255ths (eight bits).
 pub const COVER_SHIFT: u32 = 18;
+/// Where a cell's word holds the region whose turning part stands in it at angle 0.
+pub const REST_SHIFT: u32 = 26;
+pub const REST_BODY: u32 = 1 << 28;
+pub const REST_POROUS: u32 = 1 << 29;
 
 pub fn cell(kind: u32, fan: usize, porous: usize, inlet: usize, region: usize) -> u32 {
     kind | ((fan as u32 & 31) << 3) | ((porous as u32 & 31) << 8) | ((inlet as u32 & 7) << 13) | ((region as u32 & 3) << 16)
@@ -57,8 +65,13 @@ pub struct FanGpu {
 #[repr(C)]
 #[derive(Clone, Copy, Debug, Default, Pod, Zeroable, PartialEq)]
 pub struct RegionGpu {
+    /// A point of the axis (lattice cells); w the angle its parts have turned (radians), which
+    /// [`Lattice::advance`] keeps.
     pub point: [f32; 4],
+    /// The unit axis; w the turn per step (radians).
     pub axis: [f32; 4],
+    /// Inner and outer radius (lattice cells); z 1 when they apply; w 1 when the region's parts
+    /// turn through the lattice.
     pub radii: [f32; 4],
 }
 
@@ -108,6 +121,12 @@ pub struct Lattice {
     params: Params,
     params_buffer: wgpu::Buffer,
     fans: wgpu::Buffer,
+    regions: wgpu::Buffer,
+    /// The regions as set up, and whether any turns its parts.
+    region_values: Vec<RegionGpu>,
+    turning: bool,
+    /// Steps taken.
+    steps: u64,
     inlets: wgpu::Buffer,
     moments: wgpu::Buffer,
     sums: wgpu::Buffer,
@@ -274,6 +293,10 @@ impl Lattice {
             params,
             params_buffer,
             fans,
+            regions,
+            region_values: setup.regions.clone(),
+            turning: setup.regions.iter().any(|r| r.radii[3] > 0.5),
+            steps: 0,
             inlets,
             moments,
             sums,
@@ -334,10 +357,19 @@ impl Lattice {
 
     /// Advance `steps` steps, recorded a batch at a time so the card stays busy.
     pub fn advance(&mut self, steps: usize) -> Result<()> {
-        const BATCH: usize = 32;
+        // With turning parts each step has its own angle, so each is sent on its own.
+        let most = if self.turning { 1 } else { 32 };
         let mut left = steps;
         while left > 0 {
-            let batch = left.min(BATCH);
+            let batch = left.min(most);
+            if self.turning {
+                // The parts at their angle at the end of the step.
+                let turned = (self.steps + 1) as f64;
+                for region in &mut self.region_values {
+                    region.point[3] = (f64::from(region.axis[3]) * turned).rem_euclid(std::f64::consts::TAU) as f32;
+                }
+                self.queue.write_buffer(&self.regions, 0, bytemuck::cast_slice(&self.region_values));
+            }
             let mut encoder = self.device.create_command_encoder(&wgpu::CommandEncoderDescriptor { label: Some("lattice steps") });
             for _ in 0..batch {
                 let mut pass = encoder.begin_compute_pass(&wgpu::ComputePassDescriptor { label: None, timestamp_writes: None });
@@ -350,6 +382,7 @@ impl Lattice {
                 self.latest = 1 - self.latest;
             }
             self.queue.submit([encoder.finish()]);
+            self.steps += batch as u64;
             left -= batch;
         }
         self.device.poll(wgpu::PollType::Wait { submission_index: None, timeout: Some(std::time::Duration::from_secs(600)) }).map_err(failure)?;
