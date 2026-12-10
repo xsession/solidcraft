@@ -600,6 +600,8 @@ impl Case {
                 #[cfg(feature = "gpu")]
                 "gpu_lattice_faces_v1".into(),
                 #[cfg(feature = "gpu")]
+                "gpu_lattice_local_mesh_v1".into(),
+                #[cfg(feature = "gpu")]
                 "gpu_maxwell3d_v1".into(),
                 #[cfg(feature = "gpu")]
                 "gpu_acoustic_kspace2d_v1".into(),

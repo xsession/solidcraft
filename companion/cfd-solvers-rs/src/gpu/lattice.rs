@@ -111,6 +111,9 @@ pub struct Setup {
     /// The case's grid, when each of its cells carries an acceleration of its own (buoyancy):
     /// see `Lattice::set_acceleration`.
     pub grid: Option<[usize; 3]>,
+    /// With `grid`, when its cells are not even: the grid cell along x of each lattice index
+    /// along x, then the same for y and for z. Empty: an even grid.
+    pub grid_planes: Vec<u32>,
 }
 
 /// Bytes of graphics memory a lattice of `cells` cells takes: two copies of the populations
@@ -210,6 +213,11 @@ impl Lattice {
         };
         let mut inlet_values = setup.inlets.to_vec();
         inlet_values.resize(INLETS + grid_cells, [0.0; 4]);
+        let listed = grid_cells > 0 && !setup.grid_planes.is_empty();
+        if listed {
+            require(setup.grid_planes.len() == nx + ny + nz, "one grid cell per lattice index along each axis")?;
+            inlet_values.extend(setup.grid_planes.iter().map(|c| [*c as f32, 0.0, 0.0, 0.0]));
+        }
         let inlets = filled(&device, &queue, "inlets", &inlet_values);
         let probes = filled(&device, &queue, "probes", &setup.probes);
         // Rows of the 2-D dispatch: no dimension may pass the card's limit.
@@ -234,7 +242,7 @@ impl Lattice {
             probes: setup.probes.len() as u32,
             gravity: [setup.gravity[0], setup.gravity[1], setup.gravity[2], 0.0],
             sides: [s[0], s[1], s[2], s[3], s[4], s[5], 0, 0],
-            grid: setup.grid.map_or([0; 4], |g| [g[0] as u32, g[1] as u32, g[2] as u32, 1]),
+            grid: setup.grid.map_or([0; 4], |g| [g[0] as u32, g[1] as u32, g[2] as u32, if listed { 2 } else { 1 }]),
         };
         let params_buffer = device.create_buffer(&wgpu::BufferDescriptor {
             label: Some("lattice parameters"),

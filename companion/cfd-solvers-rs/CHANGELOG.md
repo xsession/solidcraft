@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `gpu_lattice_local_mesh_v1` (with the `gpu` feature): `mesh.coordinates` with `gpu`. The card
+  keeps one lattice of cubes, `refine` times finer than the grid's smallest cell everywhere, so
+  a larger grid cell holds more lattice cells; a grid's node planes lie on the lattice planes
+  nearest them. Heat, goals and dust stay on the grid's own uneven cells, fed the lattice's
+  flow through each of their faces, and heat that drives the flow lifts each lattice cell by
+  the grid cell it lies in. Fields are written on the grid's cells (each split evenly by
+  `output_refine`). A channel refined towards its walls develops the parabola to 3% of its
+  peak; a chip's temperature rise there is 0.5% from the processor's; de Vahl Davis's cavity
+  refined towards its warm and cool walls gives Nusselt 1.124 for 1.118.
 - `gpu_acoustic_kspace2d_v1` (with the `gpu` feature): an `acoustic_kspace2d` case with `gpu`
   {`device`} runs on a graphics card, in single precision. A step is four Fourier transforms on
   the card, each a pass per stage (two real fields share one complex transform), with the

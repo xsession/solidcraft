@@ -32,7 +32,7 @@ struct Params {
     sides_a: vec4<u32>,
     sides_b: vec4<u32>,
     // The case's grid (cells along x, y, z) whose cells each carry an acceleration of their
-    // own (buoyancy); w is 1 when they do.
+    // own (buoyancy); w is 1 when they do, 2 when the grid's cells are uneven too.
     grid: vec4<u32>,
 }
 
@@ -164,15 +164,20 @@ fn wall_velocity(n: u32, x: i32, y: i32, z: i32) -> vec3<f32> {
 
 // The cell of the case's grid along one axis that lattice cell `i` of `n` lies in, the grid
 // having `d` cells there: the grid's node plane c is at lattice plane (c n + d / 2) / d.
-fn grid_index(i: u32, n: u32, d: u32) -> u32 {
+// A grid of uneven cells (`p.grid.w` 2) lists each lattice index's cell after the
+// accelerations, x then y then z: `before` is where the axis starts in that list.
+fn grid_index(i: u32, n: u32, d: u32, before: u32) -> u32 {
+    if (p.grid.w == 2u) {
+        return min(u32(inlets[8u + p.grid.x * p.grid.y * p.grid.z + before + i].x), d - 1u);
+    }
     return min(((i + 1u) * d - d / 2u - 1u) / n, d - 1u);
 }
 
 // The acceleration of the grid cell that the lattice cell at `at` lies in.
 fn grid_acceleration(at: vec3<i32>) -> vec3<f32> {
-    let cx = grid_index(u32(at.x), p.nx, p.grid.x);
-    let cy = grid_index(u32(at.y), p.ny, p.grid.y);
-    let cz = grid_index(u32(at.z), p.nz, p.grid.z);
+    let cx = grid_index(u32(at.x), p.nx, p.grid.x, 0u);
+    let cy = grid_index(u32(at.y), p.ny, p.grid.y, p.nx);
+    let cz = grid_index(u32(at.z), p.nz, p.grid.z, p.nx + p.ny);
     return inlets[8u + (cz * p.grid.y + cy) * p.grid.x + cx].xyz;
 }
 
@@ -372,7 +377,7 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
     }
     // Body force per unit volume (lattice): the case's acceleration and the fans' push.
     var force = p.gravity.xyz * rho;
-    if (p.grid.w == 1u) {
+    if (p.grid.w != 0u) {
         force += grid_acceleration(at) * rho;
     }
     var u = (m + 0.5 * force) / rho;

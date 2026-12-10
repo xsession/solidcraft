@@ -109,6 +109,69 @@ fn a_grid_of_cells_that_are_not_cubes_gets_a_lattice_of_cubes() {
     assert_eq!(developed("oblong", case, 2), [64, 16, 5]);
 }
 
+/// The channel on a grid refined towards its two walls: four cells 10 mm high at each, eight
+/// 30 mm high between.
+fn graded() -> serde_json::Value {
+    let mut case = channel();
+    let y: Vec<f64> = (0..=16).map(|j: i32| 0.01 * f64::from(j.min(4) + 3 * (j - 4).clamp(0, 8) + (j - 12).max(0))).collect();
+    let even = |n: usize, h: f64| (0..=n).map(|i| h * i as f64).collect::<Vec<f64>>();
+    case["mesh"]["coordinates"] = json!({"x": even(64, 0.02), "y": y, "z": even(4, 0.02)});
+    case
+}
+
+/// A grid with node coordinates of its own gets one lattice as fine as its smallest cell: the
+/// 30 mm cells in the middle of the channel hold three lattice cells across, the 10 mm cells
+/// at the walls one, and the developed flow is the parabola at each cell's own height.
+#[test]
+fn a_locally_refined_grid_gets_a_lattice_as_fine_as_its_smallest_cell() {
+    let Some(_turn) = card() else { return };
+    let scratch = Scratch::new("graded");
+    let spec = graded();
+    let nodes: Vec<f64> = spec["mesh"]["coordinates"]["y"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+    let case: Case = serde_json::from_value(spec).unwrap();
+    assert!(case.run(&scratch.0).unwrap().execution_completed);
+    let report: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(scratch.0.join("gpu_lattice.json")).unwrap()).unwrap();
+    assert_eq!(report["lattice"], json!([128, 32, 8]));
+    let steps = report["steps"].as_u64().unwrap();
+    let vtu = std::fs::read_to_string(scratch.0.join(format!("flow_{steps:06}.vtu"))).unwrap();
+    let velocity = array(&vtu, "velocity_m_per_s");
+    let pressure = array(&vtu, "kinematic_pressure_m2_per_s2");
+    assert_eq!(pressure.len(), 64 * 16 * 4);
+    let at = |i: usize, j: usize| (64 * 16 + j * 64) + i;
+    for j in 0..16 {
+        // The mean of the parabola over the cell's height, which is what the cell holds.
+        let (a, b) = (nodes[j] / 0.32, nodes[j + 1] / 0.32);
+        let exact = 0.1 * 6.0 * ((b * b - a * a) / 2.0 - (b * b * b - a * a * a) / 3.0) / (b - a);
+        let u = velocity[3 * at(48, j)];
+        assert!((u - exact).abs() < 0.03 * 0.15, "row {j}: {u} for {exact}");
+    }
+    let fall = (pressure[at(56, 8)] - pressure[at(40, 8)]) / (16.0 * 0.02);
+    let exact = -12.0 * 0.002 * 0.1 / (0.32 * 0.32);
+    assert!((fall - exact).abs() < 0.06 * exact.abs(), "{fall} for {exact}");
+}
+
+/// Heat on a locally refined grid: the processor's steady solve on the grid's uneven cells, fed
+/// the lattice's flow through each of their faces, with a chip 80 mm long and 40 mm high in
+/// the fine cells on the floor. All its heat leaves with the air, and it is as warm as in the
+/// processor's run of the same case.
+#[test]
+fn heat_on_a_locally_refined_grid_on_the_card_matches_the_processors() {
+    let Some(_turn) = card() else { return };
+    let mut case = graded();
+    let heat = heated();
+    case["obstacles"] = heat["obstacles"].clone();
+    case["thermal"] = heat["thermal"].clone();
+    let card = heat_report("graded-heat-card", case.clone());
+    case.as_object_mut().unwrap().remove("gpu");
+    let processor = heat_report("graded-heat-processor", case);
+    let rise = |r: &serde_json::Value| r["components"][0]["mean_temperature_k"].as_f64().unwrap() - 300.0;
+    let (a, b) = (rise(&card), rise(&processor));
+    eprintln!("graded chip rise: card {a} K, processor {b} K");
+    assert!(a > 0.0 && (a - b).abs() < 0.03 * b, "card {a} K, processor {b} K");
+    let out = card["advected_heat_out_w"].as_f64().unwrap();
+    assert!((out - 2.0).abs() < 0.1, "{out} W");
+}
+
 /// The channel with a chip on its floor, 80 mm long and 80 mm high across the whole depth,
 /// giving off 2 W, and the heat inputs of both solvers.
 fn heated() -> serde_json::Value {
@@ -206,8 +269,26 @@ fn goals_on_the_card_follow_the_flow_and_the_heat_as_the_processors_do() {
 #[test]
 fn heat_that_drives_the_flow_on_the_card_turns_the_cavity_over() {
     let Some(_turn) = card() else { return };
+    let nusselt = cavity("cavity", None);
+    assert!((nusselt - 1.118).abs() < 0.05 * 1.118, "Nusselt number {nusselt}");
+}
+
+/// The same cavity on a grid refined towards its warm and cool walls (four cells 40 mm wide at
+/// each, eight 85 mm wide between): each lattice cell is lifted by the temperature of the grid
+/// cell it lies in, which the card looks up, and the warm wall gives off the same heat.
+#[test]
+fn heat_that_drives_the_flow_on_a_locally_refined_grid_turns_the_cavity_over() {
+    let Some(_turn) = card() else { return };
+    let x: Vec<f64> = (0..=16).map(|i: i32| 0.04 * f64::from(i.min(4) + (i - 12).max(0)) + 0.085 * f64::from((i - 4).clamp(0, 8))).collect();
+    let even = |n: usize, h: f64| (0..=n).map(|i| h * i as f64).collect::<Vec<f64>>();
+    let nusselt = cavity("graded-cavity", Some(json!({"x": x, "y": even(16, 0.0625), "z": [0.0, 0.0625]})));
+    assert!((nusselt - 1.118).abs() < 0.05 * 1.118, "Nusselt number {nusselt}");
+}
+
+/// The cavity's Nusselt number at its warm wall, on an even grid or one with `coordinates`.
+fn cavity(tag: &str, coordinates: Option<serde_json::Value>) -> f64 {
     let (alpha, nu) = (0.01, 0.0071);
-    let case = json!({
+    let mut case = json!({
         "solver": "collocated_flow3d", "method": "piso",
         "mesh": {"dimensions": [16, 16, 1], "lengths": {"x": 1.0, "y": 1.0, "z": 0.0625}},
         "config": {"dt": 0.04, "density": 1.0, "kinematic_viscosity": nu},
@@ -223,11 +304,14 @@ fn heat_that_drives_the_flow_on_the_card_turns_the_cavity_over() {
             "buoyancy": {"gravity_m_per_s2": [0.0, -1.0, 0.0], "expansion_per_k": 1.0e3 * nu * alpha, "reference_temperature_k": 300.0}},
         "gpu": {"refine": 2, "reference_speed_m_per_s": 0.3}
     });
-    let report = heat_report("cavity", case);
+    if let Some(coordinates) = coordinates {
+        case["mesh"]["coordinates"] = coordinates;
+    }
+    let report = heat_report(tag, case);
     let hot = report["conducted_heat_out_w"].as_array().unwrap().iter().find(|p| p["patch"] == "left").unwrap();
     let nusselt = -hot["w"].as_f64().unwrap() / (alpha * 1.0 * 0.0625);
-    eprintln!("cavity: Nusselt {nusselt}, storage {} W, model {}", report["storage_rate_w"], report["model"]);
-    assert!((nusselt - 1.118).abs() < 0.05 * 1.118, "Nusselt number {nusselt}");
+    eprintln!("{tag}: Nusselt {nusselt}, storage {} W, model {}", report["storage_rate_w"], report["model"]);
+    nusselt
 }
 
 /// Dust after a flow on the card is the processor's own tracking, through the lattice's mean

@@ -1938,18 +1938,36 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
     })
 }
 
+/// The most cells the card's lattice may have (as the solver allows).
+const MOST_LATTICE_CELLS: f64 = 1_073_741_824.0;
+
 /// Makes the flow run on a graphics card (`gpu`), on a lattice `refine` times finer than the
-/// grid, with the study's heat, goals, dust and moving parts, and only on a grid without local
-/// refinement and without what the card's solver does not do.
+/// grid's smallest cell, with the study's heat, goals, dust and moving parts, and without what
+/// the card's solver does not do.
 fn gpu_flow(case: &mut Value, refine: u8, notes: &mut Vec<String>) -> Result<()> {
-    // Cells of one size along each axis (the card lays its own lattice of cubes over them).
-    let even = case_scene::nodes(case)?.iter().all(|axis| {
-        let sizes: Vec<f64> = axis.windows(2).map(|w| w[1] - w[0]).collect();
-        let (low, high) = sizes.iter().fold((f64::INFINITY, 0.0f64), |(low, high), s| (low.min(*s), high.max(*s)));
-        low > 0.0 && high - low <= 1e-6 * high
-    });
-    if !even || case.pointer("/mesh/coordinates").is_some_and(|c| !c.is_null()) {
-        return Err(bad("the graphics card needs cells of one size along each axis: remove the local refinements, or run on the processor"));
+    // The card lays one lattice of cubes over the grid, as fine everywhere as the smallest cell
+    // asks: with local refinements that is many more cells than the grid has.
+    let nodes = case_scene::nodes(case)?;
+    let smallest = nodes.iter().flat_map(|axis| axis.windows(2).map(|w| w[1] - w[0])).fold(f64::INFINITY, f64::min);
+    let uneven = case.pointer("/mesh/coordinates").is_some_and(|c| !c.is_null());
+    if uneven && smallest.is_finite() && smallest > 0.0 {
+        let lattice: f64 = nodes
+            .iter()
+            .map(|axis| match (axis.first(), axis.last()) {
+                (Some(low), Some(high)) => ((high - low) * f64::from(refine) / smallest).round().max(1.0),
+                _ => 1.0,
+            })
+            .product();
+        if lattice > MOST_LATTICE_CELLS {
+            return Err(bad(format!(
+                "the graphics card's lattice is as fine everywhere as the smallest cell and would have {lattice:.0} cells: use a coarser local refinement or a lower lattice refinement, or run on the processor"
+            )));
+        }
+        notes.push(format!(
+            "the lattice is as fine everywhere as the grid's smallest cell ({:.3} mm cubes, {:.1} million cells)",
+            smallest / f64::from(refine) * 1e3,
+            lattice / 1e6
+        ));
     }
     // Cut cells and openings on body faces do not go together on the card.
     let faces = case.get("face_conditions").and_then(Value::as_array).is_some_and(|rows| !rows.is_empty());
@@ -3098,17 +3116,23 @@ mod tests {
         let mut processor = card.clone();
         processor.gpu_refine = None;
         assert!(build(&built.case, &processor, &duct()).expect("back on the processor").case.get("gpu").is_none());
-        // Cells of one size only; the lattice is 1 to 16 times finer.
+        // A locally refined grid goes too: the lattice is as fine everywhere as its smallest
+        // cell, the build says how many cells that is, and the case asks for a solver that
+        // takes such a grid on the card.
         card.refinements = vec![Refinement {
             name: "near".into(),
             target: RefineTarget::Region { low_mm: [20.0, 10.0, 10.0], high_mm: [40.0, 30.0, 30.0] },
             factor: 2,
             margin_cells: 0.0,
         }];
-        if let Ok(built) = build(&channel(), &card, &duct()) {
-            panic!("a locally refined grid went to the graphics card: {:?}", built.case["mesh"]);
-        }
+        let built = build(&channel(), &card, &duct()).expect("a locally refined grid on the card");
+        assert!(built.case.pointer("/mesh/coordinates").is_some_and(|c| !c.is_null()));
+        assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "gpu_lattice_local_mesh_v1"));
+        assert!(built.notes.iter().any(|n| n.contains("as fine everywhere as the grid's smallest cell")), "{:?}", built.notes);
         card.refinements.clear();
+        let built = build(&channel(), &card, &duct()).expect("an even grid again");
+        assert!(!crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "gpu_lattice_local_mesh_v1"));
+        // The lattice is 1 to 16 times finer.
         // Cut cells go to the card, with the heat they do not go with on the processor, and
         // ask for the card's.
         card.cut_cells = true;

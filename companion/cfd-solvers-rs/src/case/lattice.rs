@@ -156,7 +156,6 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         (case.cut_cells && !case.rotating_regions.is_empty(), "cut cells with rotating regions"),
         (case.cut_cells && !case.face_conditions.is_empty(), "conditions on body faces with cut cells"),
         (!case.transferred.is_empty(), "transferred boundary conditions"),
-        (case.mesh.coordinates.is_some(), "locally refined grids (`mesh.coordinates`)"),
         (case.mesh.xy_shear != 0.0, "sheared grids"),
         (
             case.turbulence.is_some_and(|t| !matches!(t.model, TurbulenceModel::Smagorinsky | TurbulenceModel::Laminar)),
@@ -214,13 +213,34 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     // The lattice: cubes `refine` times smaller than the grid's smallest cell side, as many
     // along each axis as fill the domain to the nearest whole cube. A grid of cubes gets
     // `refine` lattice cells per cell; a grid whose cells differ a little between the axes gets
-    // lattice cells that are cubes to within half a cell over the whole domain.
-    let hs = [l[0] / d[0] as f64, l[1] / d[1] as f64, l[2] / d[2] as f64];
-    let h = hs.iter().fold(f64::INFINITY, |m, v| m.min(*v));
+    // lattice cells that are cubes to within half a cell over the whole domain. A grid with
+    // node coordinates of its own (locally refined) gets the one lattice too, as fine everywhere
+    // as its smallest cell asks: a larger cell of it holds more lattice cells.
+    case.mesh.check_coordinates()?;
+    let uneven = case.mesh.coordinates.is_some();
+    let nodes: [Vec<f64>; 3] = [0, 1, 2].map(|a| case.mesh.nodes(a));
+    let h = case.mesh.min_width();
+    require(h.is_finite() && h > 0.0, "the grid's cells need a positive width")?;
     let r = settings.refine;
     let n = [0, 1, 2].map(|a| ((l[a] * r as f64 / h).round() as usize).max(1));
     // The lattice index of the grid's node plane `c` along axis `a`.
-    let edge = |a: usize, c: usize| (c * n[a] + d[a] / 2) / d[a];
+    let planes: [Vec<usize>; 3] = [0, 1, 2].map(|a| {
+        (0..=d[a])
+            .map(|c| match nodes[a].get(c).filter(|_| uneven) {
+                Some(x) => ((x / l[a] * n[a] as f64).round().max(0.0) as usize).min(n[a]),
+                None => (c * n[a] + d[a] / 2) / d[a],
+            })
+            .collect()
+    });
+    require(
+        planes.iter().all(|p| p.windows(2).all(|w| w[0] < w[1])),
+        "a cell of the grid holds no lattice cell: raise gpu.refine",
+    )?;
+    let edge = |a: usize, c: usize| planes[a].get(c).copied().unwrap_or(n[a]);
+    // The grid cell along axis `a` that holds coordinate `x`.
+    let cell_at = |a: usize, x: f64| nodes[a].partition_point(|v| *v <= x).saturating_sub(1).min(d[a] - 1);
+    // The grid cell each lattice cell lies in, by axis.
+    let grid_of: [Vec<usize>; 3] = [0, 1, 2].map(|a| (0..d[a]).flat_map(|c| std::iter::repeat_n(c, edge(a, c + 1) - edge(a, c))).collect());
     let cells = n.iter().try_fold(1usize, |p, x| p.checked_mul(*x)).filter(|c| *c <= MAX_LATTICE_CELLS);
     let cells =
         cells.ok_or_else(|| SolverError::InvalidInput(format!("the lattice may have at most {MAX_LATTICE_CELLS} cells: lower gpu.refine")))?;
@@ -364,7 +384,10 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     }
 
     // Reference speed, and from it the step.
-    let extent = |min: [usize; 3], max: [usize; 3], a: usize| (max[a] - min[a]) as f64 * hs[a];
+    let extent = |min: [usize; 3], max: [usize; 3], a: usize| match (nodes[a].get(min[a]), nodes[a].get(max[a])) {
+        (Some(low), Some(high)) => high - low,
+        _ => 0.0,
+    };
     let mut fastest = [case.initial_velocity.x, case.initial_velocity.y, case.initial_velocity.z].iter().fold(0.0f64, |m, v| m.max(v.abs()));
     for v in inlets.iter().take(next_inlet) {
         fastest = fastest.max((v[0] * v[0] + v[1] * v[1] + v[2] * v[2]).sqrt());
@@ -506,7 +529,9 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         )?;
         let expected: usize = (0..3).map(|a| edge(a, fan.max[a]) - edge(a, fan.min[a])).product();
         let marked = blocks(fan.min, fan.max, &|cell| (cell & 7 == lb::FLUID).then(|| cell | ((fi as u32 + 1) << 3)));
-        require(marked == expected, format!("internal fan {} covers solid cells; its cells must be fluid", fan.name))?;
+        // The lattice sees the bodies more finely than the grid: a body beside the fan may fill
+        // some lattice cells of the grid cells the fan has. The fan keeps its air.
+        require(2 * marked >= expected, format!("internal fan {} covers solid cells; its cells must be fluid", fan.name))?;
         let axis = fan.direction.axis();
         let unit = fan.direction.unit();
         let length = extent(fan.min, fan.max, axis);
@@ -659,6 +684,7 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         inlets: inlet_values,
         probes,
         grid: case.thermal.as_ref().and_then(|t| t.buoyancy.as_ref()).map(|_| d),
+        grid_planes: if uneven { grid_of.iter().flatten().map(|c| *c as u32).collect() } else { Vec::new() },
     };
     let card = gpu::open(settings.device.as_deref())?;
     let mut lattice = Lattice::new(&card, &setup)?;
@@ -670,11 +696,34 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     // along each axis, that are at least half fluid.
     let o = settings.output_refine;
     let e = [d[0] * o, d[1] * o, d[2] * o];
-    let he = [l[0] / e[0] as f64, l[1] / e[1] as f64, l[2] / e[2] as f64];
-    // The written cell a lattice cell's centre lies in.
-    let written = |i: usize, j: usize, k: usize| {
-        let along = |a: usize, at: usize| ((2 * at + 1) * e[a] / (2 * n[a])).min(e[a] - 1);
-        (along(2, k) * e[1] + along(1, j)) * e[0] + along(0, i)
+    // The written cells' node planes: each of the grid's cells split evenly.
+    let written_nodes: [Vec<f64>; 3] = [0, 1, 2].map(|a| {
+        (0..=e[a])
+            .map(|i| match (nodes[a].get(i / o), nodes[a].get(i / o + 1)) {
+                (Some(low), Some(high)) if uneven => low + (high - low) * (i % o) as f64 / o as f64,
+                _ => l[a] * i as f64 / e[a] as f64,
+            })
+            .collect()
+    });
+    let written_centre = |a: usize, i: usize| match (written_nodes[a].get(i), written_nodes[a].get(i + 1)) {
+        (Some(low), Some(high)) => 0.5 * (low + high),
+        _ => 0.0,
+    };
+    // The written cell along each axis that a lattice cell's centre lies in.
+    let written_of: [Vec<usize>; 3] = [0, 1, 2].map(|a| {
+        (0..n[a])
+            .map(|at| match grid_of[a].get(at).filter(|_| uneven) {
+                Some(c) => {
+                    let (first, count) = (edge(a, *c), (edge(a, c + 1) - edge(a, *c)).max(1));
+                    c * o + ((2 * (at - first) + 1) * o / (2 * count)).min(o - 1)
+                }
+                None => ((2 * at + 1) * e[a] / (2 * n[a])).min(e[a] - 1),
+            })
+            .collect()
+    });
+    let written = |i: usize, j: usize, k: usize| match (written_of[0].get(i), written_of[1].get(j), written_of[2].get(k)) {
+        (Some(x), Some(y), Some(z)) => (z * e[1] + y) * e[0] + x,
+        _ => usize::MAX,
     };
     let mut lattice_cells = vec![0u32; e[0] * e[1] * e[2]];
     let mut fluid_fraction = vec![0u32; e[0] * e[1] * e[2]];
@@ -700,7 +749,11 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     };
     let kept: Vec<usize> = (0..fluid_fraction.len()).filter(|i| half_fluid(*i)).collect();
     require(!kept.is_empty(), "the solids leave no fluid cell")?;
-    let full = VtuMesh::box_cells(e, case.mesh.lengths, 0.0)?;
+    let full = if uneven {
+        VtuMesh::rectilinear_cells(&written_nodes[0], &written_nodes[1], &written_nodes[2])?
+    } else {
+        VtuMesh::box_cells(e, case.mesh.lengths, 0.0)?
+    };
     let export = VtuMesh { points: full.points, cells: kept.iter().filter_map(|i| full.cells.get(*i).cloned()).collect() };
     let frame = |lattice: &Lattice| -> Result<Vec<DataArray>> {
         let moments = lattice.moments()?;
@@ -748,9 +801,9 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
                 let low = (at[axis] > 0).then(|| i - stride).filter(|c| is_kept(*c));
                 let high = (at[axis] + 1 < e[axis]).then(|| i + stride).filter(|c| is_kept(*c));
                 let (a, b, span) = match (low, high) {
-                    (Some(a), Some(b)) => (velocity_at(a), velocity_at(b), 2.0 * he[axis]),
-                    (Some(a), None) => (velocity_at(a), here, he[axis]),
-                    (None, Some(b)) => (here, velocity_at(b), he[axis]),
+                    (Some(a), Some(b)) => (velocity_at(a), velocity_at(b), written_centre(axis, at[axis] + 1) - written_centre(axis, at[axis] - 1)),
+                    (Some(a), None) => (velocity_at(a), here, written_centre(axis, at[axis]) - written_centre(axis, at[axis] - 1)),
+                    (None, Some(b)) => (here, velocity_at(b), written_centre(axis, at[axis] + 1) - written_centre(axis, at[axis])),
                     (None, None) => continue,
                 };
                 let dv = (b - a) * (1.0 / span);
@@ -835,7 +888,7 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
             let (b, c) = ((axis + 1) % 3, (axis + 2) % 3);
             let plane = ((centre[axis] / spacing[axis]).round().max(0.0) as usize).min(n[axis]);
             let span = |t: usize| {
-                let cell = ((centre[t] / hs[t]).floor().max(0.0) as usize).min(d[t] - 1);
+                let cell = cell_at(t, centre[t]);
                 edge(t, cell)..edge(t, cell + 1)
             };
             let mut sum = 0.0;
@@ -899,8 +952,6 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     let goal_look_every = (goal_every / GOAL_LOOKS).max(1);
     let mut next_goal_look = goal_look_every;
     let mut goal_flow = GoalFlow::default();
-    // The grid cell each lattice cell lies in, by axis.
-    let grid_of: [Vec<usize>; 3] = [0, 1, 2].map(|a| (0..d[a]).flat_map(|c| std::iter::repeat_n(c, edge(a, c + 1) - edge(a, c))).collect());
     // The velocity (m/s) and kinematic pressure (m²/s²) of every cell of the goals' mesh.
     let grid_fields = |mesh: &crate::fvm::PolyMesh, moments: &[[f32; 4]]| -> (Vec<Vec3>, Vec<f64>) {
         let mut sums = vec![[0.0f64; 5]; d[0] * d[1] * d[2]];
@@ -929,7 +980,7 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
             .iter()
             .map(|cell| {
                 let c = [cell.center.x, cell.center.y, cell.center.z];
-                let at: [usize; 3] = [0, 1, 2].map(|a| ((c[a] / hs[a]).floor().max(0.0) as usize).min(d[a] - 1));
+                let at: [usize; 3] = [0, 1, 2].map(|a| cell_at(a, c[a]));
                 match sums.get((at[2] * d[1] + at[1]) * d[0] + at[0]).filter(|s| s[4] > 0.0) {
                     Some(s) => (Vec3::new(s[1], s[2], s[3]) * (speed / s[4]), (s[0] / s[4] - 1.0) / 3.0 * speed * speed),
                     None => (Vec3::ZERO, 0.0),
