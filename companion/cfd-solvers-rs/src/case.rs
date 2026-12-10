@@ -523,6 +523,8 @@ impl Case {
                 "gpu_lattice_motion_v1".into(),
                 #[cfg(feature = "gpu")]
                 "gpu_lattice_faces_v1".into(),
+                #[cfg(feature = "gpu")]
+                "gpu_maxwell3d_v1".into(),
             ],
             complete_clone: false,
             execution_completed: false,

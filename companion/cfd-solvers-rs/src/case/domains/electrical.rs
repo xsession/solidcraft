@@ -914,6 +914,37 @@ pub struct Maxwell3dCase {
     pub steps: usize,
     #[serde(default)]
     pub probes: Vec<[usize; 3]>,
+    /// Run on a graphics card (`gpu_maxwell3d_v1`), in a build with the `gpu` feature.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gpu: Option<FdtdGpu>,
+}
+
+/// How the waves run on the graphics card.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct FdtdGpu {
+    /// Part of the card's name (any case); the environment's `CFD_SOLVE_GPU` overrides it.
+    /// Absent: the discrete card with the most memory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+    /// Write `fields.vtu` at the end. A grid of very many cells makes a very large file.
+    pub fields: bool,
+}
+
+impl Default for FdtdGpu {
+    fn default() -> Self {
+        Self { device: None, fields: true }
+    }
+}
+
+/// What a run of the waves leaves: the time step, each step's energy and probe values (the
+/// start first), and the fields at the end (empty when not kept).
+struct FdtdRan {
+    dt: f64,
+    energy: Vec<f64>,
+    probes: Vec<Vec<f64>>,
+    electric: Vec<Vec3>,
+    magnetic: Vec<Vec3>,
 }
 
 fn one() -> f64 {
@@ -921,13 +952,8 @@ fn one() -> f64 {
 }
 
 impl Maxwell3dCase {
-    pub(crate) fn run(&self, out: &Path, m: &mut RunManifest) -> Result<()> {
-        require(
-            self.steps >= 1 && self.steps <= 20_000,
-            "FDTD needs 1..=20000 steps",
-        )?;
-        require(self.probes.len() <= 16, "at most 16 probes")?;
-        let mut s = Maxwell3D::new(Maxwell3DConfig {
+    fn solver(&self) -> Result<Maxwell3D> {
+        Maxwell3D::new(Maxwell3DConfig {
             nx: self.nx,
             ny: self.ny,
             nz: self.nz,
@@ -941,7 +967,106 @@ impl Maxwell3dCase {
                 FdtdWall::Pmc => Boundary3D::Pmc,
             },
             ..Default::default()
-        })?;
+        })
+    }
+
+    /// What the driven cell's Ez gains before step `n` (from 1).
+    fn gain(&self, n: usize, dt: f64) -> Option<f64> {
+        match self.excitation {
+            FdtdExcitation::PointPulse { amplitude, delay_s, width_s, .. } => {
+                let t = (n as f64 - 0.5) * dt;
+                Some(amplitude * (-((t - delay_s) / width_s).powi(2)).exp())
+            }
+            FdtdExcitation::GaussianEz { .. } => None,
+        }
+    }
+
+    fn on_processor(&self, mut s: Maxwell3D, probes: &[usize]) -> Result<FdtdRan> {
+        let dt = s.dt();
+        let mut energy = vec![s.energy()];
+        let mut probe_series: Vec<Vec<f64>> = probes.iter().map(|&p| vec![s.ez()[p]]).collect();
+        for n in 1..=self.steps {
+            if let (FdtdExcitation::PointPulse { cell, .. }, Some(gain)) = (&self.excitation, self.gain(n, dt)) {
+                s.add_soft_ez_source(cell[0], cell[1], cell[2], gain)?;
+            }
+            s.step(1);
+            energy.push(s.energy());
+            for (series, &p) in probe_series.iter_mut().zip(probes) {
+                series.push(s.ez()[p]);
+            }
+        }
+        Ok(FdtdRan {
+            dt,
+            energy,
+            probes: probe_series,
+            electric: (0..s.cell_count()).map(|i| Vec3::new(s.ex()[i], s.ey()[i], s.ez()[i])).collect(),
+            magnetic: (0..s.cell_count()).map(|i| Vec3::new(s.hx()[i], s.hy()[i], s.hz()[i])).collect(),
+        })
+    }
+
+    /// The same run on a graphics card, in single precision. The start (a field the processor
+    /// sets, or none) is the processor solver's own.
+    #[cfg(feature = "gpu")]
+    fn on_card(&self, s: Maxwell3D, probes: &[usize], settings: &FdtdGpu, out: &Path, m: &mut RunManifest) -> Result<FdtdRan> {
+        use crate::gpu::{self, maxwell};
+        let dt = s.dt();
+        let card = gpu::open(settings.device.as_deref())?;
+        let cells = s.cell_count();
+        let permittivity = crate::fdtd::EPSILON0 * self.epsilon_r;
+        let started = matches!(self.excitation, FdtdExcitation::GaussianEz { .. });
+        let driven = match &self.excitation {
+            FdtdExcitation::PointPulse { cell, .. } => Some((cell[2] * self.ny + cell[1]) * self.nx + cell[0]),
+            FdtdExcitation::GaussianEz { .. } => None,
+        };
+        let setup = maxwell::Setup {
+            size: [self.nx, self.ny, self.nz],
+            spacing: [self.dx, self.dy, self.dz],
+            dt,
+            permittivity: [permittivity; 3],
+            permeability: crate::fdtd::MU0,
+            magnetic_walls: self.boundary == FdtdWall::Pmc,
+            start: if started { (0..cells).map(|i| [s.ex()[i] as f32, s.ey()[i] as f32, s.ez()[i] as f32, 0.0]).collect() } else { Vec::new() },
+            driven,
+            gains: (1..=self.steps).filter_map(|n| self.gain(n, dt)).map(|g| g as f32).collect(),
+            probes: probes.to_vec(),
+            steps: self.steps,
+            fields: settings.fields,
+        };
+        let mut energy = vec![s.energy()];
+        let mut probe_series: Vec<Vec<f64>> = probes.iter().map(|&p| vec![s.ez()[p]]).collect();
+        drop(s);
+        let clock = std::time::Instant::now();
+        let ran = maxwell::run(&card, &setup)?;
+        let seconds = clock.elapsed().as_secs_f64();
+        energy.extend(ran.energy);
+        if !probes.is_empty() {
+            for row in ran.probes.chunks(probes.len()) {
+                for (series, &v) in probe_series.iter_mut().zip(row) {
+                    series.push(f64::from(v));
+                }
+            }
+        }
+        // The card's name is in `gpu_maxwell.json`; the backend is a fixed word a reader can check.
+        m.backend = "native_rust_wgpu_gpu".into();
+        let speed = cells as f64 * self.steps as f64 / seconds.max(1e-9) / 1e6;
+        json(
+            out,
+            m,
+            "gpu_maxwell.json",
+            &json!({"device": card.name, "cells": cells, "steps": self.steps, "seconds": seconds, "million_cell_steps_per_s": speed, "precision": "single"}),
+        )?;
+        metric(m, "gpu_million_cell_steps_per_s", speed);
+        let wide = |field: Vec<[f32; 4]>| -> Vec<Vec3> { field.iter().map(|v| Vec3::new(f64::from(v[0]), f64::from(v[1]), f64::from(v[2]))).collect() };
+        Ok(FdtdRan { dt, energy, probes: probe_series, electric: wide(ran.electric), magnetic: wide(ran.magnetic) })
+    }
+
+    pub(crate) fn run(&self, out: &Path, m: &mut RunManifest) -> Result<()> {
+        require(
+            self.steps >= 1 && self.steps <= 20_000,
+            "FDTD needs 1..=20000 steps",
+        )?;
+        require(self.probes.len() <= 16, "at most 16 probes")?;
+        let mut s = self.solver()?;
         let index = |c: &[usize; 3]| -> Result<usize> {
             require(
                 c[0] < self.nx && c[1] < self.ny && c[2] < self.nz,
@@ -950,40 +1075,26 @@ impl Maxwell3dCase {
             Ok((c[2] * self.ny + c[1]) * self.nx + c[0])
         };
         let probes: Vec<usize> = self.probes.iter().map(index).collect::<Result<_>>()?;
-        if let FdtdExcitation::GaussianEz {
-            amplitude,
-            width_fraction,
-        } = self.excitation
-        {
-            s.initialize_gaussian_ez(amplitude, width_fraction)?;
-        }
-        if let FdtdExcitation::PointPulse { cell, .. } = &self.excitation {
-            index(cell)?;
-        }
-        let dt = s.dt();
-        let mut time = vec![0.0];
-        let mut energy = vec![s.energy()];
-        let mut probe_series: Vec<Vec<f64>> = probes.iter().map(|&p| vec![s.ez()[p]]).collect();
-        for n in 1..=self.steps {
-            if let FdtdExcitation::PointPulse {
-                cell,
-                amplitude,
-                delay_s,
-                width_s,
-            } = self.excitation
-            {
-                require(width_s > 0.0, "pulse width must be positive")?;
-                let t = (n as f64 - 0.5) * dt;
-                let a = ((t - delay_s) / width_s).powi(2);
-                s.add_soft_ez_source(cell[0], cell[1], cell[2], amplitude * (-a).exp())?;
-            }
-            s.step(1);
-            time.push(n as f64 * dt);
-            energy.push(s.energy());
-            for (series, &p) in probe_series.iter_mut().zip(&probes) {
-                series.push(s.ez()[p]);
+        match &self.excitation {
+            FdtdExcitation::GaussianEz { amplitude, width_fraction } => s.initialize_gaussian_ez(*amplitude, *width_fraction)?,
+            FdtdExcitation::PointPulse { cell, width_s, .. } => {
+                index(cell)?;
+                require(*width_s > 0.0, "pulse width must be positive")?;
             }
         }
+        let ran = match &self.gpu {
+            None => self.on_processor(s, &probes)?,
+            #[cfg(feature = "gpu")]
+            Some(settings) => self.on_card(s, &probes, settings, out, m)?,
+            #[cfg(not(feature = "gpu"))]
+            Some(_) => {
+                return Err(crate::SolverError::Unsupported(
+                    "this build has no graphics-card solver: build cfd-solve with `--features gpu`, or run the case without `gpu`".into(),
+                ));
+            }
+        };
+        let FdtdRan { dt, energy, probes: probe_series, electric, magnetic } = ran;
+        let time: Vec<f64> = (0..=self.steps).map(|n| n as f64 * dt).collect();
         require(
             energy.iter().all(|e| e.is_finite()),
             "FDTD field became non-finite",
@@ -1007,35 +1118,31 @@ impl Maxwell3dCase {
             );
             csv(out, m, "probes.csv", &table)?;
         }
-        let mesh = VtuMesh::box_cells(
-            [self.nx, self.ny, self.nz],
-            Vec3::new(
-                self.nx as f64 * self.dx,
-                self.ny as f64 * self.dy,
-                self.nz as f64 * self.dz,
-            ),
-            0.0,
-        )?;
-        let e: Vec<Vec3> = (0..s.cell_count())
-            .map(|i| Vec3::new(s.ex()[i], s.ey()[i], s.ez()[i]))
-            .collect();
-        let h: Vec<Vec3> = (0..s.cell_count())
-            .map(|i| Vec3::new(s.hx()[i], s.hy()[i], s.hz()[i]))
-            .collect();
-        crate::case::write_field(
-            out,
-            m,
-            "fields.vtu",
-            &mesh,
-            vec![],
-            vec![
-                DataArray::vector("E_V_per_m", e),
-                DataArray::vector("H_A_per_m", h),
-            ],
-        )?;
+        if !electric.is_empty() {
+            let mesh = VtuMesh::box_cells(
+                [self.nx, self.ny, self.nz],
+                Vec3::new(
+                    self.nx as f64 * self.dx,
+                    self.ny as f64 * self.dy,
+                    self.nz as f64 * self.dz,
+                ),
+                0.0,
+            )?;
+            crate::case::write_field(
+                out,
+                m,
+                "fields.vtu",
+                &mesh,
+                vec![],
+                vec![
+                    DataArray::vector("E_V_per_m", electric),
+                    DataArray::vector("H_A_per_m", magnetic),
+                ],
+            )?;
+        }
         metric(m, "time_step_s", dt);
         metric(m, "time_s", self.steps as f64 * dt);
-        metric(m, "final_field_energy_J", s.energy());
+        metric(m, "final_field_energy_J", energy.last().copied().unwrap_or(0.0));
         metric(
             m,
             "peak_field_energy_J",

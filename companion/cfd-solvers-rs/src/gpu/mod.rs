@@ -2,8 +2,10 @@
 //!
 //! [`open`] picks the card: the one named by `CFD_SOLVE_GPU` (part of its name, any case) or by
 //! the case, else a discrete card before an integrated one, and of those the one with the most
-//! memory it lets a buffer use. [`lattice`] runs lattice Boltzmann flow on it.
+//! memory it lets a buffer use. [`lattice`] runs lattice Boltzmann flow on it, [`maxwell`]
+//! electromagnetic waves in a box.
 pub mod lattice;
+pub mod maxwell;
 
 use crate::{Result, SolverError};
 

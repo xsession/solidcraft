@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `gpu_maxwell3d_v1` (with the `gpu` feature): a `maxwell3d` case with `gpu` {`device`,
+  `fields`} runs on a graphics card, in single precision. The fields are stepped in place on
+  the card, 32 bytes a cell; each step's energy and probe values are summed and kept there and
+  read once at the end, so the files are the processor's: `energy.csv`, `probes.csv`,
+  `fields.vtu` (not written with `fields` false, for grids too large to keep as a file) and
+  `gpu_maxwell.json` with the card and the speed. Energy, probes and fields agree with the
+  processor's to 1 part in 10 000 over 150 steps. A Tesla V100 steps 57 million cells 6 400
+  million cell-steps a second, the energy summed with the electric field's step; the processor
+  solver does 48 million.
 - `gpu_lattice_faces_v1` (with the `gpu` feature): `face_conditions` with `gpu`. A patch on a
   body's face that has a velocity or a fixed pressure makes inlets or openings of the body's
   lattice cells behind the face, each taking what it cannot know from the air cell beside it; a
