@@ -292,7 +292,28 @@ fn gather(n: u32, at: vec3<i32>, f: ptr<function, array<f32, 19>>) {
         }
         let sn = cell_index(s.x, s.y, s.z);
         if (kind_of(sn) == SOLID) {
-            let uw = wall_velocity(sn, s.x, s.y, s.z);
+            var uw = wall_velocity(sn, s.x, s.y, s.z);
+            // The solid stands where it is: its surface moves along itself only. What of its
+            // velocity points through a face of this cell that is a wall would push air in at
+            // one side of the solid and take it out at the other, and in a narrow gap that
+            // never ends. Across a corner alone the wall is taken at rest.
+            if (any(uw != vec3<f32>(0.0))) {
+                var along = uw;
+                var faces = 0u;
+                if (c.x != 0 && kind_of(cell_index(at.x - c.x, at.y, at.z)) == SOLID) {
+                    along.x = 0.0;
+                    faces += 1u;
+                }
+                if (c.y != 0 && kind_of(cell_index(at.x, at.y - c.y, at.z)) == SOLID) {
+                    along.y = 0.0;
+                    faces += 1u;
+                }
+                if (c.z != 0 && kind_of(cell_index(at.x, at.y, at.z - c.z)) == SOLID) {
+                    along.z = 0.0;
+                    faces += 1u;
+                }
+                uw = select(vec3<f32>(0.0), along, faces > 0u);
+            }
             let cf = vec3<f32>(f32(c.x), f32(c.y), f32(c.z));
             (*f)[q] = load(opposite(q), n) + 6.0 * W[q] * dot(cf, uw);
         } else {

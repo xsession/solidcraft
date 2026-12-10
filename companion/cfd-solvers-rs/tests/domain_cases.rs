@@ -255,6 +255,19 @@ fn bioheat_joule_and_thmc_couplings_behave() {
     assert!(metric(&t, "max_temperature") > 300.0);
 }
 
+/// The column's step is explicit: a time step too long for its cells is refused with the
+/// longest that holds, where it used to run on to values that are not numbers.
+#[test]
+fn a_column_step_too_long_for_its_cells_is_refused() {
+    let mut v = example("thmc-column");
+    v["cells"] = 400.into();
+    let case: Case = serde_json::from_value(v).unwrap();
+    let dir = std::env::temp_dir().join(format!("cfd_domain_{}_thmc_long_step", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    let refused = case.run(&dir).unwrap_err().to_string();
+    assert!(refused.contains("time step is too long") && refused.contains("at most"), "{refused}");
+}
+
 #[test]
 fn microstructure_and_high_order_methods_conserve() {
     let (c, _) = run("cahn-hilliard", |v| v["steps"] = 4000.into());

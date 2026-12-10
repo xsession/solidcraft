@@ -1,0 +1,1 @@
+{"solver":"galvanic_corrosion","reactions":[{"name":"aluminium_oxidation","equilibrium_potential_v":-1.66,"exchange_current_density_a_m2":0.001,"area_m2":0.02,"electrons":1},{"name":"oxygen_reduction","equilibrium_potential_v":0.4,"exchange_current_density_a_m2":1e-09,"area_m2":0.01,"electrons":1}],"polarization":{"start_v":-1.8,"stop_v":0.5,"points":461}}

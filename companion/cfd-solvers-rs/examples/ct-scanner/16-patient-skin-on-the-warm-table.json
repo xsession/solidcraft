@@ -1,0 +1,1 @@
+{"solver":"pennes_bioheat2d","nx":128,"ny":128,"width_m":0.4,"height_m":0.25,"peak_sar_w_kg":4.0,"hotspot_center_m":[0.2,0.02],"hotspot_radius_m":0.05,"dt_s":2,"steps":900}

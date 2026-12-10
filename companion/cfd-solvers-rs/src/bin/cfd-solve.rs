@@ -3,7 +3,7 @@ use cfd_solvers::{
     Result, SolverError, UPSTREAM_REVISION,
 };
 use std::path::PathBuf;
-const HELP:&str="cfd-solve — native Rust reference solver port\n\n  cfd-solve list [--json]\n  cfd-solve run CASE.json --out DIRECTORY\n  cfd-solve example NAME --out DIRECTORY\n  cfd-solve coverage [--json]\n  cfd-solve verify --out DIRECTORY   (offline self-checks)\n  cfd-solve --version\n\nExamples: poisson1d, poisson2d, poisson3d, scalar-mixed, heat2d,\n          lbm-taylor-green, maxwell1d, sod-weno, diffusion2d,\n          rf-tem, optics-lens, chemistry-batch, acoustic-kspace2d,\n          poly-scalar, flow-channel, flow-electronics-enclosure,\n          flow-electronics-enclosure-fan, flow-electronics-enclosure-cht,\n          flow-electronics-enclosure-natural,\n          flow-cavity-simple, flow-cavity-pimple,\n          solid-heat, thermal-radiation, rans-sa, rans-kepsilon,\n          rans-sst-des, rans-reynolds-stress,\n          spice-rc-filter, tcad-pn-diode, battery-discharge, battery-pack,\n          wire-dipole, fdtd3d-cavity, edge-cavity, pdn-ir-drop,\n          galvanic-corrosion, elasticity-cantilever, bar-modes, j2-cyclic,\n          phase-field-bar, cosserat-cantilever, dem-settling, pic-two-stream,\n          transport-depth-dose, bioheat-hotspot, joule-busbar, cahn-hilliard,\n          dg-advection, landau-damping, lennard-jones-md, photonic-waveguide,\n          thmc-column, power-network, multiphase-bubble-column,\n          multiphase-vof-stir, spray-evaporation\n\nOutput includes manifest.json and solver-specific VTU/PVD, CSV, S2P or JSON.\nA new output directory is required for each completed run.\nThis release does not yet provide full upstream solver/API/backend parity.\n";
+const HELP:&str="cfd-solve — native Rust reference solver port\n\n  cfd-solve list [--json]\n  cfd-solve run CASE.json --out DIRECTORY\n  cfd-solve example NAME --out DIRECTORY\n  cfd-solve coverage [--json]\n  cfd-solve verify --out DIRECTORY   (offline self-checks)\n  cfd-solve suite DIRECTORY --out DIRECTORY   (every case file of a folder, with a report)\n  cfd-solve --version\n\nExamples: poisson1d, poisson2d, poisson3d, scalar-mixed, heat2d,\n          lbm-taylor-green, maxwell1d, sod-weno, diffusion2d,\n          rf-tem, optics-lens, chemistry-batch, acoustic-kspace2d,\n          poly-scalar, flow-channel, flow-electronics-enclosure,\n          flow-electronics-enclosure-fan, flow-electronics-enclosure-cht,\n          flow-electronics-enclosure-natural,\n          flow-cavity-simple, flow-cavity-pimple,\n          solid-heat, thermal-radiation, rans-sa, rans-kepsilon,\n          rans-sst-des, rans-reynolds-stress,\n          spice-rc-filter, tcad-pn-diode, battery-discharge, battery-pack,\n          wire-dipole, fdtd3d-cavity, edge-cavity, pdn-ir-drop,\n          galvanic-corrosion, elasticity-cantilever, bar-modes, j2-cyclic,\n          phase-field-bar, cosserat-cantilever, dem-settling, pic-two-stream,\n          transport-depth-dose, bioheat-hotspot, joule-busbar, cahn-hilliard,\n          dg-advection, landau-damping, lennard-jones-md, photonic-waveguide,\n          thmc-column, power-network, multiphase-bubble-column,\n          multiphase-vof-stir, spray-evaporation\n\nOutput includes manifest.json and solver-specific VTU/PVD, CSV, S2P or JSON.\nA new output directory is required for each completed run.\nThis release does not yet provide full upstream solver/API/backend parity.\n";
 fn example(name: &str) -> Option<&'static str> {
     Some(match name {
         "poisson1d" => include_str!("../../examples/poisson1d.json"),
@@ -73,6 +73,104 @@ fn example(name: &str) -> Option<&'static str> {
         _ => return None,
     })
 }
+/// The most memory a process has held so far (kB), where the system tells (Linux).
+fn peak_memory_kb(process: u32) -> Option<u64> {
+    let status = std::fs::read_to_string(format!("/proc/{process}/status")).ok()?;
+    let line = status.lines().find(|line| line.starts_with("VmHWM:"))?;
+    line.split_whitespace().nth(1)?.parse().ok()
+}
+
+/// Runs every case file of a folder, each in a process of its own (so one that fails, or runs
+/// out of memory, does not end the others) and into a folder of its own under `out`, and writes
+/// `suite_report.json`: per case its solver, where it ran, whether it finished, how long it
+/// took and the most memory it held.
+fn suite(cases: &std::path::Path, out: &std::path::Path) -> Result<()> {
+    let mut files: Vec<PathBuf> = std::fs::read_dir(cases)?
+        .filter_map(|entry| entry.ok().map(|e| e.path()))
+        .filter(|path| path.extension().is_some_and(|e| e == "json"))
+        .collect();
+    files.sort();
+    if files.is_empty() {
+        return Err(SolverError::InvalidInput(format!("no case files (*.json) in {}", cases.display())));
+    }
+    if out.join("suite_report.json").exists() {
+        return Err(SolverError::InvalidInput("output folder contains a previous suite; choose a new folder".into()));
+    }
+    std::fs::create_dir_all(out)?;
+    let program = std::env::current_exe()?;
+    let begun = std::time::Instant::now();
+    let mut rows = Vec::new();
+    let mut failed = 0;
+    for file in &files {
+        let name = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
+        let folder = out.join(&name);
+        let log = std::fs::File::create(out.join(format!("{name}.log")))?;
+        let clock = std::time::Instant::now();
+        let mut child = std::process::Command::new(&program)
+            .arg("run")
+            .arg(file)
+            .arg("--out")
+            .arg(&folder)
+            .stdout(std::process::Stdio::null())
+            .stderr(log)
+            .spawn()?;
+        let mut peak_kb = 0;
+        let status = loop {
+            if let Some(kb) = peak_memory_kb(child.id()) {
+                peak_kb = peak_kb.max(kb);
+            }
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(50));
+        };
+        let seconds = clock.elapsed().as_secs_f64();
+        let manifest: Option<serde_json::Value> =
+            std::fs::read_to_string(folder.join("manifest.json")).ok().and_then(|text| serde_json::from_str(&text).ok());
+        let completed = status.success() && manifest.as_ref().is_some_and(|m| m["execution_completed"] == true);
+        let said = std::fs::read_to_string(out.join(format!("{name}.log"))).unwrap_or_default();
+        let error = said.lines().rev().find(|line| !line.trim().is_empty()).unwrap_or("").to_string();
+        if !completed {
+            failed += 1;
+        }
+        let field = |key: &str| manifest.as_ref().and_then(|m| m[key].as_str()).unwrap_or("").to_string();
+        println!(
+            "{} {name}: {} on {}, {seconds:.1} s, {} MB",
+            if completed { "PASS" } else { "FAIL" },
+            field("solver"),
+            field("backend"),
+            peak_kb / 1024
+        );
+        if !completed {
+            println!("     {error}");
+        }
+        rows.push(serde_json::json!({
+            "case": name,
+            "solver": field("solver"),
+            "backend": field("backend"),
+            "completed": completed,
+            "seconds": seconds,
+            "peak_memory_mb": peak_kb as f64 / 1024.0,
+            "files": manifest.as_ref().and_then(|m| m["files"].as_array().map(Vec::len)).unwrap_or(0),
+            "metrics": manifest.as_ref().map_or(serde_json::Value::Null, |m| m["metrics"].clone()),
+            "error": if completed { serde_json::Value::Null } else { error.into() },
+        }));
+    }
+    let report = serde_json::json!({
+        "schema": "cfd-solvers-rs/suite/1",
+        "cases": rows.len(),
+        "failed": failed,
+        "seconds": begun.elapsed().as_secs_f64(),
+        "runs": rows,
+    });
+    std::fs::write(out.join("suite_report.json"), serde_json::to_vec_pretty(&report)?)?;
+    println!("{} of {} cases finished in {:.0} s; see suite_report.json", files.len() - failed, files.len(), begun.elapsed().as_secs_f64());
+    if failed > 0 {
+        return Err(SolverError::NumericalFailure(format!("{failed} of the suite's cases did not finish")));
+    }
+    Ok(())
+}
+
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let Some(command) = args.first() else {
@@ -151,6 +249,14 @@ fn run() -> Result<()> {
             let folder = PathBuf::from(&args[3]);
             let manifest = case.run(&folder)?;
             println!("{}", serde_json::to_string_pretty(&manifest)?);
+        }
+        "suite" => {
+            if args.len() != 4 || args[2] != "--out" {
+                return Err(SolverError::InvalidInput(
+                    "usage: cfd-solve suite DIRECTORY --out DIRECTORY".into(),
+                ));
+            }
+            suite(&PathBuf::from(&args[1]), &PathBuf::from(&args[3]))?;
         }
         _ => {
             return Err(SolverError::Unsupported(format!(

@@ -1,0 +1,1 @@
+{"solver":"maxwell3d","nx":300,"ny":300,"nz":300,"dx":0.004,"dy":0.004,"dz":0.004,"excitation":{"type":"point_pulse","cell":[150,60,150],"amplitude":1.0,"delay_s":3e-09,"width_s":1e-09},"steps":4000,"probes":[[150,240,150],[60,150,150],[240,150,150],[150,150,40]],"gpu":{"fields":false}}

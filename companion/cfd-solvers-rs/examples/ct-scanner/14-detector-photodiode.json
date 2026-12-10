@@ -1,0 +1,1 @@
+{"solver":"tcad_diode1d","length_m":4e-06,"nodes":401,"area_m2":1e-06,"acceptor_m3":1e+22,"donor_m3":1e+20,"iv":{"start_v":0.0,"stop_v":0.6,"points":25},"cv":{"start_v":-5.0,"stop_v":0.0,"points":21}}

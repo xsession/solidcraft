@@ -3085,6 +3085,7 @@ impl Circuit {
         )?;
         let nu = self.node_count() - 1;
         let dim = nu + self.branch_count();
+        let nonlinear = self.nonlinear();
         let mut state = self.initial_state();
         let mut older = state.clone();
         let mut capacitor_current = vec![0.0; self.capacitors.len()];
@@ -3111,11 +3112,14 @@ impl Circuit {
                 };
                 let (m, rhs) = self.assemble_real(cfg, mode, &previous, &old, Some(&older))?;
                 let candidate = solve_real_mna(&m, rhs, cfg)?;
+                // A step is held to half a volt (or ampere) an iteration only where a device is
+                // nonlinear. A linear circuit is solved in one step, whatever its voltages: held
+                // back, one of hundreds of volts could not follow its own source.
                 let mut delta = 0.0f64;
                 for i in 0..dim {
                     delta = delta.max((candidate[i] - previous[i]).abs());
                 }
-                let damping = if delta > 0.5 { 0.5 / delta } else { 1.0 };
+                let damping = if nonlinear && delta > 0.5 { 0.5 / delta } else { 1.0 };
                 for i in 0..dim {
                     state[i] = previous[i] + damping * (candidate[i] - previous[i]);
                 }

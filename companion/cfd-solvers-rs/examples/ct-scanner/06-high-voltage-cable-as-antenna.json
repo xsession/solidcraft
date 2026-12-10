@@ -1,0 +1,1 @@
+{"solver":"wire_antenna","length_m":0.35,"radius_m":0.0015,"segments":81,"sweep":{"start_hz":300000000.0,"stop_hz":600000000.0,"points":121},"reference_impedance_ohm":50}

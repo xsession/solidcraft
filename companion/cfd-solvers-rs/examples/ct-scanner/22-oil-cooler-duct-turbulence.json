@@ -1,0 +1,1 @@
+{"solver":"rans_transport3d","mesh":{"dimensions":[64,32,16],"lengths":{"x":0.6,"y":0.2,"z":0.1}},"output":{"steps":200,"output_interval":50},"velocity":{"x":2.5,"y":0.0,"z":0.0},"velocity_gradient":[0.0,0.1,0.0,-0.03,0.0,0.0,0.0,0.0,0.0],"turbulence":{"model":"k_epsilon","k":0.02,"epsilon":0.01,"config":{"transport":{"dt":0.001,"temporal_scheme":"crank_nicolson"}}}}

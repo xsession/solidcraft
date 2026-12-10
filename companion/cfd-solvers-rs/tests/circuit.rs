@@ -72,6 +72,20 @@ fn rc_step_matches_exponential() {
     assert!(ad.accepted_steps > 10);
 }
 
+/// A linear circuit is solved in one step a time step, whatever its voltages: held to half a
+/// volt an iteration (as a junction needs) a 500 V source's first step could not be followed.
+#[test]
+fn a_linear_circuit_of_hundreds_of_volts_follows_its_source() {
+    let c = Circuit::parse_spice("V1 in 0 PWL(0 500 1 500)\nR1 in out 1k\nC1 out 0 1u\n").unwrap();
+    for method in [TransientMethod::BackwardEuler, TransientMethod::Trapezoidal] {
+        let pts = c.transient(1e-5, 300, method, &cfg()).unwrap();
+        let out = c.find_node("out").unwrap();
+        let last = &pts[300];
+        let exact = 500.0 * (1.0 - (-last.time / 1e-3).exp());
+        assert!((last.node_voltage[out] - exact).abs() < 0.5, "{} vs {exact}", last.node_voltage[out]);
+    }
+}
+
 #[test]
 fn series_rlc_resonance_and_pole_zero() {
     let c =

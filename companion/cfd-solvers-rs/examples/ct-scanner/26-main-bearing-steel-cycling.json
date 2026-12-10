@@ -1,0 +1,1 @@
+{"solver":"j2_uniaxial","youngs_modulus_pa":210000000000.0,"poisson_ratio":0.3,"yield_stress_pa":1700000000.0,"hardening_modulus_pa":8000000000.0,"strain_path":[0.012,-0.012,0.012,-0.012,0.012],"increments_per_segment":400}

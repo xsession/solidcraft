@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `cfd-solve suite DIRECTORY --out DIRECTORY` runs every case file of a folder, each in a
+  process of its own and into a folder of its own, and writes `suite_report.json`: per case the
+  solver, where it ran, whether it finished (and what it said if not), the time and the most
+  memory it held. `examples/ct-scanner/` is such a folder: 51 cases that take a CT scanner
+  through every solver (its README lists them), three of them the gantry's air exported from
+  SolidCraft and run on the card.
+- On the card, a solid that stands while its surface turns (a `rotating_regions` entry without
+  `motion`) moves the air along its faces only. What of the surface's velocity pointed through
+  a staircase face pushed air into one side of the solid and out of the other; in a gap a few
+  lattice cells wide that never settled, and a finely refined gantry diverged.
+- `spice_circuit`: a fixed-step transient holds a Newton iteration to half a volt only where a
+  device is nonlinear, as the operating point always did. A linear circuit of hundreds of volts
+  failed with "did not converge" at its source's first step. (A nonlinear one of hundreds of
+  volts still does: junction voltages are not yet limited apart from the nodes'.)
+- `thmc_column1d` refuses a time step too long for its cells (its step is explicit), naming
+  the longest that holds; it used to run on and fail at writing values that are not numbers.
 - `gpu_lattice_local_mesh_v1` (with the `gpu` feature): `mesh.coordinates` with `gpu`. The card
   keeps one lattice of cubes, `refine` times finer than the grid's smallest cell everywhere, so
   a larger grid cell holds more lattice cells; a grid's node planes lie on the lattice planes

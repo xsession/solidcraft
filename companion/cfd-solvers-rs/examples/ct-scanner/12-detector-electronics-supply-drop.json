@@ -1,0 +1,1 @@
+{"solver":"pdn_ir_drop","nx":96,"ny":96,"pitch_m":0.0025,"segment_resistance_ohm":0.004,"sources":[{"node":[0,0],"voltage_v":3.3},{"node":[95,0],"voltage_v":3.3},{"node":[0,95],"voltage_v":3.3},{"node":[95,95],"voltage_v":3.3}],"loads":[{"node":[48,48],"current_a":6.0},{"node":[24,70],"current_a":3.0},{"node":[70,24],"current_a":3.0}],"uniform_load_a":18.0}

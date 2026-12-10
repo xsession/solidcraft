@@ -1,0 +1,1 @@
+{"solver":"multiphase_box","model":"euler_euler","size_m":[0.12,0.3,0.05],"cells":[24,60,1],"dt_s":0.001,"steps":6000,"frames":10,"initial_height_fraction":0.3,"dispersed_fraction":0.02,"drag_coefficient":50.0,"dispersed_acceleration_m_s2":[0,9.81,0]}

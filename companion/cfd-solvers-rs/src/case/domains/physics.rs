@@ -1239,6 +1239,16 @@ impl ThmcColumnCase {
             self.source_cells[0] <= self.source_cells[1] && self.source_cells[1] < self.cells,
             "source cells must lie in the column",
         )?;
+        // The step is explicit: it holds only while a cell's diffusion number stays under a half.
+        let fastest = self.pressure_diffusivity.max(self.thermal_diffusivity).max(self.species_diffusivity);
+        let width = self.length / self.cells as f64;
+        if fastest > 0.0 && width > 0.0 {
+            let most = 0.5 * width * width / fastest;
+            require(
+                self.dt <= most,
+                format!("the time step is too long for cells this small: use dt of at most {most:.3e} (half the cell width squared over the largest diffusivity)"),
+            )?;
+        }
         let mut th = Thmc1D::new(Thmc1DConfig {
             cells: self.cells,
             length: self.length,

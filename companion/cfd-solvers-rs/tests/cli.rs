@@ -99,6 +99,38 @@ fn invalid_cases_fail_and_previous_runs_are_retained() {
     assert!(c.run(&out).is_err());
     assert_eq!(old, std::fs::read(out.join("manifest.json")).unwrap());
 }
+/// `suite` runs every case of a folder in a process of its own: one that fails is reported with
+/// what it said and does not end the others.
+#[test]
+fn a_suite_runs_every_case_and_reports_the_one_that_fails() {
+    let folder = Scratch::new();
+    let cases = folder.0.join("cases");
+    std::fs::create_dir_all(&cases).unwrap();
+    let examples = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("examples");
+    std::fs::copy(examples.join("poisson1d.json"), cases.join("1-good.json")).unwrap();
+    let mut broken: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(examples.join("thmc-column.json")).unwrap()).unwrap();
+    broken["cells"] = 400.into();
+    std::fs::write(cases.join("2-broken.json"), serde_json::to_vec(&broken).unwrap()).unwrap();
+    std::fs::copy(examples.join("rf-tem.json"), cases.join("3-good.json")).unwrap();
+    let out = folder.0.join("out");
+    let result = Command::new(env!("CARGO_BIN_EXE_cfd-solve"))
+        .arg("suite")
+        .arg(&cases)
+        .arg("--out")
+        .arg(&out)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    let report: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(out.join("suite_report.json")).unwrap()).unwrap();
+    assert_eq!((report["cases"].as_u64(), report["failed"].as_u64()), (Some(3), Some(1)));
+    let runs = report["runs"].as_array().unwrap();
+    assert_eq!(runs[0]["solver"], "poisson1d");
+    assert!(runs[0]["completed"] == true && runs[2]["completed"] == true);
+    assert!(runs[1]["completed"] == false && runs[1]["error"].as_str().unwrap().contains("time step"));
+    assert!(out.join("3-good").join("manifest.json").exists());
+}
 #[test]
 fn vtu_writer_validates_associations_and_escapes_names() {
     let folder = Scratch::new();

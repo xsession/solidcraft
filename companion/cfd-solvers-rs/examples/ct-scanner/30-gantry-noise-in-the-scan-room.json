@@ -1,0 +1,1 @@
+{"solver":"acoustic_kspace2d","config":{"nx":2048,"ny":2048,"dx":0.004,"dy":0.004,"pml_cells":20},"sound_speed":343.0,"density":1.2,"steps":1500,"center_x_fraction":0.5,"center_y_fraction":0.35,"sigma":0.05,"amplitude":2.0,"sensor_cells":[2098652,3073024,614700],"gpu":{}}

@@ -1,0 +1,1 @@
+{"solver":"battery_cell","model":"spme","cells_in_series":14,"protocol":[{"current_a":2.5,"duration_s":600},{"current_a":0.0,"duration_s":300},{"current_a":-1.0,"duration_s":900}],"dt_s":2}
