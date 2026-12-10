@@ -3,7 +3,8 @@
 //! [`open`] picks the card: the one named by `CFD_SOLVE_GPU` (part of its name, any case) or by
 //! the case, else a discrete card before an integrated one, and of those the one with the most
 //! memory it lets a buffer use. [`lattice`] runs lattice Boltzmann flow on it, [`maxwell`]
-//! electromagnetic waves in a box.
+//! electromagnetic waves in a box, [`acoustic`] sound in two dimensions.
+pub mod acoustic;
 pub mod lattice;
 pub mod maxwell;
 

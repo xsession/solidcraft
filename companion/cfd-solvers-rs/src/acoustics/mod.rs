@@ -246,6 +246,22 @@ impl<'a> KSpaceAcoustic2D<'a> {
     pub fn medium_density(&self) -> &[f64] {
         &self.rho0
     }
+    /// The density's two parts, as the absorbing layer splits it.
+    pub fn split_density(&self) -> (&[f64], &[f64]) {
+        (&self.rho_x, &self.rho_y)
+    }
+    /// What a step leaves of a field in each column, and in each row (the absorbing layer).
+    pub fn damping(&self) -> (&[f64], &[f64]) {
+        (&self.damp_x, &self.damp_y)
+    }
+    /// The sound speed of the k-space correction.
+    pub fn reference_sound_speed(&self) -> f64 {
+        if self.config.reference_sound_speed > 0.0 {
+            self.config.reference_sound_speed
+        } else {
+            self.c0.iter().copied().fold(0.0, f64::max)
+        }
+    }
     pub fn sensors(&self) -> &[AcousticSensor2D] {
         &self.sensors
     }

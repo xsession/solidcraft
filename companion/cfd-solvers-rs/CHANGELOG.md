@@ -2,6 +2,14 @@
 
 ## Unreleased
 
+- `gpu_acoustic_kspace2d_v1` (with the `gpu` feature): an `acoustic_kspace2d` case with `gpu`
+  {`device`} runs on a graphics card, in single precision. A step is four Fourier transforms on
+  the card, each a pass per stage (two real fields share one complex transform), with the
+  field updates between them; the sensors' pressures are kept on the card and read at the end.
+  The files are the processor's (`acoustic.vtu`, `sensor_NNN.csv`) and `gpu_acoustic.json`.
+  Pressure, velocity and sensors agree with the processor's to 1 part in 10 000 over 300
+  steps. A Tesla V100 steps 16.8 million cells 330 million cell-steps a second; the processor
+  solver does 2 million.
 - `gpu_maxwell3d_v1` (with the `gpu` feature): a `maxwell3d` case with `gpu` {`device`,
   `fields`} runs on a graphics card, in single precision. The fields are stepped in place on
   the card, 32 bytes a cell; each step's energy and probe values are summed and kept there and

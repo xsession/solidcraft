@@ -385,7 +385,83 @@ pub enum Case {
         amplitude: f64,
         #[serde(default)]
         sensor_cells: Vec<usize>,
+        /// Run on a graphics card (`gpu_acoustic_kspace2d_v1`), in a build with the `gpu`
+        /// feature.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        gpu: Option<AcousticGpu>,
     },
+}
+/// How the sound runs on the graphics card.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default, deny_unknown_fields)]
+pub struct AcousticGpu {
+    /// Part of the card's name (any case); the environment's `CFD_SOLVE_GPU` overrides it.
+    /// Absent: the discrete card with the most memory.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub device: Option<String>,
+}
+/// The sound's steps on a graphics card, in single precision, from the start the processor
+/// solver holds: the pressure, the velocity along x and y, and each sensor's pressures.
+#[cfg(feature = "gpu")]
+#[allow(clippy::type_complexity)]
+fn sound_on_card(
+    s: &KSpaceAcoustic2D,
+    sound_speed: f64,
+    density: f64,
+    steps: usize,
+    settings: &AcousticGpu,
+    out: &Path,
+    m: &mut RunManifest,
+) -> Result<(Vec<f64>, Vec<f64>, Vec<f64>, Vec<Vec<f64>>)> {
+    use crate::gpu::{self, acoustic};
+    let card = gpu::open(settings.device.as_deref())?;
+    let config = s.config();
+    let (parts_x, parts_y) = s.split_density();
+    let (damping_x, damping_y) = s.damping();
+    let sensors: Vec<usize> = s.sensors().iter().map(|sensor| sensor.cell).collect();
+    let setup = acoustic::Setup {
+        size: [config.nx, config.ny],
+        spacing: [config.dx, config.dy],
+        dt: s.dt(),
+        sound_speed,
+        reference_sound_speed: s.reference_sound_speed(),
+        density,
+        damping_x: damping_x.to_vec(),
+        damping_y: damping_y.to_vec(),
+        velocity: s.velocity_x().iter().zip(s.velocity_y()).map(|(x, y)| [*x as f32, *y as f32]).collect(),
+        parts: parts_x.iter().zip(parts_y).map(|(x, y)| [*x as f32, *y as f32]).collect(),
+        sensors: sensors.clone(),
+        steps,
+    };
+    let clock = std::time::Instant::now();
+    let ran = acoustic::run(&card, &setup)?;
+    let seconds = clock.elapsed().as_secs_f64();
+    let mut series: Vec<Vec<f64>> = s.sensors().iter().map(|sensor| sensor.pressure.clone()).collect();
+    if !sensors.is_empty() {
+        for row in ran.sensors.chunks(sensors.len()) {
+            for (kept, &v) in series.iter_mut().zip(row) {
+                kept.push(f64::from(v));
+            }
+        }
+    }
+    // The card's name is in `gpu_acoustic.json`; the backend is a fixed word a reader can check.
+    m.backend = "native_rust_wgpu_gpu".into();
+    let speed = s.cells() as f64 * steps as f64 / seconds.max(1e-9) / 1e6;
+    std::fs::write(
+        out.join("gpu_acoustic.json"),
+        serde_json::to_vec_pretty(&serde_json::json!({
+            "device": card.name, "cells": s.cells(), "steps": steps, "seconds": seconds, "million_cell_steps_per_s": speed, "precision": "single"
+        }))?,
+    )?;
+    m.files.push("gpu_acoustic.json".into());
+    m.metrics.insert("gpu_million_cell_steps_per_s".into(), speed);
+    let c2 = sound_speed * sound_speed;
+    Ok((
+        ran.parts.iter().map(|v| c2 * (f64::from(v[0]) + f64::from(v[1]))).collect(),
+        ran.velocity.iter().map(|v| f64::from(v[0])).collect(),
+        ran.velocity.iter().map(|v| f64::from(v[1])).collect(),
+        series,
+    ))
 }
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct RunManifest {
@@ -525,6 +601,8 @@ impl Case {
                 "gpu_lattice_faces_v1".into(),
                 #[cfg(feature = "gpu")]
                 "gpu_maxwell3d_v1".into(),
+                #[cfg(feature = "gpu")]
+                "gpu_acoustic_kspace2d_v1".into(),
             ],
             complete_clone: false,
             execution_completed: false,
@@ -1011,6 +1089,7 @@ impl Case {
                 sigma,
                 amplitude,
                 sensor_cells,
+                gpu,
             } => {
                 let mut s = KSpaceAcoustic2D::new(*config)?;
                 s.set_uniform_medium(*sound_speed, *density)?;
@@ -1022,7 +1101,38 @@ impl Case {
                     *amplitude,
                 )?;
                 let initial = s.total_energy();
-                s.step(*steps)?;
+                let (pressure, ux, uy, sensors) = match gpu {
+                    None => {
+                        s.step(*steps)?;
+                        (
+                            s.pressure().to_vec(),
+                            s.velocity_x().to_vec(),
+                            s.velocity_y().to_vec(),
+                            s.sensors().iter().map(|sensor| sensor.pressure.clone()).collect::<Vec<_>>(),
+                        )
+                    }
+                    #[cfg(feature = "gpu")]
+                    Some(settings) => sound_on_card(&s, *sound_speed, *density, *steps, settings, out, &mut m)?,
+                    #[cfg(not(feature = "gpu"))]
+                    Some(_) => {
+                        return Err(crate::SolverError::Unsupported(
+                            "this build has no graphics-card solver: build cfd-solve with `--features gpu`, or run the case without `gpu`".into(),
+                        ));
+                    }
+                };
+                require(pressure.iter().all(|v| v.is_finite()), "nonfinite acoustic pressure")?;
+                // As the solver's own energy, for a uniform medium.
+                let energy: f64 = (0..pressure.len())
+                    .map(|q| {
+                        0.5 * (density * (ux[q] * ux[q] + uy[q] * uy[q])
+                            + pressure[q] * pressure[q] / (density * sound_speed * sound_speed))
+                            * config.dx
+                            * config.dy
+                    })
+                    .sum();
+                m.metrics.insert("time_s".into(), *steps as f64 * s.dt());
+                m.metrics.insert("initial_energy_per_depth".into(), initial);
+                m.metrics.insert("energy_per_depth".into(), energy);
                 write_field(
                     out,
                     &mut m,
@@ -1030,25 +1140,19 @@ impl Case {
                     &VtuMesh::rectangle_cells(config.nx, config.ny, config.dx, config.dy)?,
                     vec![],
                     vec![
-                        DataArray::scalar("pressure_Pa", s.pressure().to_vec()),
+                        DataArray::scalar("pressure_Pa", pressure),
                         DataArray::vector(
                             "velocity_m_per_s",
-                            (0..s.cells())
-                                .map(|q| Vec3::new(s.velocity_x()[q], s.velocity_y()[q], 0.0))
-                                .collect(),
+                            ux.iter().zip(&uy).map(|(x, y)| Vec3::new(*x, *y, 0.0)).collect(),
                         ),
                     ],
                 )?;
-                m.metrics.insert("time_s".into(), s.time());
-                m.metrics.insert("initial_energy_per_depth".into(), initial);
-                m.metrics
-                    .insert("energy_per_depth".into(), s.total_energy());
                 let time: Vec<_> = (0..=*steps).map(|i| i as f64 * s.dt()).collect();
-                for (i, sensor) in s.sensors().iter().enumerate() {
+                for (i, pressures) in sensors.iter().enumerate() {
                     let file = format!("sensor_{i:03}.csv");
                     io::write_csv(
                         out.join(&file),
-                        &[("time_s", &time), ("pressure_Pa", &sensor.pressure)],
+                        &[("time_s", &time), ("pressure_Pa", pressures)],
                     )?;
                     m.files.push(file);
                 }
