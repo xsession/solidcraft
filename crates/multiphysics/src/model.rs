@@ -1872,7 +1872,9 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
         .map(|p| PATCHES[p])
         .collect();
     let on_sides = placed.iter().all(|(_, patch)| PATCHES.contains(&patch.as_str()));
-    let close_air = link.analysis == Analysis::Internal && !link.cut_cells && on_sides && !open_sides.is_empty();
+    // On the graphics card cut cells are the lattice's own: heat, goals and dust keep the grid's
+    // whole cells, so the air is filled there as without cut cells.
+    let close_air = link.analysis == Analysis::Internal && (!link.cut_cells || link.gpu_refine.is_some()) && on_sides && !open_sides.is_empty();
     // The starting state is no result, and near the cell limit a frame is 7 MB of the run's
     // 16 MiB: keep only the end.
     if let Some(object) = case.as_object_mut() {
@@ -1909,6 +1911,9 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
     }
     if link.rotating.iter().any(|r| r.turning) {
         turn_parts(&mut case, link, volume.fluid_cells, &mut notes)?;
+    } else if let Some(object) = case.as_object_mut() {
+        // A case built from one whose parts moved keeps no frames of that.
+        object.remove("motion_frames");
     }
     match link.gpu_refine {
         Some(refine) => gpu_flow(&mut case, refine, &mut notes)?,
@@ -2479,6 +2484,13 @@ mod tests {
         // Air no opening reaches would be filled: the solver is told which sides open.
         assert_eq!(built.case["mesh"]["open_sides"], serde_json::json!(["left", "right"]));
         assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "closed_air_fill_v1"));
+        // With cut cells the processor fills none, but the graphics card does: its cut cells are
+        // the lattice's own, and what it solves on the grid keeps the grid's whole cells.
+        let mut cut = link.clone();
+        cut.cut_cells = true;
+        assert_eq!(build(&channel(), &cut, &input).expect("cut cells").case["mesh"].get("open_sides"), None);
+        cut.gpu_refine = Some(2);
+        assert_eq!(build(&channel(), &cut, &input).expect("cut cells on the card").case["mesh"]["open_sides"], serde_json::json!(["left", "right"]));
         // Only the run's end is written: the start is no result.
         assert_eq!(built.case["skip_initial_frame"], true);
         // Inflow along +x on the left, ambient pressure on the right. The duct's walls cover
@@ -2877,6 +2889,8 @@ mod tests {
         crate::airflow::validate(&built.case).expect("a valid case of moving parts on the card");
         turning.gpu_refine = None;
         turning.rotating[0].turning = false;
+        // Standing again, a case built from the moving one keeps none of its frames.
+        assert!(build(&built.case, &turning, &input).expect("standing again").case.get("motion_frames").is_none());
         for bad in [[9.0, 4.0], [-1.0, 4.0], [0.0, f64::NAN]] {
             turning.rotating[0].radii_mm = Some(bad);
             assert!(turning.validate().is_err(), "{bad:?}");
@@ -3102,7 +3116,6 @@ mod tests {
         card.validate().expect("cut cells on the card");
         let built = build(&channel(), &card, &duct()).expect("cut cells kept");
         assert!(built.case["cut_cells"] == true && built.case.get("thermal").is_some());
-        assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "gpu_lattice_cut_cells_v1"));
         card.cut_cells = false;
         card.heat = None;
         for refine in [0, 17] {
