@@ -1,4 +1,5 @@
 use super::*;
+use cad_geom::det::DetMath as _;
 use serde_json::{Value, json};
 use solidcraft_multiphysics::{Artifact, RunEvidence, SOLVER_REVISION, SOLVER_VERSION};
 use std::sync::{
@@ -800,10 +801,10 @@ fn a_study_of_the_model_takes_a_mesh_level_and_adapts_to_a_run() {
     assert!(sizes[1] > 1.3 * sizes[0] && sizes[2] > 1.3 * sizes[1], "{made}");
     assert!(s.doc.multiphysics.study(&ids[2]).unwrap().name.ends_with(" · mesh ×2"));
     // Whole cells: each grid's size is still at least 1.35 times the finer one's.
-    assert!((cells[0] / cells[1]).cbrt() >= 1.35 && (cells[1] / cells[2]).cbrt() >= 1.35, "{made}");
+    assert!((cells[0] / cells[1]).det_cbrt() >= 1.35 && (cells[1] / cells[2]).det_cbrt() >= 1.35, "{made}");
     // The duct's rise above the 25 °C inflow, second order in the grids' size h ∝ N^(-1/3):
     // 30 K + 5 K (h/h_fine)², which the mesh study extrapolates back to 30 K.
-    let rise = |n: f64| 30.0 + 5.0 * (cells[0] / n).powf(2.0 / 3.0);
+    let rise = |n: f64| 30.0 + 5.0 * (cells[0] / n).det_powf(2.0 / 3.0);
     for (study_id, max_k) in ids.iter().zip(cells.iter().map(|n| 298.15 + rise(*n))) {
         let study = s.doc.multiphysics.study(study_id).unwrap().clone();
         let mut run = s.doc.multiphysics.study(&id).unwrap().runs.iter().find(|r| r.id == "hot").unwrap().clone();
@@ -834,7 +835,7 @@ fn a_study_of_the_model_takes_a_mesh_level_and_adapts_to_a_run() {
     assert!((estimate["order"].as_f64().unwrap() - 2.0).abs() < 1e-6, "{reply}");
     assert!((estimate["extrapolated"].as_f64().unwrap() - 30.0).abs() < 1e-6, "{reply}");
     // GCI = 1.25 · |(φ1 − φ2)/φ1| / (r21² − 1) %.
-    let r21 = (cells[0] / cells[1]).cbrt();
+    let r21 = (cells[0] / cells[1]).det_cbrt();
     let gci = 1.25 * ((rise(cells[0]) - rise(cells[1])) / rise(cells[0])).abs() / (r21 * r21 - 1.0) * 100.0;
     assert!((estimate["gci_percent"].as_f64().unwrap() - gci).abs() < 1e-6, "{reply}");
     assert!(reply["notes"].as_array().unwrap().is_empty(), "{reply}");

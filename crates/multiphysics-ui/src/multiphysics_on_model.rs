@@ -5,6 +5,7 @@
 //! result is painted over them. The display mesh is used for display and for where a click
 //! lands, never to decide the model.
 
+use cad_geom::det::DetMath as _;
 use serde_json::json;
 use solidcraft_engine::kernel::api::record::Vec3;
 use solidcraft_engine::multiphysics::vtk::BoxGrid;
@@ -98,14 +99,14 @@ impl Rotor {
             return false;
         }
         let (i, j) = across(self.axis);
-        let r = (centre[i] - self.point[i]).hypot(centre[j] - self.point[j]);
+        let r = (centre[i] - self.point[i]).det_hypot(centre[j] - self.point[j]);
         self.radii.is_none_or(|[inner, outer]| r >= inner && r <= outer)
     }
 
     /// `p` turned through `angle` about the axis; `point` is a point of the axis in the same units.
     fn turn(&self, p: [f64; 3], point: [f64; 3], angle: f64) -> [f64; 3] {
         let (i, j) = across(self.axis);
-        let (sin, cos) = angle.sin_cos();
+        let (sin, cos) = angle.det_sin_cos();
         let (a, b) = (p[i] - point[i], p[j] - point[j]);
         let mut q = p;
         q[i] = point[i] + a * cos - b * sin;
@@ -302,7 +303,7 @@ impl<'a> Bins<'a> {
         let mut count = extent.map(|e| ((e / smallest).ceil()).clamp(1.0, MAX_BINS));
         let total = count[0] * count[1] * count[2];
         if total > MAX_BINS {
-            let shrink = (total / MAX_BINS).cbrt();
+            let shrink = (total / MAX_BINS).det_cbrt();
             count = count.map(|c| (c / shrink).floor().max(1.0));
         }
         let count = count.map(|c| c as usize);
@@ -791,7 +792,7 @@ fn arrows(
         let head = (pixels * 0.35).min(7.0);
         let back = -along / pixels * head;
         for turn in [0.45_f32, -0.45] {
-            let (sin, cos) = turn.sin_cos();
+            let (sin, cos) = turn.det_sin_cos();
             let side = egui::vec2(back.x * cos - back.y * sin, back.x * sin + back.y * cos);
             painter.line_segment([b, b + side], stroke);
         }

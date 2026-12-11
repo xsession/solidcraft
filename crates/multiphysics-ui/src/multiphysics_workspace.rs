@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use cad_geom::det::DetMath as _;
 use egui::{RichText, Sense};
 use serde_json::{Value, json};
 use solidcraft_engine::multiphysics::results as post;
@@ -3711,7 +3712,7 @@ pub(crate) fn readable(value: f64) -> String {
     if value.fract() == 0.0 {
         return format!("{value:.0}");
     }
-    let digits = size.log10().floor() as i32;
+    let digits = size.det_log10().floor() as i32;
     let decimals = (3 - digits).clamp(0, 6) as usize;
     format!("{value:.decimals$}")
 }

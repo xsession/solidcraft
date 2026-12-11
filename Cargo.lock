@@ -7089,6 +7089,7 @@ dependencies = [
 name = "solidcraft-multiphysics-ui"
 version = "0.60.1"
 dependencies = [
+ "cad-geom",
  "egui",
  "serde_json",
  "solidcraft-engine",

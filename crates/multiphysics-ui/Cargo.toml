@@ -23,6 +23,8 @@ solidcraft-engine = { workspace = true }
 solidcraft-theme = { workspace = true }
 solidcraft-ui-text = { workspace = true }
 solidcraft-viewport = { workspace = true }
+# The deterministic maths (`DetMath`) the lint asks for in place of the platform's libm.
+cad-geom = { workspace = true }
 egui = { workspace = true }
 serde_json = { workspace = true }
 
