@@ -2239,211 +2239,221 @@ fn wizard(app: &mut SolveApp, state: &mut State, ctx: &egui::Context, graphics: 
         .cards(2.8)
         .page_rows(24.0)
         .show_body(ctx, |ui| {
-        crate::scenario::publish_rect("multiphysics:wizard", ui.max_rect());
-        crate::scenario::publish_count("multiphysics:wizard_step", wizard.step as f64);
-        let t = Tokens::get();
-        // A fixed body: filling the room the window offered grew the window to the screen's
-        // bottom and left Back and Next floating half way down an empty card.
-        let height = (t.control_height * 16.5).max(360.0);
-        let top = ui.available_rect_before_wrap().min;
-        let width = ui.available_width();
-        let rail_width = (width * 0.27).clamp(170.0, 230.0);
-        let rail = Rect::from_min_size(top, vec2(rail_width, height));
-        let page = Rect::from_min_max(pos2(rail.right() + t.space_12, top.y), pos2(top.x + width, top.y + height));
-        ui.allocate_rect(Rect::from_min_size(top, vec2(width, height)), Sense::hover());
-        let reachable = wizard.candidate.is_some();
-        crate::multiphysics_property_grid::pane(ui, rail, tr("multiphysics.wizard_steps"), |ui| {
-            for (index, key) in WIZARD_STEPS.iter().enumerate() {
-                let enabled = index <= wizard.step || reachable;
-                let response = wizard_step_row(ui, index, tr(key), wizard.step, enabled);
-                crate::scenario::publish_target(&format!("multiphysics:wizard_rail:{index}"), response.rect);
-                if response.clicked() && enabled {
-                    wizard.step = index;
+            crate::scenario::publish_rect("multiphysics:wizard", ui.max_rect());
+            crate::scenario::publish_count("multiphysics:wizard_step", wizard.step as f64);
+            let t = Tokens::get();
+            // A fixed body: filling the room the window offered grew the window to the screen's
+            // bottom and left Back and Next floating half way down an empty card.
+            let height = (t.control_height * 16.5).max(360.0);
+            let top = ui.available_rect_before_wrap().min;
+            let width = ui.available_width();
+            let rail_width = (width * 0.27).clamp(170.0, 230.0);
+            let rail = Rect::from_min_size(top, vec2(rail_width, height));
+            let page = Rect::from_min_max(pos2(rail.right() + t.space_12, top.y), pos2(top.x + width, top.y + height));
+            ui.allocate_rect(Rect::from_min_size(top, vec2(width, height)), Sense::hover());
+            let reachable = wizard.candidate.is_some();
+            crate::multiphysics_property_grid::pane(ui, rail, tr("multiphysics.wizard_steps"), |ui| {
+                for (index, key) in WIZARD_STEPS.iter().enumerate() {
+                    let enabled = index <= wizard.step || reachable;
+                    let response = wizard_step_row(ui, index, tr(key), wizard.step, enabled);
+                    crate::scenario::publish_target(&format!("multiphysics:wizard_rail:{index}"), response.rect);
+                    if response.clicked() && enabled {
+                        wizard.step = index;
+                    }
                 }
-            }
-        });
-        ui.scope_builder(egui::UiBuilder::new().max_rect(page).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-            ui.set_clip_rect(page.intersect(ui.clip_rect()));
-            ui.label(egui::RichText::new(tr(WIZARD_STEPS[wizard.step])).font(crate::ui_kit::type_face::semibold(t.font_subtitle)));
-            let hint = match wizard.step {
-                0 => "multiphysics.wizard_name_hint",
-                1 => "multiphysics.wizard_template_hint",
-                2 => "multiphysics.wizard_si_scope",
-                3..=5 => "multiphysics.wizard_case_scope",
-                _ => "multiphysics.wizard_summary_hint",
-            };
-            ui.add(egui::Label::new(egui::RichText::new(tr(hint)).small().color(t.text_dim)).wrap());
-            ui.add_space(t.space_8);
-            let columns = [tr("multiphysics.wizard_col_parameter"), tr("multiphysics.wizard_col_value")];
-            match wizard.step {
-                0 => {
-                    crate::multiphysics_property_grid::header(ui, &columns, &[0.46, 0.54]);
-                    let (_, r) = crate::multiphysics_property_grid::row(ui, 0, tr("multiphysics.name"), false, |ui: &mut egui::Ui| {
-                        crate::ui_kit::bounded_cell_editor(ui, ui.scope_id().with("wizard_name"), &mut wizard.name, "", false, 160)
-                    });
-                    crate::scenario::publish_target("multiphysics:wizard_name", r.rect);
-                }
-                1 => {
-                    // Every category as a filter chip, then the chosen category's templates.
-                    ui.horizontal_wrapped(|ui| {
-                        let response = crate::ui_kit::choice_chip(
-                            ui,
-                            "multiphysics_wizard_category_all",
-                            tr("multiphysics.template_category_all"),
-                            wizard.category.is_none(),
-                        );
-                        crate::scenario::publish_target("multiphysics:wizard_category:all", response.rect);
-                        if response.clicked() {
-                            wizard.category = None;
-                        }
-                        for category in &categories {
-                            let selected = wizard.category.as_ref() == Some(category);
-                            let response = crate::ui_kit::choice_chip(ui, &format!("multiphysics_wizard_category_{category}"), category, selected);
-                            crate::scenario::publish_target(&format!("multiphysics:wizard_category:{category}"), response.rect);
+            });
+            ui.scope_builder(egui::UiBuilder::new().max_rect(page).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+                ui.set_clip_rect(page.intersect(ui.clip_rect()));
+                ui.label(egui::RichText::new(tr(WIZARD_STEPS[wizard.step])).font(crate::ui_kit::type_face::semibold(t.font_subtitle)));
+                let hint = match wizard.step {
+                    0 => "multiphysics.wizard_name_hint",
+                    1 => "multiphysics.wizard_template_hint",
+                    2 => "multiphysics.wizard_si_scope",
+                    3..=5 => "multiphysics.wizard_case_scope",
+                    _ => "multiphysics.wizard_summary_hint",
+                };
+                ui.add(egui::Label::new(egui::RichText::new(tr(hint)).small().color(t.text_dim)).wrap());
+                ui.add_space(t.space_8);
+                let columns = [tr("multiphysics.wizard_col_parameter"), tr("multiphysics.wizard_col_value")];
+                match wizard.step {
+                    0 => {
+                        crate::multiphysics_property_grid::header(ui, &columns, &[0.46, 0.54]);
+                        let (_, r) = crate::multiphysics_property_grid::row(ui, 0, tr("multiphysics.name"), false, |ui: &mut egui::Ui| {
+                            crate::ui_kit::bounded_cell_editor(ui, ui.scope_id().with("wizard_name"), &mut wizard.name, "", false, 160)
+                        });
+                        crate::scenario::publish_target("multiphysics:wizard_name", r.rect);
+                    }
+                    1 => {
+                        // Every category as a filter chip, then the chosen category's templates.
+                        ui.horizontal_wrapped(|ui| {
+                            let response = crate::ui_kit::choice_chip(
+                                ui,
+                                "multiphysics_wizard_category_all",
+                                tr("multiphysics.template_category_all"),
+                                wizard.category.is_none(),
+                            );
+                            crate::scenario::publish_target("multiphysics:wizard_category:all", response.rect);
                             if response.clicked() {
-                                wizard.category = Some(category.clone());
+                                wizard.category = None;
                             }
-                        }
-                    });
-                    ui.add_space(t.space_4);
-                    let right = ui.available_rect_before_wrap();
-                    ui.allocate_rect(right, Sense::hover());
-                    ui.scope_builder(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
-                        let shares = [0.56, 0.44];
-                        crate::multiphysics_property_grid::header(
-                            ui,
-                            &[tr("multiphysics.wizard_step_template"), tr("multiphysics.wizard_profile")],
-                            &shares,
-                        );
-                        egui::ScrollArea::vertical().id_salt("multiphysics_wizard_templates").auto_shrink([false, false]).show(ui, |ui| {
-                            let mut shown = 0usize;
-                            for (i, template) in templates.iter().enumerate() {
-                                if wizard.category.as_deref().is_some_and(|c| template_category(&template.name) != c) {
-                                    continue;
-                                }
-                                let response = crate::multiphysics_property_grid::item(
-                                    ui,
-                                    &[&template.name, &template.profile],
-                                    &shares,
-                                    wizard.template == Some(i),
-                                    !shown.is_multiple_of(2),
-                                );
-                                shown += 1;
-                                visible_target(ui, &format!("multiphysics:wizard_template:{}", template.id), &response);
+                            for category in &categories {
+                                let selected = wizard.category.as_ref() == Some(category);
+                                let response =
+                                    crate::ui_kit::choice_chip(ui, &format!("multiphysics_wizard_category_{category}"), category, selected);
+                                crate::scenario::publish_target(&format!("multiphysics:wizard_category:{category}"), response.rect);
                                 if response.clicked() {
-                                    wizard.template = Some(i);
-                                }
-                                if response.double_clicked() {
-                                    wizard.template = Some(i);
-                                    wizard.step += 1;
+                                    wizard.category = Some(category.clone());
                                 }
                             }
                         });
-                    });
-                    synchronize(&mut wizard);
-                }
-                2 => {
-                    let shares = [0.46, 0.54];
-                    crate::multiphysics_property_grid::header(
-                        ui,
-                        &[tr("multiphysics.wizard_col_parameter"), tr("multiphysics.wizard_col_unit")],
-                        &shares,
-                    );
-                    for (index, (key, unit)) in SI_UNITS.iter().enumerate() {
-                        crate::multiphysics_property_grid::item(ui, &[tr(key), unit], &shares, false, !index.is_multiple_of(2));
-                    }
-                }
-                3..=5 => {
-                    let groups: &[Node] = match wizard.step {
-                        3 => &[Node::General, Node::Control, Node::Domain, Node::Mesh],
-                        4 => &[Node::FluidSubdomains, Node::SolidMaterials, Node::Boundary, Node::Radiation, Node::Sources, Node::Fans, Node::Porous],
-                        _ => &[Node::Initial],
-                    };
-                    crate::multiphysics_property_grid::header(ui, &columns, &[0.46, 0.54]);
-                    let r = ui
-                        .scope(|ui| {
-                            egui::ScrollArea::vertical().id_salt(("wizard_case", wizard.step)).auto_shrink([false, true]).show(ui, |ui| {
-                                let mut rows = 0;
-                                if let Some(case) = &mut wizard.candidate {
-                                    for &group in groups {
-                                        super::case_table(ui, case, group, &mut rows);
+                        ui.add_space(t.space_4);
+                        let right = ui.available_rect_before_wrap();
+                        ui.allocate_rect(right, Sense::hover());
+                        ui.scope_builder(egui::UiBuilder::new().max_rect(right).layout(egui::Layout::top_down(egui::Align::Min)), |ui| {
+                            let shares = [0.56, 0.44];
+                            crate::multiphysics_property_grid::header(
+                                ui,
+                                &[tr("multiphysics.wizard_step_template"), tr("multiphysics.wizard_profile")],
+                                &shares,
+                            );
+                            egui::ScrollArea::vertical().id_salt("multiphysics_wizard_templates").auto_shrink([false, false]).show(ui, |ui| {
+                                let mut shown = 0usize;
+                                for (i, template) in templates.iter().enumerate() {
+                                    if wizard.category.as_deref().is_some_and(|c| template_category(&template.name) != c) {
+                                        continue;
+                                    }
+                                    let response = crate::multiphysics_property_grid::item(
+                                        ui,
+                                        &[&template.name, &template.profile],
+                                        &shares,
+                                        wizard.template == Some(i),
+                                        !shown.is_multiple_of(2),
+                                    );
+                                    shown += 1;
+                                    visible_target(ui, &format!("multiphysics:wizard_template:{}", template.id), &response);
+                                    if response.clicked() {
+                                        wizard.template = Some(i);
+                                    }
+                                    if response.double_clicked() {
+                                        wizard.template = Some(i);
+                                        wizard.step += 1;
                                     }
                                 }
-                                if rows == 0 {
-                                    ui.add_space(t.space_8);
-                                    ui.label(tr("multiphysics.wizard_no_case_fields"));
-                                }
                             });
-                        })
-                        .response;
-                    crate::scenario::publish_rect(
-                        match wizard.step {
-                            3 => "multiphysics:wizard_case_general",
-                            4 => "multiphysics:wizard_case_materials",
-                            _ => "multiphysics:wizard_case_initial",
-                        },
-                        r.rect,
-                    );
-                }
-                _ => {
-                    crate::multiphysics_property_grid::header(ui, &columns, &[0.46, 0.54]);
-                    egui::ScrollArea::vertical().id_salt("multiphysics_wizard_summary").auto_shrink([false, true]).show(ui, |ui| {
-                        if let Some(t) = wizard.template.and_then(|i| templates.get(i)) {
-                            let name = if wizard.name.trim().is_empty() { t.name.clone() } else { wizard.name.clone() };
-                            crate::multiphysics_property_grid::row(ui, 0, tr("multiphysics.name"), false, |ui: &mut egui::Ui| ui.label(name));
-                            crate::multiphysics_property_grid::row(ui, 0, tr("multiphysics.wizard_step_template"), true, |ui: &mut egui::Ui| {
-                                ui.label(&t.name)
-                            });
-                            crate::multiphysics_property_grid::row(ui, 0, tr("multiphysics.wizard_profile"), false, |ui: &mut egui::Ui| {
-                                ui.label(&t.profile)
-                            });
+                        });
+                        synchronize(&mut wizard);
+                    }
+                    2 => {
+                        let shares = [0.46, 0.54];
+                        crate::multiphysics_property_grid::header(
+                            ui,
+                            &[tr("multiphysics.wizard_col_parameter"), tr("multiphysics.wizard_col_unit")],
+                            &shares,
+                        );
+                        for (index, (key, unit)) in SI_UNITS.iter().enumerate() {
+                            crate::multiphysics_property_grid::item(ui, &[tr(key), unit], &shares, false, !index.is_multiple_of(2));
                         }
-                        // The whole case, read only: edits belong to their own pages.
-                        if let Some(case) = &wizard.candidate {
-                            let mut copy = case.clone();
-                            let mut rows = 0;
-                            ui.add_enabled_ui(false, |ui| {
-                                for &group in SUMMARY_GROUPS {
-                                    super::case_table(ui, &mut copy, group, &mut rows);
-                                }
-                            });
-                        }
-                    });
+                    }
+                    3..=5 => {
+                        let groups: &[Node] = match wizard.step {
+                            3 => &[Node::General, Node::Control, Node::Domain, Node::Mesh],
+                            4 => &[
+                                Node::FluidSubdomains,
+                                Node::SolidMaterials,
+                                Node::Boundary,
+                                Node::Radiation,
+                                Node::Sources,
+                                Node::Fans,
+                                Node::Porous,
+                            ],
+                            _ => &[Node::Initial],
+                        };
+                        crate::multiphysics_property_grid::header(ui, &columns, &[0.46, 0.54]);
+                        let r = ui
+                            .scope(|ui| {
+                                egui::ScrollArea::vertical().id_salt(("wizard_case", wizard.step)).auto_shrink([false, true]).show(ui, |ui| {
+                                    let mut rows = 0;
+                                    if let Some(case) = &mut wizard.candidate {
+                                        for &group in groups {
+                                            super::case_table(ui, case, group, &mut rows);
+                                        }
+                                    }
+                                    if rows == 0 {
+                                        ui.add_space(t.space_8);
+                                        ui.label(tr("multiphysics.wizard_no_case_fields"));
+                                    }
+                                });
+                            })
+                            .response;
+                        crate::scenario::publish_rect(
+                            match wizard.step {
+                                3 => "multiphysics:wizard_case_general",
+                                4 => "multiphysics:wizard_case_materials",
+                                _ => "multiphysics:wizard_case_initial",
+                            },
+                            r.rect,
+                        );
+                    }
+                    _ => {
+                        crate::multiphysics_property_grid::header(ui, &columns, &[0.46, 0.54]);
+                        egui::ScrollArea::vertical().id_salt("multiphysics_wizard_summary").auto_shrink([false, true]).show(ui, |ui| {
+                            if let Some(t) = wizard.template.and_then(|i| templates.get(i)) {
+                                let name = if wizard.name.trim().is_empty() { t.name.clone() } else { wizard.name.clone() };
+                                crate::multiphysics_property_grid::row(ui, 0, tr("multiphysics.name"), false, |ui: &mut egui::Ui| ui.label(name));
+                                crate::multiphysics_property_grid::row(ui, 0, tr("multiphysics.wizard_step_template"), true, |ui: &mut egui::Ui| {
+                                    ui.label(&t.name)
+                                });
+                                crate::multiphysics_property_grid::row(ui, 0, tr("multiphysics.wizard_profile"), false, |ui: &mut egui::Ui| {
+                                    ui.label(&t.profile)
+                                });
+                            }
+                            // The whole case, read only: edits belong to their own pages.
+                            if let Some(case) = &wizard.candidate {
+                                let mut copy = case.clone();
+                                let mut rows = 0;
+                                ui.add_enabled_ui(false, |ui| {
+                                    for &group in SUMMARY_GROUPS {
+                                        super::case_table(ui, &mut copy, group, &mut rows);
+                                    }
+                                });
+                            }
+                        });
+                    }
                 }
+            });
+            // The page's own layout leaves the cursor where its content ends; the buttons go below
+            // the whole fixed body, at the same place on every page.
+            ui.advance_cursor_after_rect(Rect::from_min_size(top, vec2(width, height)));
+            let valid = wizard.candidate.as_ref().map(solidcraft_engine::multiphysics::validate_case);
+            if let Some(Err(e)) = &valid {
+                ui.colored_label(Tokens::get().form_error, e.to_string());
             }
+            if let Some(e) = &wizard.error {
+                ui.colored_label(Tokens::get().form_error, e);
+            }
+            ui.separator();
+            // One row the height of a button: a right-to-left layout on its own takes every point
+            // of height left below it, centres the buttons in it and stretches the window to the
+            // bottom of the screen.
+            let row = vec2(ui.available_width(), Tokens::get().control_height);
+            ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                if button(ui, "multiphysics.cancel_draft", "multiphysics:wizard_cancel", true).clicked() {
+                    cancel = true;
+                }
+                if wizard.step >= 6 && button(ui, "multiphysics.wizard_finish", "multiphysics:wizard_finish", matches!(valid, Some(Ok(())))).clicked()
+                {
+                    finish = true;
+                }
+                if wizard.step < 6
+                    && button(ui, "multiphysics.wizard_next", "multiphysics:wizard_next", wizard.step == 0 || wizard.candidate.is_some()).clicked()
+                {
+                    wizard.step += 1;
+                }
+                if button(ui, "multiphysics.wizard_back", "multiphysics:wizard_back", wizard.step > 0).clicked() {
+                    wizard.step = wizard.step.saturating_sub(1);
+                }
+            });
         });
-        // The page's own layout leaves the cursor where its content ends; the buttons go below
-        // the whole fixed body, at the same place on every page.
-        ui.advance_cursor_after_rect(Rect::from_min_size(top, vec2(width, height)));
-        let valid = wizard.candidate.as_ref().map(solidcraft_engine::multiphysics::validate_case);
-        if let Some(Err(e)) = &valid {
-            ui.colored_label(Tokens::get().form_error, e.to_string());
-        }
-        if let Some(e) = &wizard.error {
-            ui.colored_label(Tokens::get().form_error, e);
-        }
-        ui.separator();
-        // One row the height of a button: a right-to-left layout on its own takes every point
-        // of height left below it, centres the buttons in it and stretches the window to the
-        // bottom of the screen.
-        let row = vec2(ui.available_width(), Tokens::get().control_height);
-        ui.allocate_ui_with_layout(row, egui::Layout::right_to_left(egui::Align::Center), |ui| {
-            if button(ui, "multiphysics.cancel_draft", "multiphysics:wizard_cancel", true).clicked() {
-                cancel = true;
-            }
-            if wizard.step >= 6 && button(ui, "multiphysics.wizard_finish", "multiphysics:wizard_finish", matches!(valid, Some(Ok(())))).clicked() {
-                finish = true;
-            }
-            if wizard.step < 6
-                && button(ui, "multiphysics.wizard_next", "multiphysics:wizard_next", wizard.step == 0 || wizard.candidate.is_some()).clicked()
-            {
-                wizard.step += 1;
-            }
-            if button(ui, "multiphysics.wizard_back", "multiphysics:wizard_back", wizard.step > 0).clicked() {
-                wizard.step = wizard.step.saturating_sub(1);
-            }
-        });
-    });
     if closed || cancel {
         return;
     }

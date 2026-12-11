@@ -12,6 +12,7 @@
 //!
 //! Each returns a [`crate::case_scene::Edit`] for the draft: the derived numbers are written
 //! where the solver reads them, and the record is pointed at for review.
+use cad_geom::det::DetMath as _;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -249,7 +250,7 @@ pub fn perforated_loss(free_area: f64) -> Result<f64> {
         return Err(bad("the free-area ratio must be between 0 and 1"));
     }
     let open = 1.0 - free_area;
-    Ok((0.707 * open.powf(0.375) + open).powi(2) / (free_area * free_area))
+    Ok((0.707 * open.det_powf(0.375) + open).det_powi(2) / (free_area * free_area))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Serialize, JsonSchema)]
@@ -374,7 +375,7 @@ mod tests {
     #[test]
     fn perforated_plates_reproduce_their_loss_coefficient() {
         // Idelchik's thin-plate values: about 4 at 50 % open, about 51 at 20 %.
-        assert!((perforated_loss(0.5).expect("k") - (0.707 * 0.5f64.powf(0.375) + 0.5).powi(2) / 0.25).abs() < 1e-12);
+        assert!((perforated_loss(0.5).expect("k") - (0.707 * 0.5f64.det_powf(0.375) + 0.5).det_powi(2) / 0.25).abs() < 1e-12);
         assert!((4.0..4.7).contains(&perforated_loss(0.5).expect("k")));
         assert!((48.0..56.0).contains(&perforated_loss(0.2).expect("k")));
         assert!(perforated_loss(0.0).is_err() && perforated_loss(1.0).is_err());

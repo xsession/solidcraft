@@ -2366,9 +2366,7 @@ fn fan_checks(run: &solidcraft_engine::multiphysics::RunEvidence) -> Vec<(bool, 
             .filter_map(|point| point.get("volume_flow_m3_per_s").and_then(Value::as_f64))
             .filter(|v| v.is_finite())
             .collect();
-        let (Some(low), Some(high)) =
-            (curve.iter().copied().reduce(f64::min), curve.iter().copied().reduce(f64::max))
-        else {
+        let (Some(low), Some(high)) = (curve.iter().copied().reduce(f64::min), curve.iter().copied().reduce(f64::max)) else {
             continue;
         };
         let rise = fan.get("pressure_rise_pa").and_then(Value::as_f64).filter(|v| v.is_finite()).unwrap_or(0.0);
@@ -2837,10 +2835,7 @@ fn job_progress(
     let t = Tokens::get();
     let fraction = (progress.step as f64 / progress.steps as f64).clamp(0.0, 1.0);
     crate::ui_kit::progress(ui, &format!("multiphysics_job:{id}"), fraction as f32);
-    let step = solidcraft_ui_text::format(
-        "multiphysics.job_step",
-        &[("step", &progress.step.to_string()), ("steps", &progress.steps.to_string())],
-    );
+    let step = solidcraft_ui_text::format("multiphysics.job_step", &[("step", &progress.step.to_string()), ("steps", &progress.steps.to_string())]);
     let mut line = format!("{step} · {}", solidcraft_ui_text::format("multiphysics.job_elapsed", &[("time", elapsed)]));
     // A pace needs a few steps and a few seconds behind it before it means anything.
     if progress.step >= 3 && seconds >= 2.0 && progress.step < progress.steps {
@@ -3135,8 +3130,13 @@ fn results_artifacts(
     let Some(artifact) = run.artifacts.get(state.selected_artifact) else { return };
     let picker = crate::ui_kit::dropdown_menu(ui, "multiphysics_artifact", &shell::result_file_label(&artifact.name), |ui| {
         for (index, artifact) in run.artifacts.iter().enumerate().filter(|(_, artifact)| wanted(&artifact.name)) {
-            if crate::ui_kit::list_picker(ui, &format!("multiphysics_artifact:{}", artifact.name), &shell::result_file_label(&artifact.name), state.selected_artifact == index)
-                .clicked()
+            if crate::ui_kit::list_picker(
+                ui,
+                &format!("multiphysics_artifact:{}", artifact.name),
+                &shell::result_file_label(&artifact.name),
+                state.selected_artifact == index,
+            )
+            .clicked()
             {
                 state.selected_artifact = index;
             }
@@ -3333,8 +3333,8 @@ fn part_centre(app: &mut SolveApp, view: &mut ViewState) -> Option<[f64; 3]> {
 /// plot's switch, the plane and the layer. The cut shows the field the cut plots last showed.
 #[cfg(not(target_arch = "wasm32"))]
 fn flow_cut_controls(ui: &mut egui::Ui, view: &mut ViewState, grid: &solidcraft_engine::multiphysics::vtk::BoxGrid) {
-    let response =
-        crate::ui_kit::checkbox(ui, tr("multiphysics.model_flow_cut"), &mut view.model_flow_cut).backing_on_hover_text(tr("multiphysics.model_flow_cut_hint"));
+    let response = crate::ui_kit::checkbox(ui, tr("multiphysics.model_flow_cut"), &mut view.model_flow_cut)
+        .backing_on_hover_text(tr("multiphysics.model_flow_cut_hint"));
     crate::scenario::publish_target("multiphysics:model_flow_cut", response.rect);
     if !view.model_flow_cut {
         view.graphics_cut = None;
@@ -3523,8 +3523,12 @@ fn slice_view(app: &mut SolveApp, ui: &mut egui::Ui, view: &mut ViewState, grid:
             ui.label(tr(if field.components == 3 { "multiphysics.slice_magnitude" } else { "multiphysics.slice_scalar" }));
             crate::ui_kit::dropdown_menu(ui, "multiphysics_slice_field", &solver_name(&field.name, true), |ui| {
                 for (index, field) in grid.fields.iter().enumerate() {
-                    let response =
-                        crate::ui_kit::list_picker(ui, &format!("multiphysics_slice_field:{}", field.name), &solver_name(&field.name, true), view.slice_field == index);
+                    let response = crate::ui_kit::list_picker(
+                        ui,
+                        &format!("multiphysics_slice_field:{}", field.name),
+                        &solver_name(&field.name, true),
+                        view.slice_field == index,
+                    );
                     if response.clicked() {
                         view.slice_field = index;
                     }
@@ -5098,7 +5102,8 @@ mod tests {
             manifest: json!({}),
             artifacts,
         };
-        let checks = fan_checks(&run(vec![solidcraft_engine::multiphysics::Artifact { name: "internal_fans.json".into(), text: report.to_string() }]));
+        let checks =
+            fan_checks(&run(vec![solidcraft_engine::multiphysics::Artifact { name: "internal_fans.json".into(), text: report.to_string() }]));
         assert_eq!(checks.iter().map(|(ok, _)| *ok).collect::<Vec<_>>(), [false, false, true]);
         assert!(checks[0].1.contains("700 times") && checks[0].1.contains("0.02000 m³/s"), "{}", checks[0].1);
         assert!(checks[1].1.contains("backwards through Back"), "{}", checks[1].1);
@@ -5464,7 +5469,10 @@ mod tests {
         let camera = app.cam;
         app.pending_fit = Some((
             camera,
-            solidcraft_engine::geom::Aabb3 { min: solidcraft_engine::kernel::api::record::Vec3::ZERO, max: solidcraft_engine::kernel::api::record::Vec3::new(1.0, 1.0, 1.0) },
+            solidcraft_engine::geom::Aabb3 {
+                min: solidcraft_engine::kernel::api::record::Vec3::ZERO,
+                max: solidcraft_engine::kernel::api::record::Vec3::new(1.0, 1.0, 1.0),
+            },
             false,
             false,
         ));
@@ -5630,8 +5638,11 @@ mod tests {
         assert!(crate::scenario::rect_of("multiphysics:case_show_cad").is_none());
         assert!(crate::scenario::rect_of("multiphysics:model_rebuild").is_some());
         // Select the duct's end face at x = 0 in the view and make it an inlet.
-        h.app.session.selection =
-            vec![solidcraft_engine::Sel::Face { body: "Duct".into(), index: 0, point: solidcraft_engine::kernel::api::record::Vec3::new(0.0, 20.0, 2.0) }];
+        h.app.session.selection = vec![solidcraft_engine::Sel::Face {
+            body: "Duct".into(),
+            index: 0,
+            point: solidcraft_engine::kernel::api::record::Vec3::new(0.0, 20.0, 2.0),
+        }];
         h.frames(2);
         // Conditions on faces are the Boundary conditions node's.
         h.step(&json!({"click":{"handle":"multiphysics:boundary"}})).unwrap();
@@ -5718,7 +5729,11 @@ mod tests {
         h.frames(3);
         let link = |h: &Harness| h.app.session.doc.multiphysics.study(&id).and_then(|s| s.model.clone()).unwrap();
         let face = |point: [f64; 3]| {
-            vec![solidcraft_engine::Sel::Face { body: "Duct".into(), index: 0, point: solidcraft_engine::kernel::api::record::Vec3::new(point[0], point[1], point[2]) }]
+            vec![solidcraft_engine::Sel::Face {
+                body: "Duct".into(),
+                index: 0,
+                point: solidcraft_engine::kernel::api::record::Vec3::new(point[0], point[1], point[2]),
+            }]
         };
         // Solid Materials is listed for a study of the model, and turns heat on.
         h.step(&json!({"click":{"handle":"multiphysics:tree:tree_solid_materials"}})).unwrap();

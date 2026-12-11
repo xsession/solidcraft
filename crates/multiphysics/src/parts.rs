@@ -459,9 +459,10 @@ fn validate_members(members: &Members, earlier: &BTreeSet<&str>) -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cad_geom::det::DetMath as _;
 
     fn facts(names: &[(&str, f64)]) -> Vec<PartFacts> {
-        names.iter().map(|(n, v)| PartFacts { name: (*n).into(), volume_mm3: Some(*v), size_mm: Some(v.cbrt()) }).collect()
+        names.iter().map(|(n, v)| PartFacts { name: (*n).into(), volume_mm3: Some(*v), size_mm: Some(v.det_cbrt()) }).collect()
     }
 
     fn retag(tags: &[&str]) -> Retag {

@@ -5,6 +5,7 @@
 //! are interpolated linearly inside cells (tetrahedral split, as for probes); cell data are
 //! constant per cell. A uniform bin [`Locator`] keeps point location fast enough to trace
 //! many lines.
+use cad_geom::det::DetMath as _;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 
@@ -69,7 +70,7 @@ impl Locator {
         }
         let extent = [0, 1, 2].map(|a| (max[a] - min[a]).max(0.0));
         let largest = extent.iter().copied().fold(0.0, f64::max).max(f64::MIN_POSITIVE);
-        let per_axis = (solid.len() as f64).cbrt().clamp(1.0, 128.0);
+        let per_axis = (solid.len() as f64).det_cbrt().clamp(1.0, 128.0);
         let bins = extent.map(|e| ((e / largest * per_axis).round() as usize).clamp(1, 128));
         let step = [0, 1, 2].map(|a| if extent[a] > 0.0 { extent[a] / bins[a] as f64 } else { 1.0 });
         let mut cells = vec![Vec::new(); bins.iter().product()];
@@ -156,7 +157,7 @@ fn vector(v: &[f64]) -> Option<[f64; 3]> {
 /// Typical edge length of a cell.
 fn cell_size(index: &CellIndex, cell: usize) -> f64 {
     let dim = index.dimensions.get(cell).copied().flatten().unwrap_or(3).max(1) as f64;
-    index.measures.get(cell).map_or(0.0, |m| m.abs().powf(1.0 / dim))
+    index.measures.get(cell).map_or(0.0, |m| m.abs().det_powf(1.0 / dim))
 }
 
 // ---------------------------------------------------------------- trajectories
@@ -383,7 +384,7 @@ impl Tracer<'_> {
             }
             let dt = step_cells * cell_size(self.index, cell) / speed.max(norm(add(u, drift))).max(f64::MIN_POSITIVE);
             let terminal = add(u, drift);
-            let decay = (-dt / tau).exp();
+            let decay = (-dt / tau).det_exp();
             let lag = sub(v, terminal);
             let moved = add(scale(terminal, dt), scale(lag, tau * (1.0 - decay)));
             let next = add(x, moved);
@@ -844,7 +845,7 @@ mod tests {
         let options = TrajectoryOptions { max_steps: Some(400), step_cells: Some(0.5), both_directions: false, particle: None };
         let line = trajectories(&grid, &index, "velocity", &[[0.8, 0.5, 0.5]], &options).expect("trace").remove(0);
         assert_eq!(line.end, TrajectoryEnd::MaxSteps);
-        let radius = |p: [f64; 3]| ((p[0] - 0.5).powi(2) + (p[1] - 0.5).powi(2)).sqrt();
+        let radius = |p: [f64; 3]| ((p[0] - 0.5).det_powi(2) + (p[1] - 0.5).det_powi(2)).sqrt();
         assert!(line.points.iter().all(|p| (radius(*p) - 0.3).abs() < 1e-3), "radius drift");
         // Upstream and downstream together; the seed sits at time 0.
         let grid = cube(5, &[("velocity", 3, |_| vec![1.0, 0.0, 0.0])]);
@@ -903,7 +904,7 @@ mod tests {
             }
         }
         // Distance from the centre: an approximate sphere of radius 0.3 (area 4πr²).
-        let grid = cube(24, &[("r", 1, |p| vec![((p[0] - 0.5).powi(2) + (p[1] - 0.5).powi(2) + (p[2] - 0.5).powi(2)).sqrt()])]);
+        let grid = cube(24, &[("r", 1, |p| vec![((p[0] - 0.5).det_powi(2) + (p[1] - 0.5).det_powi(2) + (p[2] - 0.5).det_powi(2)).sqrt()])]);
         let index = CellIndex::new(&grid).expect("index");
         let sphere = isosurface(&grid, &index, "r", 0.3, None).expect("iso");
         let exact = 4.0 * std::f64::consts::PI * 0.09;

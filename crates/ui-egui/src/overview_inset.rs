@@ -10,9 +10,9 @@
 //! through it either ([`crate::navigation`]).
 
 use egui::{Pos2, Rect, Sense, Shape, Stroke, StrokeKind, pos2, vec2};
-use solidcraft_kernel::api::Vec3;
 use solidcraft_engine::geom::Aabb3;
 use solidcraft_engine::geom::prelude::*;
+use solidcraft_kernel::api::Vec3;
 use solidcraft_theme::Tokens;
 use solidcraft_viewport::Camera;
 

@@ -2,6 +2,9 @@
   "en": {
     "cmd.multiphysics.case.export": "Export Multiphysics Case",
     "cmd.multiphysics.catalog": "Multiphysics Catalogue",
+    "cmd.multiphysics.fans.list": "List Database Fans",
+    "cmd.multiphysics.module.list": "List Modules",
+    "cmd.multiphysics.module.remove": "Remove Module",
     "cmd.multiphysics.preflight": "Check Multiphysics Study",
     "cmd.multiphysics.result.export": "Export Multiphysics Results",
     "cmd.multiphysics.result.inspect": "Inspect Multiphysics Result",

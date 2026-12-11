@@ -20,6 +20,7 @@
 //! share of an absolute temperature in kelvin does not.
 //!
 //! Portable: numbers in, numbers out.
+use cad_geom::det::DetMath as _;
 use schemars::JsonSchema;
 use serde::Serialize;
 
@@ -62,7 +63,7 @@ pub struct Estimate {
 /// cell counts (same domain).
 pub fn ratios(cells: [f64; 3]) -> Option<[f64; 2]> {
     let ok = cells.iter().all(|n| n.is_finite() && *n > 0.0);
-    let (r21, r32) = ((cells[0] / cells[1]).cbrt(), (cells[1] / cells[2]).cbrt());
+    let (r21, r32) = ((cells[0] / cells[1]).det_cbrt(), (cells[1] / cells[2]).det_cbrt());
     (ok && r21.is_finite() && r32.is_finite()).then_some([r21, r32])
 }
 
@@ -86,11 +87,11 @@ pub fn estimate(cells: [f64; 3], values: [f64; 3]) -> Option<Estimate> {
     let s = (e32 / e21).signum();
     let ratio = (e32 / e21).abs();
     // Fixed-point iteration for p (Celik et al., eqs. 3a–3c).
-    let mut p = ratio.ln() / r21.ln();
+    let mut p = ratio.det_ln() / r21.det_ln();
     let mut found = false;
     for _ in 0..200 {
-        let q = ((r21.powf(p) - s) / (r32.powf(p) - s)).ln();
-        let next = (ratio.ln() + q).abs() / r21.ln();
+        let q = ((r21.det_powf(p) - s) / (r32.det_powf(p) - s)).det_ln();
+        let next = (ratio.det_ln() + q).abs() / r21.det_ln();
         if !next.is_finite() {
             break;
         }
@@ -104,7 +105,7 @@ pub fn estimate(cells: [f64; 3], values: [f64; 3]) -> Option<Estimate> {
     if !found || !(p > 0.0 && p.is_finite()) || (s > 0.0 && ratio < 1.0) {
         return Some(none(Behaviour::Diverging));
     }
-    let rp = r21.powf(p);
+    let rp = r21.det_powf(p);
     let extrapolated = (rp * f1 - f2) / (rp - 1.0);
     let gci = (f1.abs() > 0.0).then(|| SAFETY * ((f1 - f2) / f1).abs() / (rp - 1.0) * 100.0);
     Some(Estimate {
@@ -180,7 +181,7 @@ mod tests {
         // φ = 5 − 3 h^1.5 on h = 1, 1.5, 2.6.
         let h = [1.0f64, 1.5, 2.6];
         let cells = h.map(|h| 1.0 / (h * h * h));
-        let values = h.map(|h| 5.0 - 3.0 * h.powf(1.5));
+        let values = h.map(|h| 5.0 - 3.0 * h.det_powf(1.5));
         let e = estimate(cells, values).expect("estimate");
         assert!((e.order.unwrap() - 1.5).abs() < 1e-6, "{e:?}");
         assert!((e.extrapolated.unwrap() - 5.0).abs() < 1e-6, "{e:?}");

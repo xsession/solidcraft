@@ -6,6 +6,7 @@
 use super::{parse, reply, selected};
 use crate::schema::multiphysics::*;
 use crate::{Result, Session, params::bad};
+use cad_geom::det::DetMath as _;
 use serde_json::Value;
 use solidcraft_multiphysics::model::{self, FaceRef, ModelInput, ModelLink, Opening, ResolvedFace};
 use std::sync::Arc;
@@ -94,7 +95,7 @@ fn input(session: &Session, link: &ModelLink) -> Result<ModelInput> {
     let base = link.cell_mm.unwrap_or_else(|| {
         let margin = if link.analysis == solidcraft_multiphysics::model::Analysis::External { 2.0 * link.margin_mm } else { 0.0 };
         let box_mm3: f64 = (0..3).map(|a| (high[a] - low[a]).max(0.0) + margin).product();
-        (box_mm3 / solidcraft_multiphysics::MAX_CELLS as f64).cbrt() / 4.0
+        (box_mm3 / solidcraft_multiphysics::MAX_CELLS as f64).det_cbrt() / 4.0
     });
     let finest = link.refinements.iter().map(|r| r.factor as f64).fold(1.0, f64::max);
     let cell = solidcraft_io::export_obj_for_cells(&painted, &names, "components.mtl", base / finest).map_err(|e| bad("bodies", e.to_string()))?;
@@ -675,7 +676,7 @@ pub(super) fn mesh_study(session: &mut Session, params: &Value) -> Result<Value>
                     session.doc.multiphysics.study(id).and_then(|s| grid_of(&s.case)).ok_or_else(|| bad("id", "a coarser grid did not build"))?;
                 sizes[slot + 1] = grid.0;
                 counts[slot + 1] = grid.1;
-                if (counts[slot] / grid.1).cbrt() >= TARGET || grid.1 <= 1.0 {
+                if (counts[slot] / grid.1).det_cbrt() >= TARGET || grid.1 <= 1.0 {
                     break;
                 }
                 cell *= 1.05;

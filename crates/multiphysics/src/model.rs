@@ -10,6 +10,7 @@
 //! bodies or grid blocks, and a condition sits on one of the six faces of the domain. A model
 //! face that lies on the domain boundary gives its role to that domain face; any other face is
 //! refused with the reason, never moved to the nearest domain face.
+use cad_geom::det::DetMath as _;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -25,7 +26,7 @@ pub const AUTOMATIC_MESH_LEVEL: u8 = 3;
 
 /// How much a mesh level scales the automatic cell size.
 pub fn cell_scale(level: u8) -> f64 {
-    2f64.powf((f64::from(AUTOMATIC_MESH_LEVEL) - f64::from(level)) / 2.0)
+    2f64.det_powf((f64::from(AUTOMATIC_MESH_LEVEL) - f64::from(level)) / 2.0)
 }
 
 /// Most bodies a study may name.
@@ -2022,7 +2023,7 @@ fn turn_parts(case: &mut Value, link: &ModelLink, fluid_cells: usize, notes: &mu
         };
         let point = ["x", "y", "z"].map(|k| row["axis_point"][k].as_f64().unwrap_or(0.0));
         let axis = usize::from(region.axis);
-        let across = |p: [f64; 3]| -> f64 { (0..3).filter(|a| *a != axis).map(|a| (p[a] - point[a]).powi(2)).sum::<f64>().sqrt() };
+        let across = |p: [f64; 3]| -> f64 { (0..3).filter(|a| *a != axis).map(|a| (p[a] - point[a]).det_powi(2)).sum::<f64>().sqrt() };
         // The parts: the region's bodies, and porous blocks inside its block (and ring).
         let mut parts: Vec<String> = region.bodies.iter().map(|b| case_scene::part_name(b)).filter(|name| bodies.contains(name)).collect();
         for (name, low, high) in &porous {

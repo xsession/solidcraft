@@ -482,6 +482,7 @@ pub fn fluid_path(case: &Value, from: [f64; 3], to: [f64; 3]) -> Result<Option<V
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cad_geom::det::DetMath as _;
     use serde_json::json;
 
     #[test]
@@ -644,7 +645,7 @@ mod tests {
             let dot = |u: [f64; 3], q: [f64; 3]| u[0] * q[0] + u[1] * q[1] + u[2] * q[2];
             let det = a[0] * (b[1] * c[2] - b[2] * c[1]) - a[1] * (b[0] * c[2] - b[2] * c[0]) + a[2] * (b[0] * c[1] - b[1] * c[0]);
             let den = n(a) * n(b) * n(c) + dot(a, b) * n(c) + dot(b, c) * n(a) + dot(c, a) * n(b);
-            w += 2.0 * det.atan2(den);
+            w += 2.0 * det.det_atan2(den);
         }
         w / (4.0 * std::f64::consts::PI)
     }

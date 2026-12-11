@@ -2,6 +2,9 @@
   "ar": {
     "cmd.multiphysics.case.export": "تصدير حالة Multiphysics",
     "cmd.multiphysics.catalog": "دليل Multiphysics",
+    "cmd.multiphysics.fans.list": "عرض مراوح قاعدة البيانات",
+    "cmd.multiphysics.module.list": "عرض الوحدات",
+    "cmd.multiphysics.module.remove": "إزالة وحدة",
     "cmd.multiphysics.preflight": "فحص دراسة Multiphysics",
     "cmd.multiphysics.result.export": "تصدير نتائج Multiphysics",
     "cmd.multiphysics.result.inspect": "فحص نتيجة Multiphysics",
@@ -102,6 +105,9 @@
   "de": {
     "cmd.multiphysics.case.export": "Multiphysics-Fall exportieren",
     "cmd.multiphysics.catalog": "Multiphysics-Katalog",
+    "cmd.multiphysics.fans.list": "Lüfter der Datenbank auflisten",
+    "cmd.multiphysics.module.list": "Module auflisten",
+    "cmd.multiphysics.module.remove": "Modul entfernen",
     "cmd.multiphysics.preflight": "Multiphysics-Studie prüfen",
     "cmd.multiphysics.result.export": "Multiphysics-Ergebnisse exportieren",
     "cmd.multiphysics.result.inspect": "Multiphysics-Ergebnis untersuchen",
@@ -202,6 +208,9 @@
   "he": {
     "cmd.multiphysics.case.export": "ייצוא מקרה Multiphysics",
     "cmd.multiphysics.catalog": "קטלוג Multiphysics",
+    "cmd.multiphysics.fans.list": "רשימת מאווררי מסד הנתונים",
+    "cmd.multiphysics.module.list": "רשימת מודולים",
+    "cmd.multiphysics.module.remove": "הסרת מודול",
     "cmd.multiphysics.preflight": "בדיקת מחקר Multiphysics",
     "cmd.multiphysics.result.export": "ייצוא תוצאות Multiphysics",
     "cmd.multiphysics.result.inspect": "בדיקת תוצאת Multiphysics",
@@ -302,6 +311,9 @@
   "ja": {
     "cmd.multiphysics.case.export": "Multiphysics ケースをエクスポート",
     "cmd.multiphysics.catalog": "Multiphysics カタログ",
+    "cmd.multiphysics.fans.list": "データベースのファンの一覧",
+    "cmd.multiphysics.module.list": "モジュールの一覧",
+    "cmd.multiphysics.module.remove": "モジュールを削除",
     "cmd.multiphysics.preflight": "Multiphysics スタディを確認",
     "cmd.multiphysics.result.export": "Multiphysics 結果をエクスポート",
     "cmd.multiphysics.result.inspect": "Multiphysics 結果を調査",
@@ -402,6 +414,9 @@
   "ko": {
     "cmd.multiphysics.case.export": "Multiphysics 케이스 내보내기",
     "cmd.multiphysics.catalog": "Multiphysics 목록",
+    "cmd.multiphysics.fans.list": "데이터베이스 팬 나열",
+    "cmd.multiphysics.module.list": "모듈 나열",
+    "cmd.multiphysics.module.remove": "모듈 제거",
     "cmd.multiphysics.preflight": "Multiphysics 스터디 점검",
     "cmd.multiphysics.result.export": "Multiphysics 결과 내보내기",
     "cmd.multiphysics.result.inspect": "Multiphysics 결과 검사",
@@ -502,6 +517,9 @@
   "vi": {
     "cmd.multiphysics.case.export": "Xuất ca tính Multiphysics",
     "cmd.multiphysics.catalog": "Danh mục Multiphysics",
+    "cmd.multiphysics.fans.list": "Liệt kê quạt trong cơ sở dữ liệu",
+    "cmd.multiphysics.module.list": "Liệt kê mô-đun",
+    "cmd.multiphysics.module.remove": "Xóa mô-đun",
     "cmd.multiphysics.preflight": "Kiểm tra nghiên cứu Multiphysics",
     "cmd.multiphysics.result.export": "Xuất kết quả Multiphysics",
     "cmd.multiphysics.result.inspect": "Kiểm tra kết quả Multiphysics",
@@ -602,6 +620,9 @@
   "zh": {
     "cmd.multiphysics.case.export": "导出 Multiphysics 算例",
     "cmd.multiphysics.catalog": "Multiphysics 目录",
+    "cmd.multiphysics.fans.list": "列出数据库风扇",
+    "cmd.multiphysics.module.list": "列出模块",
+    "cmd.multiphysics.module.remove": "移除模块",
     "cmd.multiphysics.preflight": "检查 Multiphysics 研究",
     "cmd.multiphysics.result.export": "导出 Multiphysics 结果",
     "cmd.multiphysics.result.inspect": "检查 Multiphysics 结果",

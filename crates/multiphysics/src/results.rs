@@ -7,6 +7,7 @@
 //! tetrahedral split for hexahedra, wedges and pyramids; nothing is extrapolated, and
 //! points outside every cell report the nearest cell explicitly.
 use crate::vtk::{Association, Field, Grid};
+use cad_geom::det::DetMath as _;
 use serde::Serialize;
 use serde_json::Value;
 
@@ -242,12 +243,12 @@ pub fn legend_ticks(min: f64, max: f64, target: usize) -> Vec<f64> {
         return vec![min];
     }
     let raw = (max - min) / target as f64;
-    let mag = 10f64.powf(raw.log10().floor());
+    let mag = 10f64.det_powf(raw.det_log10().floor());
     let step = [1.0, 2.0, 2.5, 5.0, 10.0].iter().map(|m| m * mag).find(|s| *s >= raw).unwrap_or(10.0 * mag);
     let first = (min / step).ceil();
     // Round to the step's decimal places so 3 × 0.2 prints as 0.6.
-    let places = (-(step.log10().floor()) + 1.0).clamp(0.0, 15.0) as i32;
-    let scale = 10f64.powi(places);
+    let places = (-(step.det_log10().floor()) + 1.0).clamp(0.0, 15.0) as i32;
+    let scale = 10f64.det_powi(places);
     let mut ticks = Vec::new();
     let mut k = 0usize;
     while k <= target + 2 {
@@ -495,7 +496,8 @@ impl CellIndex {
             for s in &self.simplices[c] {
                 let pts: Vec<[f64; 3]> = s.iter().map(|&n| grid.points[n]).collect();
                 if let Some((w, off)) = barycentric(&pts, x) {
-                    let scale = tolerance / (self.measures[c].abs().powf(1.0 / self.dimensions[c].unwrap_or(1).max(1) as f64)).max(f64::MIN_POSITIVE);
+                    let scale =
+                        tolerance / (self.measures[c].abs().det_powf(1.0 / self.dimensions[c].unwrap_or(1).max(1) as f64)).max(f64::MIN_POSITIVE);
                     if off <= tolerance && w.iter().all(|wi| *wi >= -1e-9 - scale) {
                         return Some((c, s.iter().copied().zip(w).collect()));
                     }

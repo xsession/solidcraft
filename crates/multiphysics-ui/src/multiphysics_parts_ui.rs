@@ -376,6 +376,7 @@ pub(super) fn panel(app: &mut SolveApp, state: &mut State, study: &Study, ui: &m
     report_section(app, state, study, ui);
     #[cfg(not(target_arch = "wasm32"))]
     views_section(app, state, study, ui);
+    #[cfg(not(target_arch = "wasm32"))]
     modules_section(app, state, study, ui);
     compare_section(app, state, study, ui);
     mesh_study_section(app, state, study, ui);
@@ -1280,6 +1281,8 @@ fn apply_saved_view(app: &mut SolveApp, state: &mut State, id: &str, name: &str)
     Ok(text)
 }
 
+/// Writes the runs' report into a folder: not in the browser, which has no folders to write to.
+#[cfg(not(target_arch = "wasm32"))]
 fn report_section(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::Ui) {
     let t = Tokens::get();
     let runs = study.runs.iter().filter(|r| r.artifacts.iter().any(|a| a.name == "thermal_report.json")).count();

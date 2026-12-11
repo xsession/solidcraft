@@ -6,6 +6,7 @@
 //! Everything here is pure geometry on the case JSON. Coordinates are metres in the case
 //! frame (the domain spans `0..lengths`). Each edit returns a new case plus the admission
 //! issues it raises; the caller decides whether to keep it, as with feature drafts.
+use cad_geom::det::DetMath as _;
 use schemars::JsonSchema;
 use serde::Serialize;
 use serde_json::{Map, Value, json};
@@ -1005,7 +1006,7 @@ pub fn import_components(case: &Value, obj_text: &str, options: &ImportOptions) 
             // two cells (the thinnest body's box when no wall is measured) and the margin with
             // one; the cell limit below coarsens again when that is too many.
             None => {
-                let mut h = (size[0] * size[1] * size[2] / budget).cbrt();
+                let mut h = (size[0] * size[1] * size[2] / budget).det_cbrt();
                 match &features.wall {
                     Some(wall) => h = h.min(wall.mm / 1000.0 / crate::sizing::WALL_CELLS),
                     None if thinnest.is_finite() && thinnest > 0.0 => h = h.min(thinnest / 2.0),

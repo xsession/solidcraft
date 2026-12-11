@@ -98,6 +98,7 @@ pub fn add(grid: &mut BoxGrid, case: &Value) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use cad_geom::det::DetMath as _;
     use serde_json::json;
 
     /// `nx` cells along x (1 mm each), one across y and z, with temperatures `t` and regions.
@@ -139,7 +140,7 @@ mod tests {
         let b = &grid.fields.last().unwrap();
         assert_eq!((b.name.as_str(), b.components), (FIELD, 1));
         // The board's cell: central difference over two cells, half chip and half board.
-        let central = ((chip + board) / 2e-3).powi(2) * 0.3;
+        let central = ((chip + board) / 2e-3).det_powi(2) * 0.3;
         assert!((b.values[2] - central).abs() < 1e-6 * central, "{} vs {central}", b.values[2]);
         // The chip's first cell, one-sided at the domain's edge: exactly q²/k.
         assert!((b.values[0] - q * q / 150.0).abs() < 1e-9 * q * q / 150.0);

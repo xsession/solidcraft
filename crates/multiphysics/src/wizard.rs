@@ -5,6 +5,7 @@
 //! Every automatic choice is reported, including how far each component moved when it was
 //! snapped to the grid, so the user can see what the solver will actually represent.
 //! The output is an ordinary case: it can be edited, saved and run like any other.
+use cad_geom::det::DetMath as _;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -188,7 +189,7 @@ pub fn enclosure_case(spec: &EnclosureSpec) -> Result<(Value, WizardReport)> {
     // Near-cubic cells within the level's cell budget.
     let budget = CELL_BUDGET.get(usize::from(spec.mesh_level) - 1).copied().unwrap_or(2_000.0);
     let volume: f64 = size.iter().product();
-    let h = (volume / budget).cbrt();
+    let h = (volume / budget).det_cbrt();
     let mut dims = [0u64; 3];
     for (d, len) in dims.iter_mut().zip(&size) {
         *d = ((len / h).round() as u64).clamp(4, 200);

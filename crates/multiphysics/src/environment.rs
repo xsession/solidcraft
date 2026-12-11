@@ -13,6 +13,7 @@
 //!   the dust each part gathers, and the hours each part spends humid or wet.
 //!
 //! Portable: no geometry is read here; the engine resolves bodies and runs.
+use cad_geom::det::DetMath as _;
 use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
@@ -341,7 +342,7 @@ impl ModelClimate {
 /// Water's saturation vapour pressure over liquid water, hPa: the Magnus form with Alduchov and
 /// Eskridge's coefficients (1996), within 0.4 % from -40 to 50 °C.
 pub fn saturation_hpa(t_c: f64) -> f64 {
-    6.1094 * (17.625 * t_c / (t_c + 243.04)).exp()
+    6.1094 * (17.625 * t_c / (t_c + 243.04)).det_exp()
 }
 
 /// Relative humidity at a surface at `surface_c` in air whose dew point is `dew_point_c`, %:
@@ -573,7 +574,7 @@ pub fn four_seasons(seasons: &[(&str, f64, f64, f64, f64)]) -> Vec<ClimateCondit
         for (hour, label, breeze, activity) in
             [(3.0, "night", 0.05, 0.5), (9.0, "morning", 0.15, 1.2), (15.0, "afternoon", 0.25, 1.5), (21.0, "evening", 0.1, 0.8)]
         {
-            let ambient = mean + swing * (std::f64::consts::PI * (hour - 15.0) / 12.0).cos();
+            let ambient = mean + swing * (std::f64::consts::PI * (hour - 15.0) / 12.0).det_cos();
             out.push(ClimateCondition {
                 name: format!("{season} {label}"),
                 hours_per_year: days * 6.0,
@@ -597,7 +598,7 @@ mod tests {
         // at 10 °C dew point (6.1094·e^(17.625·10/253.04) / 6.1094·e^(17.625·20/263.04)).
         assert!((relative_humidity_pct(12.0, 12.0) - 100.0).abs() < 1e-9);
         let rh = relative_humidity_pct(10.0, 20.0);
-        let expected = 100.0 * (17.625 * 10.0 / 253.04 - 17.625 * 20.0 / 263.04f64).exp();
+        let expected = 100.0 * (17.625 * 10.0 / 253.04 - 17.625 * 20.0 / 263.04f64).det_exp();
         assert!((rh - expected).abs() < 1e-9 && (52.0..53.0).contains(&rh), "{rh}");
         // Saturation at 20 °C: 23.37 hPa in the tables (WMO); the Magnus form is good to 0.4 %.
         assert!((saturation_hpa(20.0) / 23.37 - 1.0).abs() < 4e-3, "{}", saturation_hpa(20.0));

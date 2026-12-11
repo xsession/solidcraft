@@ -1,5 +1,6 @@
 //! Bounded inspection of ASCII VTK XML companion output.
 //! No field units or physical meaning are inferred. This is not a general VTK reader.
+use cad_geom::det::DetMath as _;
 use quick_xml::{
     Reader,
     events::{BytesStart, Event},
@@ -158,7 +159,7 @@ impl BoxGrid {
             field.values.get(start).copied()
         } else {
             let tuple = field.values.get(start..start.checked_add(3)?)?;
-            let value = tuple.iter().fold(0.0_f64, |length, component| length.hypot(*component));
+            let value = tuple.iter().fold(0.0_f64, |length, component| length.det_hypot(*component));
             value.is_finite().then_some(value)
         }
     }

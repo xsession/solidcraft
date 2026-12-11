@@ -1,4 +1,5 @@
 use super::*;
+use cad_geom::det::DetMath as _;
 use serde_json::json;
 
 fn study() -> Study {
@@ -824,7 +825,7 @@ mod geometry_setup {
                 assert!((value - w).abs() < 1e-12, "{tensor:?}");
             }
         }
-        let (c, s) = (std::f64::consts::FRAC_PI_4.cos(), std::f64::consts::FRAC_PI_4.sin());
+        let (c, s) = (std::f64::consts::FRAC_PI_4.det_cos(), std::f64::consts::FRAC_PI_4.det_sin());
         let rotated = Conductivity::Orthotropic { principal_w_per_m_kelvin: [10.0, 2.0, 1.0], axes: [[c, s, 0.0], [-s, c, 0.0], [0.0, 0.0, 1.0]] };
         let t = rotated.world_tensor().expect("tensor");
         assert!((t[0][1] - 4.0).abs() < 1e-12 && (t[1][0] - t[0][1]).abs() < 1e-15, "K_xy = (k1 - k2) c s");
