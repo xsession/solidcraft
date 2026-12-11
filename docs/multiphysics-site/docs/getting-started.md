@@ -3,7 +3,7 @@
 ## What you need
 
 - **SolidCraft**, built from source or installed.
-- **The solver companion**, `cfd-solve`, from *cfd-solvers-rs* 0.16.0. It is a separate
+- **The solver companion**, `cfd-solve`, from *cfd-solvers-rs* 0.19.0. It is a separate
   program that SolidCraft starts for each run; it is not linked into SolidCraft. Without it you
   can still set up studies, check them, export their cases and read results kept in a design,
   but not run new ones.

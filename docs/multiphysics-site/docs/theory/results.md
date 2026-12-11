@@ -5,7 +5,7 @@
 1. **Run** freezes the study's committed case, its SHA-256 and the study's revision. A draft
    that has not been applied is never run.
 2. The companion runs in a fresh private folder, with bounded output (16 MiB) and a
-   five-minute limit. Cancelling waits until it has stopped.
+   two-hour limit by default (`SOLIDCRAFT_CFD_TIMEOUT_S` sets another). Cancelling waits until it has stopped.
 3. When it finishes, its output is checked against what was frozen: the case it reports
    must be the case it was given. A late or mismatched result cannot become current.
 4. **Keep result** stores the run in the design as **evidence**: its input case and hash, the

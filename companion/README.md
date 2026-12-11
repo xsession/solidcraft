@@ -17,12 +17,14 @@ That example uses discretized grid-aligned obstacles and prescribed isothermal
 airflow. The `flow-electronics-enclosure-fan` template replaces the prescribed
 inlet with a fan pressure-flow curve and adds an exhaust filter as a porous zone.
 The solver finds the operating point from the measured system resistance.
-General CAD fluid extraction and coupled thermal predictions are not implemented.
+These templates are typed cases; a *study of the model* (Model study on the ribbon) builds its case from
+the design's own bodies instead, with conjugate heat and optional natural convection.
 `flow-electronics-enclosure-cht` adds conjugate heat transfer: powered, conducting
 component blocks (orthotropic PCB) cooled by the computed airflow, with an energy
 balance and a pass/warn/fail component table. Run `cfd-solve verify --out DIR` for the
-offline self-check suite. `flow-electronics-enclosure-natural` is a sealed box cooled by natural convection. The
-0.6.0 companion declares `grid_obstacles_v1`, `fan_curve_v1`, `porous_blocks_v1`,
-`conjugate_heat_v1`, `surface_bodies_v1`, `goals_v1` and `natural_convection_v1`.
+offline self-check suite. `flow-electronics-enclosure-natural` is a sealed box cooled by natural convection.
+The bundled companion is 0.19.0. Each release adds capabilities (from `grid_obstacles_v1` in 0.3.0 to
+`dust_deposition_v1` in 0.19.0); `cfd-solvers-rs/README.md` lists them, and
+`docs/multiphysics-workspace.md` says which version each kind of case needs.
 Nothing in it uses the network. Older companions cannot silently admit a case that needs a
 capability they lack.

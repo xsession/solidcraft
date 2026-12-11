@@ -1,7 +1,7 @@
 # The solver
 
 Studies of the model run on the companion's `collocated_flow3d` solver, from *cfd-solvers-rs*
-0.16.0, a Rust port based on upstream revision `7cceaaad`. It runs as a separate program and
+0.19.0, a Rust port based on upstream revision `7cceaaad`. It runs as a separate program and
 never opens a network connection.
 
 ## Flow

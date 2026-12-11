@@ -7,7 +7,7 @@ window, and the solver can fail without taking SolidCraft with it.
 |---|---|---|
 | **Portable model** | `crates/multiphysics` | Studies, cases, the part registry, the component table, Find, grouping, batch reports, result queries. Plain Rust with serialization and hashing only: no geometry, no files, no threads. It builds for the browser too |
 | **Commands** | `crates/engine/src/cmd/multiphysics*.rs` | Every action as a command with typed input and output schemas: `multiphysics.model.*`, `multiphysics.parts.*`, `multiphysics.run.*`, `multiphysics.result.*`. Measures parts from exact geometry and hands the portable model what it needs |
-| **Jobs** | `crates/engine/src/multiphysics_jobs` | Runs in flight: at most two at once, each in a fresh private folder with bounded output and a five-minute limit, eight kept in the session's history |
+| **Jobs** | `crates/engine/src/multiphysics_jobs` | Runs in flight: at most two at once, each in a fresh private folder with bounded output and a two-hour limit by default, eight kept in the session's history |
 | **Process host** | `apps/multiphysics-host` | Starts the companion as a separate process on native hosts |
 | **Files** | `crates/io/src/multiphysics.rs` | Case export, result hand-offs for ParaView, batch reports: always into new files or folders, written atomically |
 | **Workspace** | `crates/multiphysics-ui` | The tree, panels and plots. Its own crate: editing it rebuilds only it |

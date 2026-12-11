@@ -7,8 +7,10 @@ Know these before trusting a number.
 - **Laminar flow only.** No turbulence model is applied. Forced convection at the speeds of
   small fans in small ducts is often laminar or transitional; fast flows over large boards
   are not.
-- **One-way heat.** The temperature is solved on the settled flow and does not change it:
-  no buoyancy, so no natural convection in a study of the model.
+- **One-way heat by default.** The temperature is solved on the settled flow and does not
+  change it. Turn on **Natural convection** for buoyancy: the flow and the temperature are then
+  solved together in time (Boussinesq), which costs more steps. See
+  [The solver](solver.md#heat).
 - **No radiation.** Hot parts in still air lose a fair share of their heat by radiation; a
   study without it reads high there.
 - **Constant properties.** Air and solids keep one density, specific heat and conductivity.

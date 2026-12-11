@@ -111,7 +111,7 @@ The current CAD model is not automatically converted into these cases.
 
 ## Native numerical companion
 
-Use `cfd-solve` built from **cfd-solvers-rs 0.14.0**, based on upstream revision
+Use `cfd-solve` built from **cfd-solvers-rs 0.19.0** (`companion/cfd-solvers-rs`), based on upstream revision
 `7cceaaaddafaf2515e01a86406e13d6037fdbf9a`.
 The companion is a separate process, not a linked dependency or binary shipped by this change.
 Versions 0.2.0 and 0.3.0 remain supported for cases that do not need newer capabilities.
@@ -124,8 +124,10 @@ convection require 0.6.0 or later. The domain cases below require 0.7.0 or later
 `transferred_bc_v1`, rotating regions need 0.11.0 or later with `rotating_regions_v1` and
 `piso_neighbour_update_v1`, internal fans need 0.12.0 or later with `internal_fans_v1` and
 `balanced_body_force_v1`, conditions on faces of bodies inside the domain need 0.13.0 or later
-with `body_face_conditions_v1`, and cut cells need 0.14.0 with `cut_cells_v1`.
-Other producer versions are refused.
+with `body_face_conditions_v1`, cut cells need 0.14.0 or later with `cut_cells_v1`, and dust deposition
+needs 0.19.0 with `dust_deposition_v1`. Studies of the model also use what 0.15.0 to 0.18.0 added (heat on
+surface bodies, global flow goals, partial cells and lumped bodies, scaled momentum solves); see the
+companion's README for each release. Other producer versions are refused.
 
 The complete source archive includes the separate companion project. Run
 `sh scripts/run-multiphysics.sh` on Linux or `scripts\run-multiphysics.bat` on
@@ -147,7 +149,8 @@ Browser builds prepare cases but cannot launch a local process or export a nativ
 Native CLI/MCP sessions inject the configured process host too.
 
 Run freezes committed inputs, their SHA-256 and the study revision. It never silently applies a draft.
-At most two workers run concurrently. Each uses a fresh private directory, bounded output and a five-minute timeout.
+At most two workers run concurrently. Each uses a fresh private directory, bounded output and a two-hour time limit by default
+(`SOLIDCRAFT_CFD_TIMEOUT_S` sets another, in seconds, up to a week).
 Cancel remains pending until the worker stops. Closing or replacing a document retires its work.
 The native app waits briefly for cancellation acknowledgement at exit.
 The transient history retains at most eight jobs; starting a later job can retire the oldest finished entry.
