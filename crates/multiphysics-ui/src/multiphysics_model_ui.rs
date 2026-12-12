@@ -1513,7 +1513,7 @@ pub(super) fn overlay(app: &mut SolveApp, state: &mut State, study: &Study, ui: 
 
 /// A label over the model: on the view's chip colour so it reads over any face, its bottom left
 /// corner at `at` and kept inside the view (a label at the domain's far corner was cut off).
-fn tag(painter: &egui::Painter, view: egui::Rect, at: egui::Pos2, text: &str, color: egui::Color32) {
+pub(super) fn tag(painter: &egui::Painter, view: egui::Rect, at: egui::Pos2, text: &str, color: egui::Color32) {
     let t = Tokens::get();
     let galley = painter.layout_no_wrap(text.to_owned(), FontId::proportional(t.font_small), color);
     let pad = egui::vec2(t.space_4, t.space_2);

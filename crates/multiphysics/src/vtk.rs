@@ -71,8 +71,8 @@ pub struct SliceCell3d {
 
 impl BoxGrid {
     pub fn from_grid(grid: Grid) -> Result<Self, Error> {
-        if grid.offsets.is_empty() || grid.offsets.len() > 32_768 || grid.cell_types.len() != grid.offsets.len() {
-            return Err(bad("slice preview requires 1–32768 axis-aligned HEX8 cells"));
+        if grid.offsets.is_empty() || grid.offsets.len() > MAX_IMAGE_CELLS || grid.cell_types.len() != grid.offsets.len() {
+            return Err(bad("slice preview requires 1–262144 axis-aligned HEX8 cells"));
         }
         let mut cells = Vec::with_capacity(grid.offsets.len());
         let mut bounds = [[f64::INFINITY, f64::NEG_INFINITY]; 3];
@@ -206,8 +206,8 @@ impl BoxGrid {
         if !coordinate.is_finite() {
             return Err(bad("3D slice coordinate must be finite"));
         }
-        if self.cells.is_empty() || self.cells.len() > 32_768 {
-            return Err(bad("3D slice requires 1–32768 cells"));
+        if self.cells.is_empty() || self.cells.len() > MAX_IMAGE_CELLS {
+            return Err(bad("3D slice requires 1–262144 cells"));
         }
         let selected = self.fields.get(field).ok_or_else(|| bad("3D slice field is unavailable"))?;
         if selected.association != Association::Cell
@@ -450,6 +450,10 @@ pub fn parse_vtu(xml: &str) -> Result<Grid, Error> {
                 }
                 match tag.as_str() {
                     "VTKFile" => {
+                        // Image data (an acoustic run's level maps) becomes the same grid of boxes.
+                        if stack.is_empty() && !kind && required(&e, b"type")? == "ImageData" {
+                            return parse_image(xml);
+                        }
                         if !stack.is_empty() || kind || required(&e, b"type")? != "UnstructuredGrid" {
                             return Err(bad("expected one unstructured grid"));
                         }
@@ -592,6 +596,207 @@ pub fn parse_vtu(xml: &str) -> Result<Grid, Error> {
     }
     let cell_types = raw_types.into_iter().map(|t| u8::try_from(t).map_err(|_| bad("cell type out of range"))).collect::<Result<Vec<_>, _>>()?;
     Ok(Grid { points, connectivity, offsets, cell_types, fields })
+}
+
+/// The most cells of image data (64³).
+pub const MAX_IMAGE_CELLS: usize = 262_144;
+/// The VTK ghost-type bit of a hidden cell.
+const HIDDEN_CELL: f64 = 32.0;
+
+fn three(value: &str, label: &str) -> Result<[f64; 3], Error> {
+    let v: Vec<f64> = value.split_whitespace().map(|w| w.parse::<f64>().map_err(|_| bad(format!("invalid {label}")))).collect::<Result<_, _>>()?;
+    match v.as_slice() {
+        [a, b, c] if v.iter().all(|x| x.is_finite()) => Ok([*a, *b, *c]),
+        _ => Err(bad(format!("{label} needs three finite numbers"))),
+    }
+}
+
+/// Decode ASCII VTK image data with cell fields into hexahedra: one box per cell, those whose
+/// `vtkGhostType` has the hidden bit (32) left out. Only a single piece covering the whole
+/// extent and ASCII cell arrays are read.
+pub fn parse_image(xml: &str) -> Result<Grid, Error> {
+    checked_input(xml)?;
+    let mut reader = Reader::from_str(xml);
+    let mut stack: Vec<String> = Vec::new();
+    let mut extent: Option<[usize; 3]> = None;
+    let mut origin = [0.0; 3];
+    let mut spacing = [0.0; 3];
+    let mut piece = false;
+    let mut current: Option<Array> = None;
+    let mut arrays: Vec<Array> = Vec::new();
+    let mut names = BTreeSet::new();
+    loop {
+        match reader.read_event().map_err(|e| bad(e.to_string()))? {
+            Event::Start(e) => {
+                let tag = std::str::from_utf8(e.name().as_ref()).map_err(|_| bad("invalid tag"))?.to_string();
+                if stack.len() >= 8 {
+                    return Err(bad("XML nesting exceeds limit"));
+                }
+                let parent = stack.last().map(String::as_str);
+                match tag.as_str() {
+                    "VTKFile" if parent.is_none() => {
+                        if required(&e, b"type")? != "ImageData" {
+                            return Err(bad("expected image data"));
+                        }
+                    }
+                    "ImageData" if parent == Some("VTKFile") && extent.is_none() => {
+                        let whole: Vec<usize> = required(&e, b"WholeExtent")?
+                            .split_whitespace()
+                            .map(|w| natural(w, "extent", MAX_IMAGE_CELLS))
+                            .collect::<Result<_, _>>()?;
+                        let [x0, x1, y0, y1, z0, z1] = whole.as_slice() else { return Err(bad("the extent needs six numbers")) };
+                        if *x0 != 0 || *y0 != 0 || *z0 != 0 || *x1 == 0 || *y1 == 0 || *z1 == 0 {
+                            return Err(bad("the extent must start at 0 and hold cells along every axis"));
+                        }
+                        let cells = x1.checked_mul(*y1).and_then(|v| v.checked_mul(*z1)).filter(|n| *n <= MAX_IMAGE_CELLS);
+                        if cells.is_none() {
+                            return Err(bad(format!("image data holds at most {MAX_IMAGE_CELLS} cells")));
+                        }
+                        extent = Some([*x1, *y1, *z1]);
+                        origin = three(&attr(&e, b"Origin")?.unwrap_or_else(|| "0 0 0".into()), "origin")?;
+                        spacing = three(&required(&e, b"Spacing")?, "spacing")?;
+                        if spacing.iter().any(|h| *h <= 0.0) {
+                            return Err(bad("the spacing must be positive"));
+                        }
+                    }
+                    "Piece" if parent == Some("ImageData") && !piece => {
+                        let whole = extent.ok_or_else(|| bad("piece before image"))?;
+                        let own = required(&e, b"Extent")?;
+                        if own.split_whitespace().collect::<Vec<_>>()
+                            != ["0", &whole[0].to_string(), "0", &whole[1].to_string(), "0", &whole[2].to_string()]
+                        {
+                            return Err(bad("only one piece covering the whole image is supported"));
+                        }
+                        piece = true;
+                    }
+                    "CellData" | "PointData" if parent == Some("Piece") => {}
+                    "DataArray" if matches!(parent, Some("CellData") | Some("PointData")) => {
+                        if current.is_some() || arrays.len() >= MAX_ARRAYS {
+                            return Err(bad("nested or excessive arrays"));
+                        }
+                        if attr(&e, b"format")?.as_deref().unwrap_or("ascii") != "ascii" {
+                            return Err(bad("only ASCII DataArray is supported"));
+                        }
+                        let components = natural(attr(&e, b"NumberOfComponents")?.as_deref().unwrap_or("1"), "components", 16)?;
+                        if components == 0 {
+                            return Err(bad("zero components"));
+                        }
+                        let data_type = attr(&e, b"type")?.unwrap_or_else(|| "Float64".into());
+                        if !matches!(
+                            data_type.as_str(),
+                            "Float32" | "Float64" | "Int8" | "UInt8" | "Int16" | "UInt16" | "Int32" | "UInt32" | "Int64" | "UInt64"
+                        ) {
+                            return Err(bad("unsupported array type"));
+                        }
+                        current = Some(Array {
+                            parent: parent.unwrap_or_default().into(),
+                            name: attr(&e, b"Name")?.unwrap_or_default(),
+                            data_type,
+                            components,
+                            text: String::new(),
+                        });
+                    }
+                    "AppendedData" | "FieldData" => return Err(bad("appended and FieldData arrays are unsupported")),
+                    _ => return Err(bad(format!("unsupported or misplaced element {tag}"))),
+                }
+                stack.push(tag);
+            }
+            Event::Text(e) => {
+                if let Some(array) = current.as_mut() {
+                    let bytes = e.as_ref();
+                    if bytes.contains(&b'&') {
+                        return Err(bad("entity references in arrays are unsupported"));
+                    }
+                    array.text.push_str(std::str::from_utf8(bytes).map_err(|_| bad("array is not UTF-8"))?);
+                }
+            }
+            Event::End(e) => {
+                let tag = std::str::from_utf8(e.name().as_ref()).map_err(|_| bad("invalid tag"))?.to_string();
+                if stack.pop().as_deref() != Some(tag.as_str()) {
+                    return Err(bad("mismatched tags"));
+                }
+                if tag == "DataArray" {
+                    let array = current.take().ok_or_else(|| bad("unexpected DataArray end"))?;
+                    if array.parent == "CellData" {
+                        if array.name.is_empty() || !names.insert(array.name.clone()) {
+                            return Err(bad("missing or duplicate field name"));
+                        }
+                        arrays.push(array);
+                    }
+                }
+            }
+            Event::Empty(e) => {
+                let tag = std::str::from_utf8(e.name().as_ref()).map_err(|_| bad("invalid tag"))?.to_string();
+                if !matches!(tag.as_str(), "PointData" | "CellData") {
+                    return Err(bad(format!("unsupported empty element {tag}")));
+                }
+            }
+            Event::DocType(_) | Event::GeneralRef(_) | Event::CData(_) => return Err(bad("DTD, entities and CDATA are unsupported")),
+            Event::Eof => break,
+            Event::Decl(_) | Event::Comment(_) | Event::PI(_) => {}
+        }
+    }
+    if !stack.is_empty() || current.is_some() || !piece {
+        return Err(bad("incomplete XML"));
+    }
+    let [nx, ny, nz] = extent.ok_or_else(|| bad("missing image"))?;
+    let cells = nx * ny * nz;
+    let mut total = 0usize;
+    let mut decoded = Vec::new();
+    for array in arrays {
+        let values = numeric(&array.text, &array.data_type)?;
+        total = total.saturating_add(values.len());
+        if values.len() != cells.saturating_mul(array.components) || total > MAX_VALUES {
+            return Err(bad("field tuple count mismatch or too many values"));
+        }
+        decoded.push((array, values));
+    }
+    let hidden: Vec<bool> = match decoded.iter().find(|(a, _)| a.name == "vtkGhostType") {
+        Some((a, values)) if a.components == 1 => values.iter().map(|v| (v.round() as u64) & (HIDDEN_CELL as u64) != 0).collect(),
+        Some(_) => return Err(bad("vtkGhostType must be scalar")),
+        None => vec![false; cells],
+    };
+    let visible: Vec<usize> = (0..cells).filter(|c| !hidden[*c]).collect();
+    if visible.is_empty() {
+        return Err(bad("every cell of the image is hidden"));
+    }
+    let (px, py) = (nx + 1, ny + 1);
+    let mut points = Vec::with_capacity(px * py * (nz + 1));
+    for k in 0..=nz {
+        for j in 0..=ny {
+            for i in 0..=nx {
+                points.push([origin[0] + i as f64 * spacing[0], origin[1] + j as f64 * spacing[1], origin[2] + k as f64 * spacing[2]]);
+            }
+        }
+    }
+    let mut connectivity = Vec::with_capacity(visible.len() * 8);
+    let mut offsets = Vec::with_capacity(visible.len());
+    for &cell in &visible {
+        let (i, j, k) = (cell % nx, (cell / nx) % ny, cell / (nx * ny));
+        // VTK's hexahedron order: the low face counter-clockwise, then the high face.
+        for mask in [0usize, 1, 3, 2, 4, 5, 7, 6] {
+            connectivity.push(((k + (mask >> 2 & 1)) * py + j + (mask >> 1 & 1)) * px + i + (mask & 1));
+        }
+        offsets.push(connectivity.len());
+    }
+    let fields = decoded
+        .into_iter()
+        .filter(|(a, _)| a.name != "vtkGhostType")
+        .map(|(a, values)| Field {
+            values: visible.iter().flat_map(|c| values[c * a.components..(c + 1) * a.components].iter().copied()).collect(),
+            name: a.name,
+            association: Association::Cell,
+            data_type: a.data_type,
+            components: a.components,
+        })
+        .collect();
+    let cell_types = vec![12u8; visible.len()];
+    Ok(Grid { points, connectivity, offsets, cell_types, fields })
+}
+
+/// A run's field file the cut and surface plots can read: unstructured grid or image data.
+pub fn is_field_file(name: &str) -> bool {
+    name.ends_with(".vtu") || name.ends_with(".vti")
 }
 
 /// Parse a PVD collection without opening paths. Coordinate meaning follows the producer.
@@ -812,7 +1017,7 @@ mod tests {
         assert!(preview.slice3d(0, 2, 0.5).is_err());
         preview.cells.clear();
         assert!(preview.slice3d(0, 2, 0.5).is_err());
-        preview.cells.resize(32_769, [[0., 1.]; 3]);
+        preview.cells.resize(MAX_IMAGE_CELLS + 1, [[0., 1.]; 3]);
         assert!(preview.slice3d(0, 2, 0.5).is_err());
         let maximum = BoxGrid {
             bounds: [[0., 32_768.], [0., 1.], [0., 1.]],
@@ -831,6 +1036,30 @@ mod tests {
         assert_eq!(section.last().unwrap().cell, 32_767);
     }
     const LINE: &str = r#"<?xml version="1.0"?><VTKFile type="UnstructuredGrid" version="1.0" byte_order="LittleEndian"><UnstructuredGrid><Piece NumberOfPoints="2" NumberOfCells="1"><PointData><DataArray type="Float64" Name="potential" NumberOfComponents="1" format="ascii">0 1</DataArray></PointData><CellData><DataArray type="Float64" Name="flux" NumberOfComponents="2" format="ascii">2 3</DataArray></CellData><Points><DataArray type="Float64" NumberOfComponents="3" format="ascii">0 0 0 1 0 0</DataArray></Points><Cells><DataArray type="Int64" Name="connectivity" format="ascii">0 1</DataArray><DataArray type="Int64" Name="offsets" format="ascii">2</DataArray><DataArray type="UInt8" Name="types" format="ascii">3</DataArray></Cells></Piece></UnstructuredGrid></VTKFile>"#;
+    /// Two by one by one cells, the second hidden as a solid.
+    const IMAGE: &str = r#"<?xml version="1.0"?><VTKFile type="ImageData" version="0.1" byte_order="LittleEndian"><ImageData WholeExtent="0 2 0 1 0 1" Origin="1 0 0" Spacing="0.5 0.5 0.5"><Piece Extent="0 2 0 1 0 1"><CellData><DataArray type="Float32" Name="spl_db" format="ascii">80.5 0</DataArray><DataArray type="UInt8" Name="vtkGhostType" format="ascii">0 32</DataArray></CellData></Piece></ImageData></VTKFile>"#;
+    #[test]
+    fn image_data_becomes_boxes_without_its_hidden_cells() {
+        // Read through parse_vtu, as every caller does.
+        let grid = parse_vtu(IMAGE).unwrap();
+        assert_eq!(grid.offsets, vec![8]);
+        assert_eq!(grid.fields.len(), 1);
+        assert_eq!((grid.fields[0].name.as_str(), grid.fields[0].values.as_slice()), ("spl_db", &[80.5][..]));
+        let boxes = BoxGrid::from_grid(grid).unwrap();
+        assert_eq!(boxes.cells, vec![[[1.0, 1.5], [0.0, 0.5], [0.0, 0.5]]]);
+        // Hostile or unsupported images are refused.
+        for (from, to) in [
+            ("WholeExtent=\"0 2 0 1 0 1\"", "WholeExtent=\"0 65 0 64 0 64\""),
+            ("Extent=\"0 2 0 1 0 1\">", "Extent=\"0 1 0 1 0 1\">"),
+            ("80.5 0<", "80.5<"),
+            ("0 32<", "32 32<"),
+            ("Spacing=\"0.5 0.5 0.5\"", "Spacing=\"0.5 0 0.5\""),
+            ("format=\"ascii\">80.5", "format=\"binary\">80.5"),
+        ] {
+            assert!(parse_vtu(&IMAGE.replacen(from, to, 1)).is_err(), "{to}");
+        }
+        assert!(is_field_file("acoustics.vti") && is_field_file("flow_1.vtu") && !is_field_file("goals.csv"));
+    }
     #[test]
     fn reads_topology_and_keeps_point_and_cell_fields_distinct() {
         let grid = parse_vtu(LINE).unwrap();

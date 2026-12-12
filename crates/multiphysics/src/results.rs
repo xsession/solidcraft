@@ -1113,8 +1113,8 @@ fn artifact<'a>(run: &'a crate::RunEvidence, name: &str) -> Result<&'a str, Erro
 }
 
 fn grid(run: &crate::RunEvidence, name: &str) -> Result<Grid, Error> {
-    if !name.ends_with(".vtu") {
-        return Err(bad("field queries need a VTU artifact"));
+    if !crate::vtk::is_field_file(name) {
+        return Err(bad("field queries need a VTU or VTI artifact"));
     }
     crate::vtk::parse_vtu(artifact(run, name)?).map_err(|e| bad(e.to_string()))
 }

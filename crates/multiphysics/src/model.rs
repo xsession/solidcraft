@@ -508,6 +508,10 @@ pub struct ModelLink {
     /// condition, which sets the air's temperature, the breeze and the dust here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub condition: Option<(String, crate::environment::ClimateCondition)>,
+    /// Sound sources, microphones and the air of an acoustic study (`acoustics`); none for a
+    /// flow study.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub acoustics: Option<crate::acoustics::ModelAcoustics>,
     /// The digest of the model input the case was last built from. Another digest now means
     /// the design changed since, and the case must be built again before a run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -766,6 +770,9 @@ impl ModelLink {
             if !self.bodies.is_empty() {
                 return Err(Error::Invalid("a model study takes its bodies from a list or from a part selection, not both".into()));
             }
+        }
+        if let Some(acoustics) = &self.acoustics {
+            acoustics.validate()?;
         }
         if !(self.margin_mm.is_finite() && (0.0..=1e6).contains(&self.margin_mm)) {
             return Err(Error::Invalid("the margin must be 0 to 1e6 mm".into()));
@@ -1403,6 +1410,9 @@ fn heat_on_faces(
 /// Build the solver case for `link` from `base` (the study's settings: fluid, time step,
 /// thermal records) and the model as `input` describes it now.
 pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built> {
+    if crate::acoustics::is_acoustic(base) {
+        return crate::acoustics::build(base, link, input);
+    }
     link.validate()?;
     // The digest is of the link as stored; the case is built from it with its condition applied.
     let stored = link;

@@ -2,6 +2,22 @@
 
 ## Unreleased
 
+- `acoustic_fdtd3d_v1`: an `acoustic_fdtd3d` case, sound in air in three dimensions around and
+  inside solid bodies (closed triangle surfaces, rasterised by cell centre). Pressure at cell
+  centres and velocity on cell faces of a grid of cubes, at most 64³ cells, stepped explicitly at
+  a whole sample rate under the grid's stable step. The bodies' walls and the domain's sides are
+  walls of an impedance: rigid, absorbing a fraction of the energy (`wall_absorption`,
+  `body_absorption`) or, for the sides unless named in `rigid_sides`, the air's own impedance,
+  which lets sound meeting them head-on leave. Sources are point monopoles whose free-field level
+  one metre away is their `level_db`, sending a tone, band noise, a pulse or a sweep;
+  microphones record the pressure between the air cells around them. The run writes
+  `microphones.csv`, `acoustics_report.json` (per microphone rms, SPL, dB(A), peak, a spectrum,
+  third-octave bands and the strongest tones; the loudest points of the field, away from the
+  sources) and the level of every cell as VTK image data (`acoustics.vti`, and
+  `acoustics_bands.vti` with the level at up to four `map_frequencies_hz`). The grid resolves sound
+  up to a tenth of a wavelength per cell; the report names that frequency. A source's level one
+  metre away is within 1 dB in free field and a closed box's first mode is within 2% of
+  c / 2L (`tests/acoustic3d.rs`). Example: `acoustic-room`.
 - `cfd-solve suite DIRECTORY --out DIRECTORY` runs every case file of a folder, each in a
   process of its own and into a folder of its own, and writes `suite_report.json`: per case the
   solver, where it ran, whether it finished (and what it said if not), the time and the most

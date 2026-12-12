@@ -8,7 +8,7 @@ can do, each one checked by a test:
   uses, with an exact or textbook answer where there is one. A test builds every example and
   checks that its case asks the solver for what the example says it shows; another runs them
   through the solver and judges their results.
-- **Case templates** (`example_cases/templates`): the 56 templates, one small complete case for
+- **Case templates** (`example_cases/templates`): the 57 templates, one small complete case for
   each of the solver's families (flow, heat, structures, electromagnetics, plasma, chemistry,
   batteries, circuits and more), run as they come.
 

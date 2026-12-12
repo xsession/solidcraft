@@ -8,6 +8,8 @@ use serde_json::Value;
 use solidcraft_multiphysics::{Study, catalog as solver_catalog, preflight, templates};
 use std::sync::Arc;
 
+#[path = "multiphysics_acoustics.rs"]
+mod acoustics;
 #[path = "multiphysics_model.rs"]
 mod model;
 #[path = "multiphysics_parts.rs"]
@@ -31,7 +33,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("mesh: bounded indexed triangle surface. Reports index connectivity only; does not establish watertight geometry or solver readiness."),
     CommandSpec::new("multiphysics.catalog", "Multiphysics Catalogue", crate::checked!("multiphysics.catalog", catalog))
         .doc_only().noundo().icon("list").contract(&TypedContract::<Empty>::new()).output(output_schema_for::<CatalogReply>)
-        .params("No parameters. Original 34-profile inventory, 56 bounded Rust case templates and separate host status. Inventory is not execution qualification."),
+        .params("No parameters. Original 34-profile inventory, 57 bounded Rust case templates and separate host status. Inventory is not execution qualification."),
     CommandSpec::new("multiphysics.study.list", "List Multiphysics Studies", crate::checked!("multiphysics.study.list", list))
         .doc_only().noundo().icon("list").contract(&TypedContract::<Empty>::new()).output(output_schema_for::<ProjectReply>)
         .params("No parameters. Document-owned study and run summaries with case hashes; case payloads, manifests and artifact bytes are omitted."),
@@ -152,6 +154,24 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("multiphysics.parts.selection", "Part Selection", crate::checked!("multiphysics.parts.selection", parts::selection))
         .doc_only().icon("settings").contract(&TypedContract::<PartsSelection>::new()).output(output_schema_for::<PartsReply>)
         .params("name; members: {kind: saved, bodies: [names]} | {kind: query, rules: [{rule: tag|not_tag, tag} | {rule: name, pattern (* and ?)} | {rule: attribute, key (own or volume_mm3, size_mm), compare: exists|eq|ne|lt|le|gt|ge, value?} | {rule: in_selection, name (an earlier selection)}]} (a part meets every rule); or remove: true. A query is worked out again each time it is used; model studies use one with multiphysics.model.set selection. One undo step."),
+    CommandSpec::new("multiphysics.acoustics.create", "New Acoustic Study of the Model", crate::checked!("multiphysics.acoustics.create", acoustics::create))
+        .doc_only().icon("new").contract(&TypedContract::<AcousticCreate>::new()).output(output_schema_for::<ModelReply>)
+        .params("name; analysis?: external (default: sound around the bodies, with margin_mm of air, default 100) | internal (inside them, an enclosure); bodies? (names; empty: all) or selection?; cell_mm? (cubic cells; default the longest side over 64, within 64³ cells). A study of the loaded model whose companion case is acoustic_fdtd3d (sound in air, 3-D FDTD); add sources and microphones next. In one undo step."),
+    CommandSpec::new("multiphysics.acoustics.set", "Change Acoustic Study", crate::checked!("multiphysics.acoustics.set", acoustics::set))
+        .doc_only().icon("settings").contract(&TypedContract::<AcousticSet>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision; any of sound_speed_m_per_s (343), density_kg_per_m3 (1.204), duration_s (0.05, at most 10), analysis_start_s (levels and spectra from then on), wall_absorption (0 rigid to 0.99), body_absorption ({body: 0 to 0.99}, replaces), rigid_sides (of left, right, bottom, top, front, back; replaces; the others let sound out), map_frequencies_hz (at most 4; empty: the sources' tone and pulse frequencies), margin_mm, cell_mm (0: automatic). Builds the case again, in one undo step."),
+    CommandSpec::new("multiphysics.acoustics.source", "Sound Source", crate::checked!("multiphysics.acoustics.source", acoustics::source))
+        .doc_only().icon("settings").contract(&TypedContract::<AcousticSourceInput>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision, name; point_mm [x,y,z] (needed for a new one); level_db (free-field level 1 m away, default 90); signal: {kind: tone, frequency_hz} (default 1 kHz) | {kind: noise, low_hz, high_hz, seed?} | {kind: pulse, frequency_hz} (level is its peak; rings the model's resonances) | {kind: sweep, from_hz, to_hz}; delay_s?; or remove: true. At most 8. In one undo step."),
+    CommandSpec::new("multiphysics.acoustics.microphone", "Microphone", crate::checked!("multiphysics.acoustics.microphone", acoustics::microphone))
+        .doc_only().icon("settings").contract(&TypedContract::<AcousticMicrophoneInput>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision, name, point_mm [x,y,z] in the design (adds or moves it); or remove: true. At most 32; each records the pressure at its point at every step. In one undo step."),
+    CommandSpec::new("multiphysics.acoustics.result", "Acoustic Result", crate::checked!("multiphysics.acoustics.result", acoustics::result))
+        .doc_only().noundo().icon("inspect").contract(&TypedContract::<AcousticResultInput>::new()).output(output_schema_for::<AcousticResultReply>)
+        .params("id, run_id? (default the latest). Per microphone: rms and peak pressure, SPL, dB(A), a spectrum, third-octave bands and the strongest peaks with bandwidth and Q (after a pulse or sweep these are resonances); the loudest points of the field (design mm) away from the sources and at each map frequency; the frequency the grid resolves up to. The level maps are the run's acoustics.vti and acoustics_bands.vti for cut and surface plots."),
+    CommandSpec::new("multiphysics.acoustics.wav", "Save Microphone as WAV", crate::checked!("multiphysics.acoustics.wav", acoustics::wav))
+        .doc_only().noundo().icon("export").contract(&TypedContract::<AcousticWavInput>::new()).output(output_schema_for::<AcousticWavReply>)
+        .params("id, run_id? (default the latest), microphone, path (a new .wav file); full_scale_pa? (default: the loudest sample at 90 %; give one value for several microphones to compare them by ear). Mono 16-bit PCM at the run's sample rate."),
     CommandSpec::new("multiphysics.model.create", "New Study of the Model", crate::checked!("multiphysics.model.create", model::create))
         .doc_only().icon("new").contract(&TypedContract::<ModelCreate>::new()).output(output_schema_for::<ModelReply>)
         .params("name; template? (a 3-D flow template whose fluid and solver settings it starts from, default flow-channel); analysis?: internal (fluid inside the bodies; the domain is their box and its faces are walls) | external (around them, with margin_mm); bodies? (names; default every body) or selection? (a part selection, worked out again at every build); margin_mm?; cell_mm? (default from the bodies); flow?: {kinematic_viscosity_m2_per_s, density_kg_per_m3, end_time_s, converge_tolerance?} (default air, 1.5e-5 m²/s and 1.2 kg/m³, for 2 s, stopping once the goals settle to 0.1 %; the time step follows from the smallest cell, the inflow speed and the viscosity). Builds the case from the design's bodies in one undo step; nothing runs."),

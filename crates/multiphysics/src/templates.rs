@@ -4,6 +4,7 @@ use crate::{Error, Result, Template, parse_json, profile_for_solver, validate_ca
 
 const SOURCES: &[(&str, &str, &str)] = &[
     ("acoustic-kspace2d", "Acoustics · 2D k-space", include_str!("../data/templates/acoustic-kspace2d.json")),
+    ("acoustic-room", "Acoustics · 3D sound around bodies (FDTD)", include_str!("../data/templates/acoustic-room.json")),
     ("bar-modes", "Structures · axial bar modes", include_str!("../data/templates/bar-modes.json")),
     ("battery-discharge", "Battery · SPMe cell 1C discharge and rest", include_str!("../data/templates/battery-discharge.json")),
     ("battery-pack", "Battery · four-cell series pack cycle", include_str!("../data/templates/battery-pack.json")),

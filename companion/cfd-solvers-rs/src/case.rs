@@ -15,6 +15,7 @@ use crate::{
 };
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
+pub mod acoustic3d;
 mod bodies;
 pub mod conjugate;
 mod cut_cells;
@@ -366,6 +367,7 @@ pub enum Case {
     PowerNetwork(PowerNetworkCase),
     MultiphaseBox(MultiphaseBoxCase),
     SprayInjection(SprayInjectionCase),
+    AcousticFdtd3d(acoustic3d::AcousticFdtd3dCase),
     AcousticKspace2d {
         #[serde(default)]
         config: KSpace2DConfig,
@@ -530,6 +532,7 @@ impl Case {
             Self::PowerNetwork(..) => "power_network",
             Self::MultiphaseBox(..) => "multiphase_box",
             Self::SprayInjection(..) => "spray_injection",
+            Self::AcousticFdtd3d(..) => "acoustic_fdtd3d",
         }
     }
     pub fn run(&self, out: &Path) -> Result<RunManifest> {
@@ -581,6 +584,7 @@ impl Case {
                 "turning_parts_v1".into(),
                 "multigrid_pressure_v1".into(),
                 "internal_fan_swirl_v1".into(),
+                "acoustic_fdtd3d_v1".into(),
                 #[cfg(feature = "gpu")]
                 "gpu_lattice_flow_v1".into(),
                 #[cfg(feature = "gpu")]
@@ -652,6 +656,7 @@ impl Case {
             Self::PowerNetwork(c) => c.run(out, &mut m)?,
             Self::MultiphaseBox(c) => c.run(out, &mut m)?,
             Self::SprayInjection(c) => c.run(out, &mut m)?,
+            Self::AcousticFdtd3d(c) => c.run(out, &mut m)?,
             Self::Poisson1d {
                 elements,
                 length,
@@ -1184,7 +1189,7 @@ pub(crate) fn write_field(
     m.files.push(file.into());
     Ok(())
 }
-pub const SOLVERS: [&str; 45] = [
+pub const SOLVERS: [&str; 46] = [
     "poly_scalar_transport3d",
     "collocated_flow3d",
     "solid_heat3d",
@@ -1230,4 +1235,5 @@ pub const SOLVERS: [&str; 45] = [
     "power_network",
     "multiphase_box",
     "spray_injection",
+    "acoustic_fdtd3d",
 ];

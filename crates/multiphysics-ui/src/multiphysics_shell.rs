@@ -774,6 +774,10 @@ pub(super) fn result_file_label(name: &str) -> String {
         "thermal_components.csv" => "multiphysics.result_file_components",
         "fan_operating_point.csv" => "multiphysics.result_file_fan_point",
         "flow.pvd" => "multiphysics.result_file_frames",
+        "acoustics.vti" => "multiphysics.result_file_sound_levels",
+        "acoustics_bands.vti" => "multiphysics.result_file_sound_bands",
+        "microphones.csv" => "multiphysics.result_file_microphones",
+        "acoustics_report.json" => "multiphysics.result_file_sound_report",
         _ => {
             if let Some(step) = name.strip_prefix("flow_").and_then(|rest| rest.strip_suffix(".vtu")).and_then(|step| step.parse::<u64>().ok()) {
                 return solidcraft_ui_text::format("multiphysics.result_file_flow_step", &[("step", &step.to_string())]);
@@ -1622,7 +1626,7 @@ pub(super) fn tree(app: &mut SolveApp, state: &mut State, studies: &[Study], ui:
                         .iter()
                         .enumerate()
                         .filter(|(_, artifact)| match folder {
-                            Node::CutPlots => artifact.name.ends_with(".vtu"),
+                            Node::CutPlots => solidcraft_engine::multiphysics::vtk::is_field_file(&artifact.name),
                             Node::XyPlots => artifact.name.ends_with(".csv"),
                             Node::Animation => artifact.name.ends_with(".pvd"),
                             _ => false,
@@ -2037,6 +2041,15 @@ fn feature(
         super::model_ui::heat_panel(app, state, study, ui);
         return;
     }
+    // An acoustic study: its sources and microphones, and what its run heard.
+    if super::acoustics_ui::acoustics(study).is_some() && node == Node::Sources {
+        super::acoustics_ui::setup_panel(app, state, study, ui);
+        return;
+    }
+    if super::acoustics_ui::acoustics(study).is_some() && node == Node::PointParams {
+        super::acoustics_ui::results_panel(app, state, study, ui);
+        return;
+    }
     if study.model.is_some() && node == Node::Parts {
         super::parts_ui::panel(app, state, study, ui);
         return;
@@ -2175,6 +2188,7 @@ pub(super) fn graphics(app: &mut SolveApp, state: &mut State, study: Option<&Stu
                 && study.model.is_some()
             {
                 super::model_ui::overlay(app, state, study, ui, rect);
+                super::acoustics_ui::overlay(app, state, study, ui, rect);
                 // A flow tool open in the property panel draws its lines on this model.
                 #[cfg(not(target_arch = "wasm32"))]
                 if state.view.model_flow_docked && matches!(current(state), Node::Trajectories | Node::Particles | Node::Isosurfaces) {

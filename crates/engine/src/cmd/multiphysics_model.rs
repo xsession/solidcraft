@@ -142,7 +142,7 @@ fn input(session: &Session, link: &ModelLink) -> Result<ModelInput> {
 }
 
 /// Build `link`'s case for the study and store both in one revision; reply with what it gave.
-fn commit(session: &mut Session, id: &str, expected_revision: u64, mut link: ModelLink) -> Result<Value> {
+pub(super) fn commit(session: &mut Session, id: &str, expected_revision: u64, mut link: ModelLink) -> Result<Value> {
     let study = selected(session, id)?;
     let input = input(session, &link)?;
     let built = model::build(&study.case, &link, &input).map_err(|e| bad("", e.to_string()))?;
@@ -168,7 +168,7 @@ fn commit(session: &mut Session, id: &str, expected_revision: u64, mut link: Mod
     })
 }
 
-fn linked(session: &Session, id: &str) -> Result<(solidcraft_multiphysics::Study, ModelLink)> {
+pub(super) fn linked(session: &Session, id: &str) -> Result<(solidcraft_multiphysics::Study, ModelLink)> {
     let study = selected(session, id)?;
     let link = study.model.clone().ok_or_else(|| bad("id", "this study is not a study of the loaded model"))?;
     Ok((study, link))
@@ -1143,7 +1143,7 @@ pub(super) fn climate_result(session: &mut Session, params: &Value) -> Result<Va
 }
 
 /// The design point at a built study's domain origin, mm: the domain's low corner.
-fn case_origin_mm(session: &Session, study: &solidcraft_multiphysics::Study) -> Result<[f64; 3]> {
+pub(super) fn case_origin_mm(session: &Session, study: &solidcraft_multiphysics::Study) -> Result<[f64; 3]> {
     let link = study.model.as_ref().ok_or_else(|| bad("id", "not a study of the model"))?;
     let (domain, _) = marks(session, link)?;
     Ok(domain.map_or([0.0; 3], |[low, _]| low))

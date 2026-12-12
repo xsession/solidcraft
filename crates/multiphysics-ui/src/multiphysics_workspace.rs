@@ -13,6 +13,8 @@ use solidcraft_theme::Tokens;
 use crate::SolveApp;
 use crate::ui_kit::{BackingTooltipExt as _, Container, Edge, LayoutMode, Surface};
 
+#[path = "multiphysics_acoustics_ui.rs"]
+mod acoustics_ui;
 #[path = "multiphysics_model_ui.rs"]
 mod model_ui;
 #[cfg(not(target_arch = "wasm32"))]
@@ -396,6 +398,8 @@ pub struct State {
     cad_origin: BTreeMap<String, [f64; 3]>,
     /// A study of the loaded model: its status, last build and the condition being added.
     model_ui: model_ui::ModelUi,
+    /// An acoustic study of the model: the source or microphone being placed and the last result.
+    acoustics_ui: acoustics_ui::AcousticsUi,
     /// A study of the model's Parts folder: its component table and the picked part selection.
     parts_ui: parts_ui::PartsUi,
 }
@@ -1894,7 +1898,7 @@ fn start_inspection(app: &SolveApp, state: &mut State, study: &str, run: &str, a
             Err(String::new())
         } else {
             scratch.execute("multiphysics.result.inspect", &params).map_err(|error| error.to_string()).map(|metadata| {
-                let spatial = if source_artifact.ends_with(".vtu") && !worker_cancelled.load(Ordering::Acquire) {
+                let spatial = if solidcraft_engine::multiphysics::vtk::is_field_file(&source_artifact) && !worker_cancelled.load(Ordering::Acquire) {
                     Some((|| {
                         let run = source.study(&source_study).and_then(|study| study.runs.iter().find(|run| run.id == source_run));
                         let text = run
@@ -3071,7 +3075,7 @@ fn results_artifacts(
         | Node::Isosurfaces
         | Node::SurfacePlots
         | Node::SurfaceParams
-        | Node::ResultsMesh => name.ends_with(".vtu"),
+        | Node::ResultsMesh => solidcraft_engine::multiphysics::vtk::is_field_file(name),
         Node::XyPlots => name.ends_with(".csv"),
         Node::Results => true,
         _ => false,

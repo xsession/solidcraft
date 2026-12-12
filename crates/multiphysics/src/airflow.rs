@@ -162,6 +162,8 @@ pub const GPU_FACES: Requirement = Requirement { capability: "gpu_lattice_faces_
 pub const GPU_LOCAL_MESH: Requirement = Requirement { capability: "gpu_lattice_local_mesh_v1", versions: &["0.19.0"] };
 /// Air no open side of the domain reaches is filled (`mesh.open_sides`).
 pub const CLOSED_AIR_FILL: Requirement = Requirement { capability: "closed_air_fill_v1", versions: &["0.19.0"] };
+/// Sound in three dimensions around and inside the model's bodies (`acoustic_fdtd3d`).
+pub const ACOUSTIC_FDTD3D: Requirement = Requirement { capability: "acoustic_fdtd3d_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
     capability: "goals_v2",
     versions: &["0.8.0", "0.9.0", "0.10.0", "0.11.0", "0.12.0", "0.13.0", "0.14.0", "0.15.0", "0.16.0", "0.17.0", "0.18.0", "0.19.0"],
@@ -223,6 +225,10 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     let mut out = vec![];
     if case.get("solver").and_then(Value::as_str).is_some_and(|solver| DOMAIN_SOLVERS.contains(&solver)) {
         out.push(DOMAIN_CASES);
+    }
+    if crate::acoustics::is_acoustic(case) {
+        out.push(ACOUSTIC_FDTD3D);
+        return out;
     }
     if nonempty_array(case, "obstacles") {
         out.push(GRID_OBSTACLES);
@@ -1093,7 +1099,10 @@ fn validate_bodies(case: &Value, value: &Value) -> Result<()> {
     if array.is_empty() {
         return Ok(());
     }
-    flow_solver(case, "surface bodies")?;
+    // The acoustic solver reflects sound off the same closed surfaces.
+    if !crate::acoustics::is_acoustic(case) {
+        flow_solver(case, "surface bodies")?;
+    }
     let obstacles = case.get("obstacles").and_then(Value::as_array).map_or(0, Vec::len);
     if array.len() + obstacles > 128 {
         return Err(Error::Limit("obstacles and surface bodies exceed 128".into()));

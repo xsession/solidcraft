@@ -1278,3 +1278,47 @@ fn a_climate_year_is_set_up_split_into_studies_and_added_up() {
     assert!(deposits.lines().nth(1).unwrap().starts_with("2.000,2.000,2.000,Duct,"), "{deposits}");
     let _ = std::fs::remove_dir_all(&folder);
 }
+
+#[test]
+fn an_acoustic_study_places_sources_and_microphones_around_the_model() {
+    let mut s = duct_session();
+    let reply = s.execute("multiphysics.acoustics.create", &json!({"name":"Duct noise","margin_mm":40.0})).unwrap();
+    let id = reply["study"]["id"].as_str().unwrap().to_string();
+    let case = &reply["study"]["case"];
+    assert_eq!(case["solver"], "acoustic_fdtd3d", "{reply}");
+    // 180 × 120 × 120 mm of air: 64 cells along x, within 64³.
+    assert_eq!(case["dimensions"][0], 64, "{reply}");
+    assert_eq!(case["bodies"][0]["name"], "Duct", "{reply}");
+    let revision = |s: &Session| s.doc.multiphysics.study(&id).unwrap().revision;
+    let r = revision(&s);
+    let reply = s
+        .execute(
+            "multiphysics.acoustics.source",
+            &json!({"id":id,"expected_revision":r,"name":"fan","point_mm":[-20.0,20.0,20.0],"signal":{"kind":"tone","frequency_hz":2000.0}}),
+        )
+        .unwrap();
+    // Points in metres from the domain's low corner (-40, -40, -40) mm.
+    assert_eq!(reply["study"]["case"]["sources"][0]["position_m"], json!([0.02, 0.06, 0.06]), "{reply}");
+    assert_eq!(reply["study"]["case"]["map_frequencies_hz"], json!([2000.0]), "{reply}");
+    let r = revision(&s);
+    s.execute("multiphysics.acoustics.microphone", &json!({"id":id,"expected_revision":r,"name":"exit","point_mm":[120.0,20.0,20.0]})).unwrap();
+    let r = revision(&s);
+    let reply = s.execute("multiphysics.acoustics.set", &json!({"id":id,"expected_revision":r,"duration_s":0.02,"wall_absorption":0.2})).unwrap();
+    assert_eq!(reply["study"]["model"]["acoustics"]["microphones"][0]["name"], "exit", "{reply}");
+    assert_eq!(reply["study"]["case"]["duration_s"], 0.02, "{reply}");
+    // Refusals: a stale revision, an unknown name, a point outside the air, no run yet.
+    let r = revision(&s);
+    assert!(s.execute("multiphysics.acoustics.microphone", &json!({"id":id,"expected_revision":r - 1,"name":"b","point_mm":[0,0,0]})).is_err());
+    assert!(s.execute("multiphysics.acoustics.microphone", &json!({"id":id,"expected_revision":r,"name":"nope","remove":true})).is_err());
+    assert!(s.execute("multiphysics.acoustics.set", &json!({"id":id,"expected_revision":r,"wall_absorption":1.5})).is_err());
+    assert!(s.execute("multiphysics.acoustics.result", &json!({"id":id})).is_err());
+    assert!(s.execute("multiphysics.acoustics.wav", &json!({"id":id,"microphone":"exit","path":"exit.wav"})).is_err());
+    let r = revision(&s);
+    s.execute("multiphysics.acoustics.microphone", &json!({"id":id,"expected_revision":r,"name":"exit","remove":true})).unwrap();
+    assert!(s.doc.multiphysics.study(&id).unwrap().model.as_ref().unwrap().acoustics.as_ref().unwrap().microphones.is_empty());
+    // A flow study of the model is not an acoustic one.
+    let flow = s.execute("multiphysics.model.create", &json!({"name":"Duct flow","cell_mm":4.0})).unwrap()["study"]["id"].as_str().unwrap().to_string();
+    let r = s.doc.multiphysics.study(&flow).unwrap().revision;
+    let why = s.execute("multiphysics.acoustics.source", &json!({"id":flow,"expected_revision":r,"name":"x","point_mm":[0,0,0]})).unwrap_err().to_string();
+    assert!(why.contains("not an acoustic study"), "{why}");
+}

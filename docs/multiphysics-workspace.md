@@ -103,7 +103,7 @@ Mesh exposes actual case discretization settings. Coupling explains the unavaila
 The structural check covers bounded inputs; the numerical companion checks its full case schema and prerequisites at execution.
 An empty structural error list is not numerical or physical qualification.
 
-The catalogue contains 34 design profiles. The 56 templates cover 45 bounded case types in the Rust port,
+The catalogue contains 34 design profiles. The 57 templates cover 46 bounded case types in the Rust port,
 for all 34 profiles. The Wizard filters templates by analysis type, and **Use template** in the
 template list opens the Wizard on its summary.
 Catalogue presence is separate from executable support. Cases use generated or explicit numerical representations.
@@ -804,6 +804,36 @@ fluid volume* runs the check again. It is redone on its own whenever the draft c
   flowing air, open it to the rest of the fluid instead.
 - The panel also warns about parts that overlap an earlier part, and about surface bodies too
   thin to enclose any cell centre, which the solver leaves out.
+
+## Acoustics (cfd-solvers-rs 0.19.0)
+
+An acoustic study hears the loaded model. `multiphysics.acoustics.create` makes one around the
+bodies (with `margin_mm` of air) or inside them. The grid is cubic, by default the longest side
+over 64 cells, and never more than 64³ cells. The run solves linear sound in air on that grid,
+time step by time step (`acoustic_fdtd3d_v1`). The bodies' faces reflect sound, losing the
+fraction set as their wall absorption. The domain's sides let sound out, unless they are listed
+as rigid, such as a floor.
+
+- **Sound sources** (Input data → *Sources*): pick a point on the model or type one, give a
+  level at one metre in free field and a signal: a tone, band noise, a single pulse, or a
+  sweep from the command. The panel lists what is placed, and the view marks each source and
+  microphone over the model.
+- **Microphones**: placed the same way, up to 32. Each records the pressure through the run.
+- **What the run heard** (Results → *Point Parameters*): each microphone's level, A-weighted
+  level and peak. For the chosen microphone it shows the spectrum (Welch, Hann windows) with
+  its third-octave bands, and the spectral peaks with their −3 dB bandwidth and Q. A sharp
+  peak (high Q) is a resonance, such as the air inside a casing ringing. The panel also lists
+  the loudest places in the air, overall and at each map frequency. *Save WAV* writes a
+  microphone's sound as a mono 16-bit WAV file (`multiphysics.acoustics.wav`). Give several
+  microphones the same `full_scale_pa` to compare their loudness by ear.
+- **Heat maps**: `acoustics.vti` holds the sound level (`spl_db`), peak pressure and dominant
+  frequency in every air cell. `acoustics_bands.vti` holds the level at each map frequency, by
+  default the tones' and pulses' frequencies. Cut Plots and Surface Plots draw them over the
+  model like any field.
+
+The results are valid up to about c / (10 · cell); the report and the panel say the limit.
+Higher frequencies need smaller cells, which means a smaller domain. Mechanical vibration of the
+walls themselves is not modelled: the walls stay still and only reflect or absorb.
 
 ## Results mesh
 

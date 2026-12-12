@@ -1256,3 +1256,148 @@ pub struct PartsGhostReply {
     /// The parts drawn see-through now, in the design's order.
     pub ghosted: Vec<String>,
 }
+
+// ---------------------------------------------------------------- acoustics of the loaded model
+
+fn acoustic_margin() -> f64 {
+    100.0
+}
+
+fn external() -> solidcraft_multiphysics::model::Analysis {
+    solidcraft_multiphysics::model::Analysis::External
+}
+
+/// `multiphysics.acoustics.create`: an acoustic study of the loaded model.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcousticCreate {
+    pub name: String,
+    /// Around the bodies (default, with `margin_mm` of air) or inside them (an enclosure).
+    #[serde(default = "external")]
+    pub analysis: solidcraft_multiphysics::model::Analysis,
+    /// Bodies of the design; empty or absent means every body.
+    #[serde(default)]
+    pub bodies: Vec<String>,
+    /// A part selection whose bodies the study uses; not with `bodies`.
+    #[serde(default)]
+    pub selection: Option<String>,
+    /// Air around the bodies on every side, mm (default 100).
+    #[serde(default = "acoustic_margin")]
+    pub margin_mm: f64,
+    /// The side of a cubic cell, mm; absent: the longest side over 64, within 64³ cells.
+    #[serde(default)]
+    pub cell_mm: Option<f64>,
+}
+
+/// `multiphysics.acoustics.set`: the air, the run and the walls of an acoustic study.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcousticSet {
+    pub id: String,
+    pub expected_revision: u64,
+    #[serde(default)]
+    pub sound_speed_m_per_s: Option<f64>,
+    #[serde(default)]
+    pub density_kg_per_m3: Option<f64>,
+    #[serde(default)]
+    pub duration_s: Option<f64>,
+    #[serde(default)]
+    pub analysis_start_s: Option<f64>,
+    /// The fraction of sound energy the bodies' walls absorb, 0 (rigid) to 0.99.
+    #[serde(default)]
+    pub wall_absorption: Option<f64>,
+    /// Absorption of single bodies by name (replaces the list); 0 to 0.99 each.
+    #[serde(default)]
+    pub body_absorption: Option<std::collections::BTreeMap<String, f64>>,
+    /// Sides of the domain that are rigid walls (replaces the list): left, right, bottom, top,
+    /// front, back.
+    #[serde(default)]
+    pub rigid_sides: Option<Vec<String>>,
+    /// Frequencies the level maps are made at (replaces the list; empty: the sources' own).
+    #[serde(default)]
+    pub map_frequencies_hz: Option<Vec<f64>>,
+    #[serde(default)]
+    pub margin_mm: Option<f64>,
+    /// The cell size, mm (0: automatic).
+    #[serde(default)]
+    pub cell_mm: Option<f64>,
+}
+
+/// `multiphysics.acoustics.source`: add, change or remove a sound source.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcousticSourceInput {
+    pub id: String,
+    pub expected_revision: u64,
+    pub name: String,
+    /// Where it is in the design, mm (needed for a new source).
+    #[serde(default)]
+    pub point_mm: Option<[f64; 3]>,
+    /// Sound pressure level one metre away in free field, dB (default 90 for a new source).
+    #[serde(default)]
+    pub level_db: Option<f64>,
+    /// Default for a new source: a 1 kHz tone.
+    #[serde(default)]
+    pub signal: Option<solidcraft_multiphysics::acoustics::SoundSignal>,
+    #[serde(default)]
+    pub delay_s: Option<f64>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.acoustics.microphone`: add, move or remove a microphone.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcousticMicrophoneInput {
+    pub id: String,
+    pub expected_revision: u64,
+    pub name: String,
+    /// Where it is in the design, mm (needed unless removing).
+    #[serde(default)]
+    pub point_mm: Option<[f64; 3]>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.acoustics.result`: what an acoustic run found.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcousticResultInput {
+    pub id: String,
+    /// A kept run of the study; absent: its latest.
+    #[serde(default)]
+    pub run_id: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct AcousticResultReply {
+    pub id: String,
+    pub run_id: String,
+    /// The design point at the domain's low corner, mm.
+    pub origin_mm: [f64; 3],
+    pub result: solidcraft_multiphysics::acoustics::AcousticResult,
+}
+
+/// `multiphysics.acoustics.wav`: a microphone's sound as a WAV file.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AcousticWavInput {
+    pub id: String,
+    #[serde(default)]
+    pub run_id: Option<String>,
+    pub microphone: String,
+    /// The new file's path.
+    pub path: String,
+    /// The pressure at full scale, Pa; absent: the loudest sample at 90 % of full scale. Give
+    /// the same value for several microphones to compare their loudness by ear.
+    #[serde(default)]
+    pub full_scale_pa: Option<f64>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct AcousticWavReply {
+    pub file: String,
+    pub samples: usize,
+    pub sample_rate_hz: f64,
+    pub full_scale_pa: f64,
+}

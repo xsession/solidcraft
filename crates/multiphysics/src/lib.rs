@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use sha2::{Digest, Sha256};
 
+pub mod acoustics;
 pub mod adapt;
 pub mod airflow;
 pub mod authoring;
@@ -539,8 +540,10 @@ pub fn validate_case(case: &Value) -> Result<()> {
             _ => {}
         }
     }
-    if cell_bound > MAX_CELLS {
-        return Err(Error::Limit(format!("generated mesh exceeds {MAX_CELLS} cells/nodes")));
+    // An acoustic grid of the model holds up to 64³ cells; its run length is checked when built.
+    let cell_limit = if acoustics::is_acoustic(case) { acoustics::MAX_CELLS } else { MAX_CELLS };
+    if cell_bound > cell_limit {
+        return Err(Error::Limit(format!("generated mesh exceeds {cell_limit} cells/nodes")));
     }
     if cell_bound.checked_mul(step_bound).is_none_or(|work| work > MAX_WORK) {
         return Err(Error::Limit(format!("mesh times step count exceeds {MAX_WORK}")));
@@ -600,7 +603,7 @@ pub fn profile_for_solver(solver: &str) -> Option<&'static str> {
         "rf_tem" => "si-pi-emc",
         "optics_sequential" => "optical-rays",
         "chemistry_batch" => "chemical-reactors",
-        "acoustic_kspace2d" => "acoustic-kspace2d",
+        "acoustic_kspace2d" | "acoustic_fdtd3d" => "acoustic-kspace2d",
         "spice_circuit" => "spice-circuit",
         "tcad_diode1d" => "tcad-devices",
         "battery_cell" => "battery-cell-pack",

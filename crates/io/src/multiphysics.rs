@@ -15,6 +15,17 @@ pub fn write_case(path: &Path, study: &Study) -> Result<()> {
     }
     safe_write::create_atomic(path, &serde_json::to_vec_pretty(&study.case).map_err(invalid)?).map_err(invalid)
 }
+/// A microphone's sound as a WAV file (`solidcraft_multiphysics::acoustics::wav` makes the bytes).
+pub fn write_wav(path: &Path, bytes: &[u8]) -> Result<()> {
+    crate::vfs::check(&path.to_string_lossy()).map_err(invalid)?;
+    if path.as_os_str().is_empty() {
+        return Err(invalid("Choose a WAV filename"));
+    }
+    if bytes.len() < 44 || !bytes.starts_with(b"RIFF") {
+        return Err(invalid("not WAV data"));
+    }
+    safe_write::create_atomic(path, bytes).map_err(invalid)
+}
 /// A module of a component's setup as a new file of its own (`solidcraft-multiphysics-module/1`).
 pub fn write_module(path: &Path, module: &solidcraft_multiphysics::modules::Module) -> Result<()> {
     crate::vfs::check(&path.to_string_lossy()).map_err(invalid)?;
