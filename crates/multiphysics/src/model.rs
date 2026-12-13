@@ -515,6 +515,9 @@ pub struct ModelLink {
     /// Light sources, receivers, detector planes and surfaces of an optical study (`optics`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub optics: Option<crate::optics::ModelOptics>,
+    /// Materials, supports, forces and measuring points of a vibration study (`vibration`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vibration: Option<crate::vibration::ModelVibration>,
     /// The digest of the model input the case was last built from. Another digest now means
     /// the design changed since, and the case must be built again before a run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -779,6 +782,9 @@ impl ModelLink {
         }
         if let Some(optics) = &self.optics {
             optics.validate()?;
+        }
+        if let Some(vibration) = &self.vibration {
+            vibration.validate()?;
         }
         if !(self.margin_mm.is_finite() && (0.0..=1e6).contains(&self.margin_mm)) {
             return Err(Error::Invalid("the margin must be 0 to 1e6 mm".into()));
@@ -1421,6 +1427,9 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
     }
     if crate::optics::is_optical(base) {
         return crate::optics::build(base, link, input);
+    }
+    if crate::vibration::is_vibration(base) {
+        return crate::vibration::build(base, link, input);
     }
     link.validate()?;
     // The digest is of the link as stored; the case is built from it with its condition applied.

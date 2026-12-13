@@ -375,6 +375,9 @@ fn surface(app: &SolveApp, id: &str, grid: &BoxGrid, origin: [f64; 3], key: (usi
         surface.too_many = true;
         return surface;
     }
+    // A vibration run's cells fill the bodies themselves, so its values lie behind each face.
+    let inside = app.session.doc.multiphysics.study(id).and_then(|s| s.model.as_ref()).is_some_and(|m| m.vibration.is_some());
+    let side = if inside { -1.0 } else { 1.0 };
     let bins = Bins::new(grid);
     let step_mm = smallest_cell(grid) * 1000.0;
     for mesh in &meshes {
@@ -388,7 +391,7 @@ fn surface(app: &SolveApp, id: &str, grid: &BoxGrid, origin: [f64; 3], key: (usi
             }
             let normal = n.map(|c| c / length);
             let centre = [0, 1, 2].map(|a| (p[0][a] + p[1][a] + p[2][a]) / 3.0);
-            match step_mm.is_finite().then(|| cell_beside(&bins, origin, centre, normal, step_mm)).flatten() {
+            match step_mm.is_finite().then(|| cell_beside(&bins, origin, centre, normal.map(|c| c * side), step_mm)).flatten() {
                 Some(cell) => surface.wet.push(((p, normal), cell)),
                 None => surface.dry.push((p, normal)),
             }

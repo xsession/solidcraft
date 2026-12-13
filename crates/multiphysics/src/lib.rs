@@ -43,6 +43,7 @@ pub mod setup_check;
 pub mod sizing;
 mod templates;
 pub mod variants;
+pub mod vibration;
 pub mod vtk;
 pub mod wizard;
 pub mod zoom;
@@ -613,7 +614,7 @@ pub fn profile_for_solver(solver: &str) -> Option<&'static str> {
         "edge_cavity3d" => "rf-fem",
         "pdn_ir_drop" => "si-pi-emc",
         "galvanic_corrosion" => "electrochem-corrosion",
-        "elasticity2d" | "bar_modes1d" => "structural-fem",
+        "elasticity2d" | "bar_modes1d" | "structural_modal3d" => "structural-fem",
         "j2_uniaxial" => "nonlinear-mechanics",
         "phase_field_fracture1d" => "peridynamics-fracture",
         "cosserat_cantilever" => "cosserat-rods",

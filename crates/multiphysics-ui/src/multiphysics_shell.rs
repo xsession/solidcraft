@@ -781,6 +781,9 @@ pub(super) fn result_file_label(name: &str) -> String {
         "optics_report.json" => "multiphysics.result_file_light_report",
         "detectors.json" => "multiphysics.result_file_light_maps",
         "ray_paths.json" => "multiphysics.result_file_light_rays",
+        "modal_report.json" => "multiphysics.result_file_modal_report",
+        "modes.vti" => "multiphysics.result_file_mode_shapes",
+        "frf.json" => "multiphysics.result_file_vibration_response",
         _ => {
             if let Some(step) = name.strip_prefix("flow_").and_then(|rest| rest.strip_suffix(".vtu")).and_then(|step| step.parse::<u64>().ok()) {
                 return solidcraft_ui_text::format("multiphysics.result_file_flow_step", &[("step", &step.to_string())]);
@@ -2063,6 +2066,15 @@ fn feature(
         super::optics_ui::results_panel(app, state, study, ui);
         return;
     }
+    // A vibration study: its materials, supports, forces and measuring points, and its resonances.
+    if super::vibration_ui::vibration(study).is_some() && node == Node::Sources {
+        super::vibration_ui::setup_panel(app, state, study, ui);
+        return;
+    }
+    if super::vibration_ui::vibration(study).is_some() && node == Node::PointParams {
+        super::vibration_ui::results_panel(app, state, study, ui);
+        return;
+    }
     if study.model.is_some() && node == Node::Parts {
         super::parts_ui::panel(app, state, study, ui);
         return;
@@ -2203,6 +2215,7 @@ pub(super) fn graphics(app: &mut SolveApp, state: &mut State, study: Option<&Stu
                 super::model_ui::overlay(app, state, study, ui, rect);
                 super::acoustics_ui::overlay(app, state, study, ui, rect);
                 super::optics_ui::overlay(app, state, study, ui, rect);
+                super::vibration_ui::overlay(app, state, study, ui, rect);
                 // A flow tool open in the property panel draws its lines on this model.
                 #[cfg(not(target_arch = "wasm32"))]
                 if state.view.model_flow_docked && matches!(current(state), Node::Trajectories | Node::Particles | Node::Isosurfaces) {

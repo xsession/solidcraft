@@ -26,6 +26,8 @@ mod on_model;
 mod parts_ui;
 #[path = "multiphysics_shell.rs"]
 mod shell;
+#[path = "multiphysics_vibration_ui.rs"]
+mod vibration_ui;
 
 pub use solidcraft_ui_egui::multiphysics_workspace::{active, can_enter, switch, workspace_name};
 const MAX_TABLE_ROWS: usize = 2048;
@@ -404,6 +406,8 @@ pub struct State {
     acoustics_ui: acoustics_ui::AcousticsUi,
     /// An optical study of the model: the item being placed, the last result and what to draw.
     optics_ui: optics_ui::OpticsUi,
+    /// A vibration study of the model: the item being placed, the last result and the mode shown.
+    vibration_ui: vibration_ui::VibrationUi,
     /// A study of the model's Parts folder: its component table and the picked part selection.
     parts_ui: parts_ui::PartsUi,
 }

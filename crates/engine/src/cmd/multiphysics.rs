@@ -16,6 +16,8 @@ mod model;
 mod optics;
 #[path = "multiphysics_parts.rs"]
 mod parts;
+#[path = "multiphysics_vibration.rs"]
+mod vibration;
 
 pub static COMMANDS: &[CommandSpec] = &[
  CommandSpec::new("multiphysics.case.feature.prepare", "Prepare Multiphysics Feature", crate::checked!("multiphysics.case.feature.prepare", prepare_feature))
@@ -35,7 +37,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("mesh: bounded indexed triangle surface. Reports index connectivity only; does not establish watertight geometry or solver readiness."),
     CommandSpec::new("multiphysics.catalog", "Multiphysics Catalogue", crate::checked!("multiphysics.catalog", catalog))
         .doc_only().noundo().icon("list").contract(&TypedContract::<Empty>::new()).output(output_schema_for::<CatalogReply>)
-        .params("No parameters. Original 34-profile inventory, 58 bounded Rust case templates and separate host status. Inventory is not execution qualification."),
+        .params("No parameters. Original 34-profile inventory, 59 bounded Rust case templates and separate host status. Inventory is not execution qualification."),
     CommandSpec::new("multiphysics.study.list", "List Multiphysics Studies", crate::checked!("multiphysics.study.list", list))
         .doc_only().noundo().icon("list").contract(&TypedContract::<Empty>::new()).output(output_schema_for::<ProjectReply>)
         .params("No parameters. Document-owned study and run summaries with case hashes; case payloads, manifests and artifact bytes are omitted."),
@@ -195,6 +197,27 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("multiphysics.optics.result", "Optical Result", crate::checked!("multiphysics.optics.result", optics::result))
         .doc_only().noundo().icon("inspect").contract(&TypedContract::<OpticsResultInput>::new()).output(output_schema_for::<OpticsResultReply>)
         .params("id, run_id? (default the latest), maps? (the detector grids), rays? (the sample rays, design mm). Emitted, escaped and lost power; power absorbed per body (its heat); per receiver the power from each source, crosstalk, clear-path power and whether a test object blocks it; per detector plane peak, mean and minimum irradiance (and lux), uniformity and centroid; the far-field intensity (W/sr, and cd) by angle from the axis with the beam angle (half intensity) and field angle (a tenth)."),
+    CommandSpec::new("multiphysics.vibration.create", "New Vibration Study of the Model", crate::checked!("multiphysics.vibration.create", vibration::create))
+        .doc_only().icon("new").contract(&TypedContract::<VibrationCreate>::new()).output(output_schema_for::<ModelReply>)
+        .params("name; bodies? (names; empty: all) or selection?. A study of the loaded model whose companion case is structural_modal3d: the natural frequencies and mode shapes of its bodies (casing walls, brackets, boards) and, with a force and a measuring point, the frequency response. Every body is steel and free until given materials and supports. Bodies that touch are joined. In one undo step."),
+    CommandSpec::new("multiphysics.vibration.set", "Change Vibration Study", crate::checked!("multiphysics.vibration.set", vibration::set))
+        .doc_only().icon("settings").contract(&TypedContract::<VibrationSet>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision; any of cell_mm (the cubic cells; 0: automatic, about the thinnest wall; a wall should be a whole number of cells thick), modes (resonances to find, 1 to 50, default 10), damping_ratio (fraction of critical, default 0.02, Q = 25), response_stop_hz (the response's highest frequency; 0: 1.2 times the highest mode). Builds the case again, in one undo step."),
+    CommandSpec::new("multiphysics.vibration.material", "Vibration Material", crate::checked!("multiphysics.vibration.material", vibration::material))
+        .doc_only().icon("settings").contract(&TypedContract::<VibrationMaterialInput>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision; body? (absent: the material of every body without its own); material: {young_modulus_gpa, poisson_ratio (0 to 0.49), density_kg_per_m3} (steel 200, 0.3, 7850; aluminium 69, 0.33, 2700; ABS 2.2, 0.36, 1050; polycarbonate 2.35, 0.37, 1200; FR-4 22, 0.15, 1850); or body and remove: true. In one undo step."),
+    CommandSpec::new("multiphysics.vibration.support", "Vibration Support", crate::checked!("multiphysics.vibration.support", vibration::support))
+        .doc_only().icon("settings").contract(&TypedContract::<VibrationSupportInput>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision, name; hold: {kind: body, body} (a whole body, such as a screw or a mounting plate) | {kind: box, min_mm, max_mm} (the material in a box of the design, such as around a screw hole); or remove: true. At most 64. In one undo step."),
+    CommandSpec::new("multiphysics.vibration.force", "Vibration Force", crate::checked!("multiphysics.vibration.force", vibration::force))
+        .doc_only().icon("settings").contract(&TypedContract::<VibrationForceInput>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision, name; point_mm and direction (needed for a new one); amplitude_n (default 1); or remove: true. Its frequency sweeps the response's range; a fan or motor's place. At most 16. In one undo step."),
+    CommandSpec::new("multiphysics.vibration.probe", "Vibration Measuring Point", crate::checked!("multiphysics.vibration.probe", vibration::probe))
+        .doc_only().icon("settings").contract(&TypedContract::<VibrationProbeInput>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision, name; point_mm (needed for a new one); direction? (absent or zero: the whole motion); or remove: true. At most 64. In one undo step."),
+    CommandSpec::new("multiphysics.vibration.result", "Vibration Result", crate::checked!("multiphysics.vibration.result", vibration::result))
+        .doc_only().noundo().icon("inspect").contract(&TypedContract::<VibrationResultInput>::new()).output(output_schema_for::<VibrationResultReply>)
+        .params("id, run_id? (default the latest), response? (the curves). Per mode: frequency, share of the mass moved along x, y and z, motion per body, the body that moves most and where (design mm); per measuring point the response's peaks with acceleration, displacement and Q; mass, cell size, rigid-body modes and whether the solver converged."),
     CommandSpec::new("multiphysics.model.create", "New Study of the Model", crate::checked!("multiphysics.model.create", model::create))
         .doc_only().icon("new").contract(&TypedContract::<ModelCreate>::new()).output(output_schema_for::<ModelReply>)
         .params("name; template? (a 3-D flow template whose fluid and solver settings it starts from, default flow-channel); analysis?: internal (fluid inside the bodies; the domain is their box and its faces are walls) | external (around them, with margin_mm); bodies? (names; default every body) or selection? (a part selection, worked out again at every build); margin_mm?; cell_mm? (default from the bodies); flow?: {kinematic_viscosity_m2_per_s, density_kg_per_m3, end_time_s, converge_tolerance?} (default air, 1.5e-5 m²/s and 1.2 kg/m³, for 2 s, stopping once the goals settle to 0.1 %; the time step follows from the smallest cell, the inflow speed and the viscosity). Builds the case from the design's bodies in one undo step; nothing runs."),

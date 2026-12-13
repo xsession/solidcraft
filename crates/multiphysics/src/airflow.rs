@@ -166,6 +166,8 @@ pub const CLOSED_AIR_FILL: Requirement = Requirement { capability: "closed_air_f
 pub const ACOUSTIC_FDTD3D: Requirement = Requirement { capability: "acoustic_fdtd3d_v1", versions: &["0.19.0"] };
 /// Light traced among the model's bodies (`optics_raytrace3d`).
 pub const OPTICS_RAYTRACE3D: Requirement = Requirement { capability: "optics_raytrace3d_v1", versions: &["0.19.0"] };
+/// The natural frequencies of the model's bodies (`structural_modal3d`).
+pub const STRUCTURAL_MODAL3D: Requirement = Requirement { capability: "structural_modal3d_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
     capability: "goals_v2",
     versions: &["0.8.0", "0.9.0", "0.10.0", "0.11.0", "0.12.0", "0.13.0", "0.14.0", "0.15.0", "0.16.0", "0.17.0", "0.18.0", "0.19.0"],
@@ -234,6 +236,10 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     }
     if crate::optics::is_optical(case) {
         out.push(OPTICS_RAYTRACE3D);
+        return out;
+    }
+    if crate::vibration::is_vibration(case) {
+        out.push(STRUCTURAL_MODAL3D);
         return out;
     }
     if nonempty_array(case, "obstacles") {
@@ -1105,8 +1111,8 @@ fn validate_bodies(case: &Value, value: &Value) -> Result<()> {
     if array.is_empty() {
         return Ok(());
     }
-    // The acoustic and optical solvers reflect sound and light off the same closed surfaces.
-    if !crate::acoustics::is_acoustic(case) && !crate::optics::is_optical(case) {
+    // The acoustic, optical and vibration solvers take the same closed surfaces.
+    if !crate::acoustics::is_acoustic(case) && !crate::optics::is_optical(case) && !crate::vibration::is_vibration(case) {
         flow_solver(case, "surface bodies")?;
     }
     let obstacles = case.get("obstacles").and_then(Value::as_array).map_or(0, Vec::len);

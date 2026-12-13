@@ -10,6 +10,7 @@ const SOURCES: &[(&str, &str, &str)] = &[
     ("battery-pack", "Battery · four-cell series pack cycle", include_str!("../data/templates/battery-pack.json")),
     ("bioheat-hotspot", "Bioheat · SAR hot spot (Pennes)", include_str!("../data/templates/bioheat-hotspot.json")),
     ("cahn-hilliard", "Microstructure · Cahn–Hilliard spinodal decomposition", include_str!("../data/templates/cahn-hilliard.json")),
+    ("casing-modes", "Structures · 3D resonances of bodies (casing walls)", include_str!("../data/templates/casing-modes.json")),
     ("chemistry-batch", "Chemistry · isothermal batch", include_str!("../data/templates/chemistry-batch.json")),
     ("cosserat-cantilever", "Rods · Cosserat cantilever under gravity", include_str!("../data/templates/cosserat-cantilever.json")),
     ("dem-settling", "Granular · DEM spheres settling in a box", include_str!("../data/templates/dem-settling.json")),

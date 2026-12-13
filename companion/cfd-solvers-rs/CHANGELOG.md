@@ -18,6 +18,20 @@
   up to a tenth of a wavelength per cell; the report names that frequency. A source's level one
   metre away is within 1 dB in free field and a closed box's first mode is within 2% of
   c / 2L (`tests/acoustic3d.rs`). Example: `acoustic-room`.
+- `structural_modal3d_v1`: a `structural_modal3d` case, the natural frequencies and mode shapes
+  of solid bodies such as a casing's walls. The bodies are rasterised on a cubic grid; every solid
+  cell is an eight-node brick with incompatible (bubble) modes, condensed, so a wall one cell thick
+  still bends close to its true stiffness. Touching bodies share nodes and are bonded. Supports
+  hold every node of a body or inside a box. The stiffness, shifted by the consistent mass, is
+  factored exactly by a sparse Cholesky factorisation in nested-dissection order, and subspace
+  iteration with Rayleigh–Ritz finds the lowest modes; rigid-body modes are counted and left out.
+  With forces and probes the run gives the frequency response by modal superposition with modal
+  damping, and each probe's peaks with their Q. The run writes `modal_report.json`, `modes.vti`
+  and `frf.json`. A cantilever bar bends within 3% of Euler–Bernoulli with 61.3% of its mass in
+  its first mode, a free bar shows six rigid modes and bends within 4% of the free-free
+  frequency, a strip one cell thick flaps between the beam and the plate frequency, and a tip
+  force's response starts at the static deflection within 5% and peaks with Q = 1 / (2ζ) within
+  10%. Example `casing-modes`: an aluminium box on four rubber feet.
 - `optics_raytrace3d_v1`: an `optics_raytrace3d` case, light among solid bodies in three
   dimensions by Monte Carlo ray tracing, for LED lighting, reflectors, lenses and infrared light
   curtains. Each body (a closed triangle surface) has a surface: absorbing, a mirror, a diffuse

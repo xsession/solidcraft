@@ -1317,9 +1317,11 @@ fn an_acoustic_study_places_sources_and_microphones_around_the_model() {
     s.execute("multiphysics.acoustics.microphone", &json!({"id":id,"expected_revision":r,"name":"exit","remove":true})).unwrap();
     assert!(s.doc.multiphysics.study(&id).unwrap().model.as_ref().unwrap().acoustics.as_ref().unwrap().microphones.is_empty());
     // A flow study of the model is not an acoustic one.
-    let flow = s.execute("multiphysics.model.create", &json!({"name":"Duct flow","cell_mm":4.0})).unwrap()["study"]["id"].as_str().unwrap().to_string();
+    let flow =
+        s.execute("multiphysics.model.create", &json!({"name":"Duct flow","cell_mm":4.0})).unwrap()["study"]["id"].as_str().unwrap().to_string();
     let r = s.doc.multiphysics.study(&flow).unwrap().revision;
-    let why = s.execute("multiphysics.acoustics.source", &json!({"id":flow,"expected_revision":r,"name":"x","point_mm":[0,0,0]})).unwrap_err().to_string();
+    let why =
+        s.execute("multiphysics.acoustics.source", &json!({"id":flow,"expected_revision":r,"name":"x","point_mm":[0,0,0]})).unwrap_err().to_string();
     assert!(why.contains("not an acoustic study"), "{why}");
 }
 
@@ -1358,7 +1360,8 @@ fn an_optical_study_places_emitters_receivers_and_detectors_around_the_model() {
     assert_eq!(reply["study"]["case"]["detectors"][0]["up"], json!([0.0, 0.0, 1.0]), "{reply}");
     assert_eq!(reply["study"]["case"]["detectors"][0]["width_m"], json!(0.08), "{reply}");
     let r = revision(&s);
-    s.execute("multiphysics.optics.surface", &json!({"id":id,"expected_revision":r,"body":"Duct","surface":{"kind":"mirror","reflectance":0.9}})).unwrap();
+    s.execute("multiphysics.optics.surface", &json!({"id":id,"expected_revision":r,"body":"Duct","surface":{"kind":"mirror","reflectance":0.9}}))
+        .unwrap();
     let r = revision(&s);
     let reply = s.execute("multiphysics.optics.set", &json!({"id":id,"expected_revision":r,"test_objects":["Duct"],"max_bounces":20})).unwrap();
     let case = &reply["study"]["case"];
@@ -1368,9 +1371,15 @@ fn an_optical_study_places_emitters_receivers_and_detectors_around_the_model() {
     assert_eq!(case["max_bounces"], 20, "{reply}");
     // Refusals: a stale revision, an unknown name, bad values, no run yet.
     let r = revision(&s);
-    assert!(s.execute("multiphysics.optics.receiver", &json!({"id":id,"expected_revision":r - 1,"name":"b","point_mm":[0,0,0],"normal":[1,0,0]})).is_err());
+    assert!(
+        s.execute("multiphysics.optics.receiver", &json!({"id":id,"expected_revision":r - 1,"name":"b","point_mm":[0,0,0],"normal":[1,0,0]}))
+            .is_err()
+    );
     assert!(s.execute("multiphysics.optics.detector", &json!({"id":id,"expected_revision":r,"name":"nope","remove":true})).is_err());
-    assert!(s.execute("multiphysics.optics.surface", &json!({"id":id,"expected_revision":r,"body":"Duct","surface":{"kind":"refract","index":0.5}})).is_err());
+    assert!(
+        s.execute("multiphysics.optics.surface", &json!({"id":id,"expected_revision":r,"body":"Duct","surface":{"kind":"refract","index":0.5}}))
+            .is_err()
+    );
     assert!(s.execute("multiphysics.optics.source", &json!({"id":id,"expected_revision":r,"name":"new","point_mm":[0,0,0]})).is_err());
     assert!(s.execute("multiphysics.optics.receiver", &json!({"id":id,"expected_revision":r,"name":"rx","paired_source":"ghost"})).is_err());
     assert!(s.execute("multiphysics.optics.result", &json!({"id":id})).is_err());
@@ -1380,10 +1389,82 @@ fn an_optical_study_places_emitters_receivers_and_detectors_around_the_model() {
     assert!(link.optics.as_ref().unwrap().sources.is_empty() && link.optics.as_ref().unwrap().receivers[0].paired_source.is_none());
     // Neither an acoustic nor a flow study is an optical one, nor the other way round.
     let r = revision(&s);
-    let why = s.execute("multiphysics.acoustics.microphone", &json!({"id":id,"expected_revision":r,"name":"m","point_mm":[0,0,0]})).unwrap_err().to_string();
+    let why = s
+        .execute("multiphysics.acoustics.microphone", &json!({"id":id,"expected_revision":r,"name":"m","point_mm":[0,0,0]}))
+        .unwrap_err()
+        .to_string();
     assert!(why.contains("not an acoustic study"), "{why}");
-    let flow = s.execute("multiphysics.model.create", &json!({"name":"Duct flow","cell_mm":4.0})).unwrap()["study"]["id"].as_str().unwrap().to_string();
+    let flow =
+        s.execute("multiphysics.model.create", &json!({"name":"Duct flow","cell_mm":4.0})).unwrap()["study"]["id"].as_str().unwrap().to_string();
     let r = s.doc.multiphysics.study(&flow).unwrap().revision;
-    let why = s.execute("multiphysics.optics.source", &json!({"id":flow,"expected_revision":r,"name":"x","point_mm":[0,0,0],"direction":[1,0,0]})).unwrap_err().to_string();
+    let why = s
+        .execute("multiphysics.optics.source", &json!({"id":flow,"expected_revision":r,"name":"x","point_mm":[0,0,0],"direction":[1,0,0]}))
+        .unwrap_err()
+        .to_string();
+    assert!(why.contains("not an optical study"), "{why}");
+}
+
+#[test]
+fn a_vibration_study_gives_the_models_bodies_materials_supports_and_forces() {
+    let mut s = duct_session();
+    let reply = s.execute("multiphysics.vibration.create", &json!({"name":"Duct walls"})).unwrap();
+    let id = reply["study"]["id"].as_str().unwrap().to_string();
+    let case = &reply["study"]["case"];
+    assert_eq!(case["solver"], "structural_modal3d", "{reply}");
+    assert_eq!(case["bodies"].as_array().unwrap().len(), 1, "{reply}");
+    assert_eq!(case["bodies"][0]["name"], "Duct", "{reply}");
+    assert_eq!(case["default_material"]["young_modulus_pa"], json!(200e9), "{reply}");
+    // The case starts at the bodies' low corner, where the status puts the study's domain.
+    let origin: [f64; 3] = serde_json::from_value(reply["origin_mm"].clone()).unwrap();
+    let status = s.execute("multiphysics.model.status", &json!({"id":id})).unwrap();
+    assert_eq!(serde_json::from_value::<[[f64; 3]; 2]>(status["domain_mm"].clone()).unwrap()[0], origin, "{status}");
+    let revision = |s: &Session| s.doc.multiphysics.study(&id).unwrap().revision;
+    let aluminium = json!({"young_modulus_gpa":69.0,"poisson_ratio":0.33,"density_kg_per_m3":2700.0});
+    let r = revision(&s);
+    s.execute("multiphysics.vibration.material", &json!({"id":id,"expected_revision":r,"body":"Duct","material":aluminium})).unwrap();
+    let r = revision(&s);
+    let hi = origin.map(|v| v + 5.0);
+    s.execute(
+        "multiphysics.vibration.support",
+        &json!({"id":id,"expected_revision":r,"name":"foot","hold":{"kind":"box","min_mm":origin,"max_mm":hi}}),
+    )
+    .unwrap();
+    let r = revision(&s);
+    s.execute(
+        "multiphysics.vibration.force",
+        &json!({"id":id,"expected_revision":r,"name":"fan","point_mm":hi,"direction":[0,0,1],"amplitude_n":2.0}),
+    )
+    .unwrap();
+    let r = revision(&s);
+    s.execute("multiphysics.vibration.probe", &json!({"id":id,"expected_revision":r,"name":"accelerometer","point_mm":origin})).unwrap();
+    let r = revision(&s);
+    let reply =
+        s.execute("multiphysics.vibration.set", &json!({"id":id,"expected_revision":r,"cell_mm":2.0,"modes":6,"damping_ratio":0.01})).unwrap();
+    let case = &reply["study"]["case"];
+    assert_eq!(case["materials"]["Duct"]["density_kg_per_m3"], json!(2700.0), "{reply}");
+    assert_eq!(case["supports"][0]["min_m"], json!([0.0, 0.0, 0.0]), "{reply}");
+    assert_eq!(case["forces"][0]["amplitude_n"], json!(2.0), "{reply}");
+    assert!(case["probes"][0].get("direction").is_none(), "{reply}");
+    assert_eq!((&case["cell_m"], &case["modes"]), (&json!(0.002), &json!(6)), "{reply}");
+    // Refusals: a stale revision, unknown names, bad values, no run yet.
+    let r = revision(&s);
+    for (command, params) in [
+        ("support", json!({"id":id,"expected_revision":r - 1,"name":"foot","remove":true})),
+        ("support", json!({"id":id,"expected_revision":r,"name":"nope","remove":true})),
+        ("support", json!({"id":id,"expected_revision":r,"name":"ghost","hold":{"kind":"body","body":"Ghost"}})),
+        ("material", json!({"id":id,"expected_revision":r,"material":{"young_modulus_gpa":1.0,"poisson_ratio":0.5,"density_kg_per_m3":1.0}})),
+        ("force", json!({"id":id,"expected_revision":r,"name":"new","point_mm":[0,0,0]})),
+        ("probe", json!({"id":id,"expected_revision":r,"name":"fan","point_mm":[0,0,0]})),
+        ("set", json!({"id":id,"expected_revision":r,"modes":51})),
+        ("result", json!({"id":id})),
+    ] {
+        assert!(s.execute(&format!("multiphysics.vibration.{command}"), &params).is_err(), "{command} {params}");
+    }
+    assert_eq!(revision(&s), r);
+    // Zero asks for the automatic cell size again.
+    s.execute("multiphysics.vibration.set", &json!({"id":id,"expected_revision":r,"cell_mm":0.0})).unwrap();
+    assert!(s.doc.multiphysics.study(&id).unwrap().model.as_ref().unwrap().vibration.as_ref().unwrap().cell_mm.is_none());
+    let r = revision(&s);
+    let why = s.execute("multiphysics.optics.set", &json!({"id":id,"expected_revision":r,"seed":1})).unwrap_err().to_string();
     assert!(why.contains("not an optical study"), "{why}");
 }

@@ -103,7 +103,7 @@ Mesh exposes actual case discretization settings. Coupling explains the unavaila
 The structural check covers bounded inputs; the numerical companion checks its full case schema and prerequisites at execution.
 An empty structural error list is not numerical or physical qualification.
 
-The catalogue contains 34 design profiles. The 58 templates cover 47 bounded case types in the Rust port,
+The catalogue contains 34 design profiles. The 59 templates cover 48 bounded case types in the Rust port,
 for all 34 profiles. The Wizard filters templates by analysis type, and **Use template** in the
 template list opens the Wizard on its summary.
 Catalogue presence is separate from executable support. Cases use generated or explicit numerical representations.
@@ -832,8 +832,8 @@ as rigid, such as a floor.
   model like any field.
 
 The results are valid up to about c / (10 · cell); the report and the panel say the limit.
-Higher frequencies need smaller cells, which means a smaller domain. Mechanical vibration of the
-walls themselves is not modelled: the walls stay still and only reflect or absorb.
+Higher frequencies need smaller cells, which means a smaller domain. The walls stay
+still and only reflect or absorb; a vibration study finds their own resonances (below).
 
 ## Optics: LED lighting and light curtains (cfd-solvers-rs 0.19.0)
 
@@ -870,6 +870,33 @@ come from a fixed seed, so a study gives the same numbers on every run and machi
 The counts are Monte Carlo: a count of N rays varies by about 1/√N, so a small receiver needs
 many rays. Wavelength is recorded but not used: refractive indices do not change with it,
 and interference and diffraction are not modelled.
+
+## Vibration: resonances of a casing (cfd-solvers-rs 0.19.0)
+
+A vibration study finds the frequencies at which the loaded model's bodies resonate
+(`structural_modal3d_v1`): a casing's walls, a bracket, a board on its standoffs. Make one with
+`multiphysics.vibration.create`.
+
+- **Materials** (Input data → *Sources*): every body is steel until given a material from the
+  list or your own Young's modulus, Poisson's ratio and density. Bodies that touch are joined as
+  if glued; bodies with a gap between them vibrate apart.
+- **Supports** hold the material in a box around a point, such as a screw hole, or a whole body,
+  such as a mounting plate. Without one the model vibrates freely, as if hung on soft strings.
+- **Forces and measuring points** are optional. With at least one of each, the run also gives the
+  frequency response: how strongly the point moves when the force's frequency is swept, as an
+  accelerometer beside a fan would show.
+- **Cell size**: the bodies are filled with cubic cells. The automatic size is about the thinnest
+  wall. A wall should be a whole number of cells thick, because its stiffness grows with the cube
+  of its thickness. Halve the cell size to check how far a frequency still moves.
+- **Resonances** (Results → *Point Parameters*): each one's frequency, the body that moves most,
+  and the share of the mass it moves along x, y and z. Click one to ring on the model where it
+  moves most. The response's peaks are listed with acceleration, displacement and Q. *Surface
+  Plots* and *Cut Plots* draw the mode shapes (`modes.vti`, fields `mode_1`, `mode_2` and so on)
+  over the model, from 0 (still) to 1 (where that mode moves most).
+
+The study is linear: materials are isotropic, contacts do not rattle or slip, and preload from
+screws is not modelled. Damping is the same fraction of critical for every mode (2 % unless
+set); measure it on the real part when peak heights matter.
 
 ## Results mesh
 

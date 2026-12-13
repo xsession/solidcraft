@@ -1569,3 +1569,126 @@ pub struct OpticsResultReply {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rays: Vec<solidcraft_multiphysics::optics::RayPath>,
 }
+
+// ---------------------------------------------------------------- vibration of the loaded model
+
+/// `multiphysics.vibration.create`: a vibration study of the loaded model.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VibrationCreate {
+    pub name: String,
+    /// Bodies of the design; empty or absent means every body.
+    #[serde(default)]
+    pub bodies: Vec<String>,
+    /// A part selection whose bodies the study uses; not with `bodies`.
+    #[serde(default)]
+    pub selection: Option<String>,
+}
+
+/// `multiphysics.vibration.set`: the grid, the number of modes, the damping and the response.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VibrationSet {
+    pub id: String,
+    pub expected_revision: u64,
+    /// The side of a cell, mm; 0: worked out from the bodies.
+    #[serde(default)]
+    pub cell_mm: Option<f64>,
+    /// Resonances to find, 1 to 50.
+    #[serde(default)]
+    pub modes: Option<usize>,
+    /// Damping of every mode as a fraction of critical.
+    #[serde(default)]
+    pub damping_ratio: Option<f64>,
+    /// The response's highest frequency, Hz; 0: worked out from the modes.
+    #[serde(default)]
+    pub response_stop_hz: Option<f64>,
+}
+
+/// `multiphysics.vibration.material`: a body's material, or every other body's.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VibrationMaterialInput {
+    pub id: String,
+    pub expected_revision: u64,
+    /// Absent: the material of bodies without their own.
+    #[serde(default)]
+    pub body: Option<String>,
+    #[serde(default)]
+    pub material: Option<solidcraft_multiphysics::vibration::ElasticMaterial>,
+    /// Back to the default material.
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.vibration.support`: add, change or remove a support.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VibrationSupportInput {
+    pub id: String,
+    pub expected_revision: u64,
+    pub name: String,
+    #[serde(default)]
+    pub hold: Option<solidcraft_multiphysics::vibration::Hold>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.vibration.force`: add, change or remove a force that shakes the model.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VibrationForceInput {
+    pub id: String,
+    pub expected_revision: u64,
+    pub name: String,
+    /// Where it acts in the design, mm (needed for a new force).
+    #[serde(default)]
+    pub point_mm: Option<[f64; 3]>,
+    /// The way it pushes (needed for a new force).
+    #[serde(default)]
+    pub direction: Option<[f64; 3]>,
+    /// N (default 1).
+    #[serde(default)]
+    pub amplitude_n: Option<f64>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.vibration.probe`: add, change or remove a measuring point.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VibrationProbeInput {
+    pub id: String,
+    pub expected_revision: u64,
+    pub name: String,
+    /// Where it is in the design, mm (needed for a new point).
+    #[serde(default)]
+    pub point_mm: Option<[f64; 3]>,
+    /// Measure along this direction; zero or absent: the whole motion.
+    #[serde(default)]
+    pub direction: Option<[f64; 3]>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.vibration.result`: what a vibration run found.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct VibrationResultInput {
+    pub id: String,
+    /// A kept run of the study; absent: its latest.
+    #[serde(default)]
+    pub run_id: Option<String>,
+    /// Include each measuring point's response against frequency.
+    #[serde(default)]
+    pub response: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct VibrationResultReply {
+    pub id: String,
+    pub run_id: String,
+    pub result: solidcraft_multiphysics::vibration::VibrationResult,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub response: Vec<solidcraft_multiphysics::vibration::Response>,
+}
