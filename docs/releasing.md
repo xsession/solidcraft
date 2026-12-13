@@ -223,6 +223,22 @@ change release infrastructure does not itself request publication of the applica
    (no JavaScript) shows the new version in its links. A failed run leaves the site on the older
    release, so check it rather than assume.
 
+## Releasing from a fork
+
+In `tangency-labs` the jobs of `release.yml` run on Blacksmith's runners; in any other repository
+they run on GitHub's standard ones, with no settings to make. They are smaller, so a full build
+takes an hour or more. The version is the fork's own `Cargo.toml` version, and nothing is
+signed without the signing secrets.
+
+- For packages only: Actions > Release > Run workflow, `draft` off. They are in the run's
+  `release-assets` artifact.
+- For a draft release: push the commit to the fork's `release` branch
+  (`git push origin main:release`), then check and publish the draft as above.
+- Nightlies run on a fork too once its scheduled workflows are enabled.
+
+The in-app updater always looks at `tangency-labs/solidcraft`, so a fork's build offers that
+repository's releases.
+
 ## Dry runs and retries
 
 `gh workflow run release.yml --ref <branch> -f draft=false` builds packages and uploads the

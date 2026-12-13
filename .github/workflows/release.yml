@@ -27,6 +27,9 @@
 # without the release job (packages_only).
 # A dry run from any branch also test-signs the Windows files when SIGNPATH_API_TOKEN exists:
 #   gh workflow run release.yml --ref <branch> -f draft=false [-f signpath_signing_policy=test-signing]
+#
+# Runners: Blacksmith's in tangency-labs, GitHub's standard ones of the same images anywhere else. A
+# fork has no Blacksmith runners, and a job asking for one waits a day in the queue and is cancelled.
 name: Release
 
 on:
@@ -78,7 +81,7 @@ env:
 
 jobs:
   version:
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ${{ github.repository_owner == 'tangency-labs' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     outputs:
       build: ${{ steps.changed.outputs.build }}
       version: ${{ steps.v.outputs.version }}
@@ -126,8 +129,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x86_64, runner: blacksmith-16vcpu-ubuntu-2204, deb: amd64 }
-          - { arch: aarch64, runner: blacksmith-16vcpu-ubuntu-2204-arm, deb: arm64 }
+          - { arch: x86_64, runner: "${{ github.repository_owner == 'tangency-labs' && 'blacksmith-16vcpu-ubuntu-2204' || 'ubuntu-22.04' }}", deb: amd64 }
+          - { arch: aarch64, runner: "${{ github.repository_owner == 'tangency-labs' && 'blacksmith-16vcpu-ubuntu-2204-arm' || 'ubuntu-22.04-arm' }}", deb: arm64 }
     env:
       SOLIDCRAFT_VERSION: ${{ needs.version.outputs.version }}
       SOLIDCRAFT_BUILD_DATE: ${{ needs.version.outputs.date }}
@@ -151,6 +154,7 @@ jobs:
       # before the next release. Only pushes to `release` and the nightly on main commit the disk;
       # dry runs from other branches mount a clone and never write back.
       - name: Mount the compiler cache
+        if: github.repository_owner == 'tangency-labs'
         uses: useblacksmith/stickydisk@3f6be1451e3cad893b778bc93495c80452a5da26 # v1.7.2
         continue-on-error: true
         with:
@@ -159,14 +163,21 @@ jobs:
           commit: ${{ (github.ref == 'refs/heads/release' || (github.ref == 'refs/heads/main' && github.event_name == 'schedule')) && 'on-change' || 'false' }}
       - name: Set up compiler cache
         id: sccache
+        if: github.repository_owner == 'tangency-labs'
         uses: mozilla-actions/sccache-action@fc920bf0ec8de6ee65d409111f7ec508035751ba # v0.0.11
         with:
           version: v0.16.0
         # A failed download of sccache (GitHub release outages answer 504) must not fail the release.
         continue-on-error: true
-      - name: Build without the compiler cache if it could not be set up
-        if: steps.sccache.outcome == 'failure'
+      - name: Build without the compiler cache if it could not be set up (or on a fork)
+        if: steps.sccache.outcome != 'success'
         run: echo "RUSTC_WRAPPER=" >> "$GITHUB_ENV"
+      # GitHub's standard image leaves little disk beside its preinstalled SDKs, none used here.
+      - name: Make room on a standard runner
+        if: github.repository_owner != 'tangency-labs'
+        run: |
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+          df -h /
       - name: Build and package (AppImage, deb, rpm, tar.gz)
         run: packaging/linux/package.sh
       - name: Compiler cache statistics
@@ -203,8 +214,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x86_64, runner: blacksmith-8vcpu-ubuntu-2404 }
-          - { arch: aarch64, runner: blacksmith-8vcpu-ubuntu-2404-arm }
+          - { arch: x86_64, runner: "${{ github.repository_owner == 'tangency-labs' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}" }
+          - { arch: aarch64, runner: "${{ github.repository_owner == 'tangency-labs' && 'blacksmith-8vcpu-ubuntu-2404-arm' || 'ubuntu-24.04-arm' }}" }
     env:
       SOLIDCRAFT_VERSION: ${{ needs.version.outputs.version }}
       SOLIDCRAFT_BUILD_DATE: ${{ needs.version.outputs.date }}
@@ -236,7 +247,7 @@ jobs:
     needs: [version, linux]
     if: needs.version.outputs.build == 'true'
     # makepkg only repackages the tarball's prebuilt binaries, so both architectures build here.
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ${{ github.repository_owner == 'tangency-labs' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     # A pre-release or nightly without an Arch package is still worth having; a stable release isn't.
     continue-on-error: ${{ contains(needs.version.outputs.version, '-') }}
     strategy:
@@ -306,8 +317,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { arch: x86_64, runner: blacksmith-8vcpu-ubuntu-2404 }
-          - { arch: aarch64, runner: blacksmith-8vcpu-ubuntu-2404-arm }
+          - { arch: x86_64, runner: "${{ github.repository_owner == 'tangency-labs' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}" }
+          - { arch: aarch64, runner: "${{ github.repository_owner == 'tangency-labs' && 'blacksmith-8vcpu-ubuntu-2404-arm' || 'ubuntu-24.04-arm' }}" }
     env:
       SOLIDCRAFT_VERSION: ${{ needs.version.outputs.version }}
       SOLIDCRAFT_BUILD_DATE: ${{ needs.version.outputs.date }}
@@ -358,7 +369,7 @@ jobs:
     needs: version
     if: needs.version.outputs.build == 'true'
     # There are no FreeBSD runners: build in a FreeBSD 14.3 VM (Blacksmith's x64 runners have KVM).
-    runs-on: blacksmith-16vcpu-ubuntu-2404
+    runs-on: ${{ github.repository_owner == 'tangency-labs' && 'blacksmith-16vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     timeout-minutes: 180
     env:
       SOLIDCRAFT_VERSION: ${{ needs.version.outputs.version }}
@@ -434,7 +445,7 @@ jobs:
     name: macOS build ${{ matrix.arch }}
     needs: version
     if: needs.version.outputs.build == 'true'
-    runs-on: blacksmith-12vcpu-macos-15
+    runs-on: ${{ github.repository_owner == 'tangency-labs' && 'blacksmith-12vcpu-macos-15' || 'macos-15' }}
     strategy:
       fail-fast: false
       matrix:
@@ -471,7 +482,7 @@ jobs:
     name: macOS ${{ matrix.arch }}
     needs: [version, macos-build]
     if: needs.version.outputs.build == 'true'
-    runs-on: blacksmith-6vcpu-macos-15
+    runs-on: ${{ github.repository_owner == 'tangency-labs' && 'blacksmith-6vcpu-macos-15' || 'macos-15' }}
     strategy:
       fail-fast: false
       matrix:
@@ -529,7 +540,7 @@ jobs:
     if: needs.version.outputs.build == 'true'
     # Blacksmith, like every other job. SignPath only signs builds from GitHub-hosted runners, so
     # its steps stay off (WINDOWS_SIGNING=off) until Azure Artifact Signing replaces it.
-    runs-on: blacksmith-16vcpu-windows-2025
+    runs-on: ${{ github.repository_owner == 'tangency-labs' && 'blacksmith-16vcpu-windows-2025' || 'windows-2025' }}
     # The installer icon is the committed assets/icons/app/windows/exports/solidcraft.ico.
     # actions: read lets the SignPath action read this job's details and fetch the uploaded
     # artifact with GITHUB_TOKEN (the workflow default above grants contents: read only).
@@ -686,7 +697,7 @@ jobs:
     name: Web (wasm)
     needs: version
     if: needs.version.outputs.build == 'true'
-    runs-on: blacksmith-16vcpu-ubuntu-2404
+    runs-on: ${{ github.repository_owner == 'tangency-labs' && 'blacksmith-16vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     env:
       SOLIDCRAFT_VERSION: ${{ needs.version.outputs.version }}
       TRUNK_VERSION: 0.21.14
@@ -719,7 +730,7 @@ jobs:
     # pypi.yml uploads the wheel when the release is published.
     needs: [version, linux, freebsd, macos, windows]
     if: needs.version.outputs.build == 'true'
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ${{ github.repository_owner == 'tangency-labs' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     env:
       VERSION: ${{ needs.version.outputs.version }}
     steps:
@@ -796,7 +807,7 @@ jobs:
       needs.freebsd.result == 'success' && needs.macos.result == 'success' &&
       needs.windows.result == 'success' && needs.web.result == 'success' &&
       needs.python.result == 'success'
-    runs-on: blacksmith-8vcpu-ubuntu-2404
+    runs-on: ${{ github.repository_owner == 'tangency-labs' && 'blacksmith-8vcpu-ubuntu-2404' || 'ubuntu-24.04' }}
     permissions:
       contents: write
       # The Snap Store step reads this run's earlier attempts.
