@@ -1,0 +1,66 @@
+// Running cfd-solve cases on another machine. Every call carries the shared token in its
+// `authorization: Bearer` metadata.
+syntax = "proto3";
+package cfd_grid.v1;
+
+service Grid {
+  // What this server can run, and what is free now.
+  rpc Status(StatusRequest) returns (StatusReply);
+  // Runs one case in a free slot and streams its progress and then its files. A server with no
+  // free slot answers RESOURCE_EXHAUSTED at once. Dropping the stream stops the run.
+  rpc Run(RunRequest) returns (stream RunEvent);
+}
+
+message StatusRequest {}
+
+message Slot {
+  string name = 1;
+  // A graphics card; else a share of the processor.
+  bool gpu = 2;
+  // The largest buffer the card allows, bytes.
+  uint64 max_buffer_bytes = 3;
+  bool busy = 4;
+}
+
+message StatusReply {
+  string version = 1;
+  string host = 2;
+  // The solver's `--version` line.
+  string solver = 3;
+  // The case types it runs.
+  repeated string solvers = 4;
+  repeated Slot slots = 5;
+}
+
+message RunRequest {
+  // The case file's bytes (JSON).
+  bytes case_json = 1;
+}
+
+message Started {
+  string host = 1;
+  string slot = 2;
+}
+
+// Part of a result file. Parts of one file come in order and together; `last` ends it.
+message FilePart {
+  string name = 1;
+  bytes data = 2;
+  bool last = 3;
+}
+
+message Done {
+  bool ok = 1;
+  // What the solver said when it failed.
+  string message = 2;
+}
+
+message RunEvent {
+  oneof event {
+    Started started = 1;
+    // The solver's progress.json as it stands.
+    bytes progress = 2;
+    FilePart file = 3;
+    Done done = 4;
+  }
+}

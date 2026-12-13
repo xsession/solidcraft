@@ -18,6 +18,9 @@
   up to a tenth of a wavelength per cell; the report names that frequency. A source's level one
   metre away is within 1 dB in free field and a closed box's first mode is within 2% of
   c / 2L (`tests/acoustic3d.rs`). Example: `acoustic-room`.
+- `cfd-solve cards [--json]` lists the graphics cards this build can run on. `CFD_SOLVE_GPU` (or a
+  case's `device`) also takes `#` and a card's number in that list, which tells two cards of one
+  model apart.
 - `structural_modal3d_v1`: a `structural_modal3d` case, the natural frequencies and mode shapes
   of solid bodies such as a casing's walls. The bodies are rasterised on a cubic grid; every solid
   cell is an eight-node brick with incompatible (bubble) modes, condensed, so a wall one cell thick

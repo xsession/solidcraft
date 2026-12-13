@@ -1,0 +1,31 @@
+[package]
+name = "cfd-grid"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.99"
+license = "MIT"
+description = "Runs cfd-solve cases on several graphics cards and servers over gRPC"
+
+# Its own workspace: neither SolidCraft's nor the solver's.
+[workspace]
+
+[dependencies]
+prost = "0.14"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-stream = { version = "0.1", features = ["net"] }
+tonic = "0.14"
+tonic-prost = "0.14"
+getrandom = "0.3"
+
+[build-dependencies]
+# protox compiles the .proto file in Rust, so no protoc needs installing.
+protox = "0.9"
+tonic-prost-build = "0.14"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[profile.release]
+strip = "debuginfo"

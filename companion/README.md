@@ -28,3 +28,9 @@ The bundled companion is 0.19.0. Each release adds capabilities (from `grid_obst
 `docs/multiphysics-workspace.md` says which version each kind of case needs.
 Nothing in it uses the network. Older companions cannot silently admit a case that needs a
 capability they lack.
+
+## Several graphics cards and servers
+
+`cfd-grid` is a second optional program: it takes the solver's commands and runs each case on
+the best free card or processor of the machines you name, over gRPC. See
+`cfd-grid/README.md`.

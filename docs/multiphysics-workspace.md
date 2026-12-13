@@ -898,6 +898,15 @@ The study is linear: materials are isotropic, contacts do not rattle or slip, an
 screws is not modelled. Damping is the same fraction of critical for every mode (2 % unless
 set); measure it on the real part when peak heights matter.
 
+## Several graphics cards and servers
+
+`companion/cfd-grid` runs studies on several graphics cards and machines. Start its server on
+each machine that computes, set `CFD_GRID_SERVERS` to their addresses and `SOLIDCRAFT_CFD_SOLVE`
+to the `cfd-grid` program. Each run then goes to the largest free card that suits it, or to a
+free share of a processor, and its progress and results come back as usual. One run uses one
+card, so this shortens many runs, not a single one; SolidCraft starts at most two at a time.
+Setup and safety notes: `companion/cfd-grid/README.md`.
+
 ## Results mesh
 
 The Results folder's *Mesh* node draws the computational grid of a run's field file in the
