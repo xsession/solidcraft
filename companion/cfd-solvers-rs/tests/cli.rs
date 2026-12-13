@@ -43,6 +43,7 @@ fn every_embedded_example_executes_and_exports() {
         "optics-lens",
         "chemistry-batch",
         "acoustic-kspace2d",
+        "light-curtain",
         "poly-scalar",
         "flow-channel",
         "flow-cavity-simple",

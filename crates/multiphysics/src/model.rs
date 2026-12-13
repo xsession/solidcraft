@@ -512,6 +512,9 @@ pub struct ModelLink {
     /// flow study.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub acoustics: Option<crate::acoustics::ModelAcoustics>,
+    /// Light sources, receivers, detector planes and surfaces of an optical study (`optics`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub optics: Option<crate::optics::ModelOptics>,
     /// The digest of the model input the case was last built from. Another digest now means
     /// the design changed since, and the case must be built again before a run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -773,6 +776,9 @@ impl ModelLink {
         }
         if let Some(acoustics) = &self.acoustics {
             acoustics.validate()?;
+        }
+        if let Some(optics) = &self.optics {
+            optics.validate()?;
         }
         if !(self.margin_mm.is_finite() && (0.0..=1e6).contains(&self.margin_mm)) {
             return Err(Error::Invalid("the margin must be 0 to 1e6 mm".into()));
@@ -1412,6 +1418,9 @@ fn heat_on_faces(
 pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built> {
     if crate::acoustics::is_acoustic(base) {
         return crate::acoustics::build(base, link, input);
+    }
+    if crate::optics::is_optical(base) {
+        return crate::optics::build(base, link, input);
     }
     link.validate()?;
     // The digest is of the link as stored; the case is built from it with its condition applied.

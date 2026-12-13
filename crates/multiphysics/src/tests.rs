@@ -35,7 +35,7 @@ fn refresh_manifest(run: &mut RunEvidence) {
 #[test]
 fn all_templates_have_a_catalogue_profile_and_bounded_preflight() {
     let templates = templates().expect("templates");
-    assert_eq!(templates.len(), 57);
+    assert_eq!(templates.len(), 58);
     let profiles = catalog().expect("catalogue")["profiles"].as_array().expect("profiles").clone();
     assert_eq!(profiles.len(), 34);
     let mut solvers = BTreeSet::new();
@@ -49,7 +49,7 @@ fn all_templates_have_a_catalogue_profile_and_bounded_preflight() {
         assert!(preflight(&study).errors.is_empty());
         assert!(!preflight(&study).warnings.is_empty());
     }
-    assert_eq!(solvers.len(), 46);
+    assert_eq!(solvers.len(), 47);
     for solver in crate::airflow::DOMAIN_SOLVERS {
         assert!(solvers.contains(*solver), "{solver} has no template");
     }

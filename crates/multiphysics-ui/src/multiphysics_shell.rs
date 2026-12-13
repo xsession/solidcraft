@@ -778,6 +778,9 @@ pub(super) fn result_file_label(name: &str) -> String {
         "acoustics_bands.vti" => "multiphysics.result_file_sound_bands",
         "microphones.csv" => "multiphysics.result_file_microphones",
         "acoustics_report.json" => "multiphysics.result_file_sound_report",
+        "optics_report.json" => "multiphysics.result_file_light_report",
+        "detectors.json" => "multiphysics.result_file_light_maps",
+        "ray_paths.json" => "multiphysics.result_file_light_rays",
         _ => {
             if let Some(step) = name.strip_prefix("flow_").and_then(|rest| rest.strip_suffix(".vtu")).and_then(|step| step.parse::<u64>().ok()) {
                 return solidcraft_ui_text::format("multiphysics.result_file_flow_step", &[("step", &step.to_string())]);
@@ -2050,6 +2053,16 @@ fn feature(
         super::acoustics_ui::results_panel(app, state, study, ui);
         return;
     }
+    // An optical study: its light sources, receivers, detector planes and surfaces, and what its
+    // rays found.
+    if super::optics_ui::optics(study).is_some() && node == Node::Sources {
+        super::optics_ui::setup_panel(app, state, study, ui);
+        return;
+    }
+    if super::optics_ui::optics(study).is_some() && node == Node::PointParams {
+        super::optics_ui::results_panel(app, state, study, ui);
+        return;
+    }
     if study.model.is_some() && node == Node::Parts {
         super::parts_ui::panel(app, state, study, ui);
         return;
@@ -2189,6 +2202,7 @@ pub(super) fn graphics(app: &mut SolveApp, state: &mut State, study: Option<&Stu
             {
                 super::model_ui::overlay(app, state, study, ui, rect);
                 super::acoustics_ui::overlay(app, state, study, ui, rect);
+                super::optics_ui::overlay(app, state, study, ui, rect);
                 // A flow tool open in the property panel draws its lines on this model.
                 #[cfg(not(target_arch = "wasm32"))]
                 if state.view.model_flow_docked && matches!(current(state), Node::Trajectories | Node::Particles | Node::Isosurfaces) {

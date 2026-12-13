@@ -12,6 +12,8 @@ use std::sync::Arc;
 mod acoustics;
 #[path = "multiphysics_model.rs"]
 mod model;
+#[path = "multiphysics_optics.rs"]
+mod optics;
 #[path = "multiphysics_parts.rs"]
 mod parts;
 
@@ -33,7 +35,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("mesh: bounded indexed triangle surface. Reports index connectivity only; does not establish watertight geometry or solver readiness."),
     CommandSpec::new("multiphysics.catalog", "Multiphysics Catalogue", crate::checked!("multiphysics.catalog", catalog))
         .doc_only().noundo().icon("list").contract(&TypedContract::<Empty>::new()).output(output_schema_for::<CatalogReply>)
-        .params("No parameters. Original 34-profile inventory, 57 bounded Rust case templates and separate host status. Inventory is not execution qualification."),
+        .params("No parameters. Original 34-profile inventory, 58 bounded Rust case templates and separate host status. Inventory is not execution qualification."),
     CommandSpec::new("multiphysics.study.list", "List Multiphysics Studies", crate::checked!("multiphysics.study.list", list))
         .doc_only().noundo().icon("list").contract(&TypedContract::<Empty>::new()).output(output_schema_for::<ProjectReply>)
         .params("No parameters. Document-owned study and run summaries with case hashes; case payloads, manifests and artifact bytes are omitted."),
@@ -172,6 +174,27 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("multiphysics.acoustics.wav", "Save Microphone as WAV", crate::checked!("multiphysics.acoustics.wav", acoustics::wav))
         .doc_only().noundo().icon("export").contract(&TypedContract::<AcousticWavInput>::new()).output(output_schema_for::<AcousticWavReply>)
         .params("id, run_id? (default the latest), microphone, path (a new .wav file); full_scale_pa? (default: the loudest sample at 90 %; give one value for several microphones to compare them by ear). Mono 16-bit PCM at the run's sample rate."),
+    CommandSpec::new("multiphysics.optics.create", "New Optical Study of the Model", crate::checked!("multiphysics.optics.create", optics::create))
+        .doc_only().icon("new").contract(&TypedContract::<OpticsCreate>::new()).output(output_schema_for::<ModelReply>)
+        .params("name; bodies? (names; empty: all) or selection?. A study of the loaded model whose companion case is optics_raytrace3d (Monte Carlo rays among the bodies: LED lighting, reflectors, lenses, infrared light curtains); add light sources, receivers and detector planes next. Bodies absorb light until given a surface. In one undo step."),
+    CommandSpec::new("multiphysics.optics.set", "Change Optical Study", crate::checked!("multiphysics.optics.set", optics::set))
+        .doc_only().icon("settings").contract(&TypedContract::<OpticsSet>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision; any of default_surface (as in multiphysics.optics.surface; default absorb), test_objects (bodies a light curtain must detect, replaces; a second trace without them gives each receiver's clear-path power), max_bounces (50, at most 200), path_rays (sample rays kept to draw, 200, at most 2000), switch_fraction (a paired receiver below this fraction of its clear power is blocked, 0.5), seed. Builds the case again, in one undo step."),
+    CommandSpec::new("multiphysics.optics.surface", "Optical Surface", crate::checked!("multiphysics.optics.surface", optics::surface))
+        .doc_only().icon("settings").contract(&TypedContract::<OpticsSurfaceInput>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision, body; surface: {kind: absorb} | {kind: mirror, reflectance} (polished or metallised) | {kind: diffuse, reflectance} (white plastic, paint) | {kind: refract, index, absorption_per_m?} (clear PMMA 1.49, polycarbonate 1.585, glass 1.52; Fresnel reflection and total internal reflection follow); or remove: true (back to the default). In one undo step."),
+    CommandSpec::new("multiphysics.optics.source", "Light Source", crate::checked!("multiphysics.optics.source", optics::source))
+        .doc_only().icon("settings").contract(&TypedContract::<OpticsSourceInput>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision, name; point_mm and direction (needed for a new one); half_angle_deg (where the intensity halves, 0.5 to 89.5, default 60 = Lambertian; a datasheet's viewing angle is twice it); power_w (radiant, default 1); rays (default 100000; at most 4 million over all sources); radius_mm (emitting disc, default 0); luminous_efficacy_lm_per_w (for lux and candela; 0 clears); wavelength_nm (for the record); or remove: true. At most 64. In one undo step."),
+    CommandSpec::new("multiphysics.optics.receiver", "Light Receiver", crate::checked!("multiphysics.optics.receiver", optics::receiver))
+        .doc_only().icon("settings").contract(&TypedContract::<OpticsReceiverInput>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision, name; point_mm and normal (the way it faces; needed for a new one); radius_mm (sensitive disc, default 1); half_fov_deg (default 90); paired_source (the emitter it watches in a light curtain; empty clears); or remove: true. Receivers count light; they do not block it. At most 256. In one undo step."),
+    CommandSpec::new("multiphysics.optics.detector", "Detector Plane", crate::checked!("multiphysics.optics.detector", optics::detector))
+        .doc_only().icon("settings").contract(&TypedContract::<OpticsDetectorInput>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision, name; center_mm, normal (the side light is counted on), width_mm and height_mm (needed for a new one); up (default the design's z, or y for a plane facing z); cells [across, up] (default 50 × 50; at most 65536 over all planes); two_sided; or remove: true. Irradiance (and illuminance) on a grid; it does not block light. At most 8. In one undo step."),
+    CommandSpec::new("multiphysics.optics.result", "Optical Result", crate::checked!("multiphysics.optics.result", optics::result))
+        .doc_only().noundo().icon("inspect").contract(&TypedContract::<OpticsResultInput>::new()).output(output_schema_for::<OpticsResultReply>)
+        .params("id, run_id? (default the latest), maps? (the detector grids), rays? (the sample rays, design mm). Emitted, escaped and lost power; power absorbed per body (its heat); per receiver the power from each source, crosstalk, clear-path power and whether a test object blocks it; per detector plane peak, mean and minimum irradiance (and lux), uniformity and centroid; the far-field intensity (W/sr, and cd) by angle from the axis with the beam angle (half intensity) and field angle (a tenth)."),
     CommandSpec::new("multiphysics.model.create", "New Study of the Model", crate::checked!("multiphysics.model.create", model::create))
         .doc_only().icon("new").contract(&TypedContract::<ModelCreate>::new()).output(output_schema_for::<ModelReply>)
         .params("name; template? (a 3-D flow template whose fluid and solver settings it starts from, default flow-channel); analysis?: internal (fluid inside the bodies; the domain is their box and its faces are walls) | external (around them, with margin_mm); bodies? (names; default every body) or selection? (a part selection, worked out again at every build); margin_mm?; cell_mm? (default from the bodies); flow?: {kinematic_viscosity_m2_per_s, density_kg_per_m3, end_time_s, converge_tolerance?} (default air, 1.5e-5 m²/s and 1.2 kg/m³, for 2 s, stopping once the goals settle to 0.1 %; the time step follows from the smallest cell, the inflow speed and the viscosity). Builds the case from the design's bodies in one undo step; nothing runs."),

@@ -33,6 +33,7 @@ pub mod model;
 pub mod modules;
 pub mod motion;
 mod obstacles;
+pub mod optics;
 pub mod parts;
 pub mod report;
 pub mod result_views;
@@ -601,7 +602,7 @@ pub fn profile_for_solver(solver: &str) -> Option<&'static str> {
         "maxwell1d" => "fdtd-em",
         "euler1d" => "fvm-compressible",
         "rf_tem" => "si-pi-emc",
-        "optics_sequential" => "optical-rays",
+        "optics_sequential" | "optics_raytrace3d" => "optical-rays",
         "chemistry_batch" => "chemical-reactors",
         "acoustic_kspace2d" | "acoustic_fdtd3d" => "acoustic-kspace2d",
         "spice_circuit" => "spice-circuit",

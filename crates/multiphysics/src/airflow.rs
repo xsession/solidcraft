@@ -164,6 +164,8 @@ pub const GPU_LOCAL_MESH: Requirement = Requirement { capability: "gpu_lattice_l
 pub const CLOSED_AIR_FILL: Requirement = Requirement { capability: "closed_air_fill_v1", versions: &["0.19.0"] };
 /// Sound in three dimensions around and inside the model's bodies (`acoustic_fdtd3d`).
 pub const ACOUSTIC_FDTD3D: Requirement = Requirement { capability: "acoustic_fdtd3d_v1", versions: &["0.19.0"] };
+/// Light traced among the model's bodies (`optics_raytrace3d`).
+pub const OPTICS_RAYTRACE3D: Requirement = Requirement { capability: "optics_raytrace3d_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
     capability: "goals_v2",
     versions: &["0.8.0", "0.9.0", "0.10.0", "0.11.0", "0.12.0", "0.13.0", "0.14.0", "0.15.0", "0.16.0", "0.17.0", "0.18.0", "0.19.0"],
@@ -228,6 +230,10 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     }
     if crate::acoustics::is_acoustic(case) {
         out.push(ACOUSTIC_FDTD3D);
+        return out;
+    }
+    if crate::optics::is_optical(case) {
+        out.push(OPTICS_RAYTRACE3D);
         return out;
     }
     if nonempty_array(case, "obstacles") {
@@ -1099,8 +1105,8 @@ fn validate_bodies(case: &Value, value: &Value) -> Result<()> {
     if array.is_empty() {
         return Ok(());
     }
-    // The acoustic solver reflects sound off the same closed surfaces.
-    if !crate::acoustics::is_acoustic(case) {
+    // The acoustic and optical solvers reflect sound and light off the same closed surfaces.
+    if !crate::acoustics::is_acoustic(case) && !crate::optics::is_optical(case) {
         flow_solver(case, "surface bodies")?;
     }
     let obstacles = case.get("obstacles").and_then(Value::as_array).map_or(0, Vec::len);

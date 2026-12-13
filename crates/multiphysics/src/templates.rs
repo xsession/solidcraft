@@ -48,6 +48,7 @@ const SOURCES: &[(&str, &str, &str)] = &[
     ("landau-damping", "Kinetic · Landau damping (Vlasov–Poisson)", include_str!("../data/templates/landau-damping.json")),
     ("lbm-taylor-green", "Flow · D2Q9 Taylor–Green", include_str!("../data/templates/lbm-taylor-green.json")),
     ("lennard-jones-md", "Atomistics · Lennard-Jones chain MD", include_str!("../data/templates/lennard-jones-md.json")),
+    ("light-curtain", "Optics · 3D rays among bodies (LED, light curtain)", include_str!("../data/templates/light-curtain.json")),
     ("maxwell1d", "EM · Yee Maxwell 1D", include_str!("../data/templates/maxwell1d.json")),
     ("multiphase-bubble-column", "Multiphase · Euler–Euler bubble column", include_str!("../data/templates/multiphase-bubble-column.json")),
     ("multiphase-vof-stir", "Multiphase · stirred compressible VOF", include_str!("../data/templates/multiphase-vof-stir.json")),

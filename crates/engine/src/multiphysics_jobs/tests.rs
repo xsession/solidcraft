@@ -1322,3 +1322,68 @@ fn an_acoustic_study_places_sources_and_microphones_around_the_model() {
     let why = s.execute("multiphysics.acoustics.source", &json!({"id":flow,"expected_revision":r,"name":"x","point_mm":[0,0,0]})).unwrap_err().to_string();
     assert!(why.contains("not an acoustic study"), "{why}");
 }
+
+#[test]
+fn an_optical_study_places_emitters_receivers_and_detectors_around_the_model() {
+    let mut s = duct_session();
+    let reply = s.execute("multiphysics.optics.create", &json!({"name":"Duct curtain"})).unwrap();
+    let id = reply["study"]["id"].as_str().unwrap().to_string();
+    let case = &reply["study"]["case"];
+    assert_eq!(case["solver"], "optics_raytrace3d", "{reply}");
+    // The design's body, in metres from the design's origin; the template's own are gone.
+    assert_eq!(case["bodies"].as_array().unwrap().len(), 1, "{reply}");
+    assert_eq!(case["bodies"][0]["name"], "Duct", "{reply}");
+    assert_eq!(case["default_surface"], json!({"kind": "absorb"}), "{reply}");
+    let revision = |s: &Session| s.doc.multiphysics.study(&id).unwrap().revision;
+    let r = revision(&s);
+    let reply = s
+        .execute(
+            "multiphysics.optics.source",
+            &json!({"id":id,"expected_revision":r,"name":"ir","point_mm":[-50.0,20.0,20.0],"direction":[1,0,0],"half_angle_deg":5.0,"power_w":0.01,"rays":2000,"wavelength_nm":940.0}),
+        )
+        .unwrap();
+    assert_eq!(reply["study"]["case"]["sources"][0]["position_m"], json!([-0.05, 0.02, 0.02]), "{reply}");
+    assert_eq!(reply["study"]["case"]["sources"][0]["wavelength_nm"], json!(940.0), "{reply}");
+    let r = revision(&s);
+    s.execute(
+        "multiphysics.optics.receiver",
+        &json!({"id":id,"expected_revision":r,"name":"rx","point_mm":[150.0,20.0,20.0],"normal":[-1,0,0],"radius_mm":2.0,"paired_source":"ir"}),
+    )
+    .unwrap();
+    let r = revision(&s);
+    let reply = s
+        .execute("multiphysics.optics.detector", &json!({"id":id,"expected_revision":r,"name":"wall","center_mm":[160.0,20.0,20.0],"normal":[-1,0,0],"width_mm":80.0,"height_mm":60.0,"cells":[16,12]}))
+        .unwrap();
+    // Facing along x, its height runs along the design's z.
+    assert_eq!(reply["study"]["case"]["detectors"][0]["up"], json!([0.0, 0.0, 1.0]), "{reply}");
+    assert_eq!(reply["study"]["case"]["detectors"][0]["width_m"], json!(0.08), "{reply}");
+    let r = revision(&s);
+    s.execute("multiphysics.optics.surface", &json!({"id":id,"expected_revision":r,"body":"Duct","surface":{"kind":"mirror","reflectance":0.9}})).unwrap();
+    let r = revision(&s);
+    let reply = s.execute("multiphysics.optics.set", &json!({"id":id,"expected_revision":r,"test_objects":["Duct"],"max_bounces":20})).unwrap();
+    let case = &reply["study"]["case"];
+    assert_eq!(case["surfaces"]["Duct"], json!({"kind":"mirror","reflectance":0.9}), "{reply}");
+    assert_eq!(case["test_objects"], json!(["Duct"]), "{reply}");
+    assert_eq!(case["receivers"][0]["paired_source"], "ir", "{reply}");
+    assert_eq!(case["max_bounces"], 20, "{reply}");
+    // Refusals: a stale revision, an unknown name, bad values, no run yet.
+    let r = revision(&s);
+    assert!(s.execute("multiphysics.optics.receiver", &json!({"id":id,"expected_revision":r - 1,"name":"b","point_mm":[0,0,0],"normal":[1,0,0]})).is_err());
+    assert!(s.execute("multiphysics.optics.detector", &json!({"id":id,"expected_revision":r,"name":"nope","remove":true})).is_err());
+    assert!(s.execute("multiphysics.optics.surface", &json!({"id":id,"expected_revision":r,"body":"Duct","surface":{"kind":"refract","index":0.5}})).is_err());
+    assert!(s.execute("multiphysics.optics.source", &json!({"id":id,"expected_revision":r,"name":"new","point_mm":[0,0,0]})).is_err());
+    assert!(s.execute("multiphysics.optics.receiver", &json!({"id":id,"expected_revision":r,"name":"rx","paired_source":"ghost"})).is_err());
+    assert!(s.execute("multiphysics.optics.result", &json!({"id":id})).is_err());
+    // Removing the emitter leaves its receiver watching nothing.
+    s.execute("multiphysics.optics.source", &json!({"id":id,"expected_revision":r,"name":"ir","remove":true})).unwrap();
+    let link = s.doc.multiphysics.study(&id).unwrap().model.clone().unwrap();
+    assert!(link.optics.as_ref().unwrap().sources.is_empty() && link.optics.as_ref().unwrap().receivers[0].paired_source.is_none());
+    // Neither an acoustic nor a flow study is an optical one, nor the other way round.
+    let r = revision(&s);
+    let why = s.execute("multiphysics.acoustics.microphone", &json!({"id":id,"expected_revision":r,"name":"m","point_mm":[0,0,0]})).unwrap_err().to_string();
+    assert!(why.contains("not an acoustic study"), "{why}");
+    let flow = s.execute("multiphysics.model.create", &json!({"name":"Duct flow","cell_mm":4.0})).unwrap()["study"]["id"].as_str().unwrap().to_string();
+    let r = s.doc.multiphysics.study(&flow).unwrap().revision;
+    let why = s.execute("multiphysics.optics.source", &json!({"id":flow,"expected_revision":r,"name":"x","point_mm":[0,0,0],"direction":[1,0,0]})).unwrap_err().to_string();
+    assert!(why.contains("not an optical study"), "{why}");
+}

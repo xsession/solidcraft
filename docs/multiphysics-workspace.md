@@ -103,7 +103,7 @@ Mesh exposes actual case discretization settings. Coupling explains the unavaila
 The structural check covers bounded inputs; the numerical companion checks its full case schema and prerequisites at execution.
 An empty structural error list is not numerical or physical qualification.
 
-The catalogue contains 34 design profiles. The 57 templates cover 46 bounded case types in the Rust port,
+The catalogue contains 34 design profiles. The 58 templates cover 47 bounded case types in the Rust port,
 for all 34 profiles. The Wizard filters templates by analysis type, and **Use template** in the
 template list opens the Wizard on its summary.
 Catalogue presence is separate from executable support. Cases use generated or explicit numerical representations.
@@ -834,6 +834,42 @@ as rigid, such as a floor.
 The results are valid up to about c / (10 · cell); the report and the panel say the limit.
 Higher frequencies need smaller cells, which means a smaller domain. Mechanical vibration of the
 walls themselves is not modelled: the walls stay still and only reflect or absorb.
+
+## Optics: LED lighting and light curtains (cfd-solvers-rs 0.19.0)
+
+An optical study traces light among the loaded model's bodies (`optics_raytrace3d_v1`). Make
+one with `multiphysics.optics.create`. Rays leave each source in a `cos^m` pattern set by its
+half-intensity angle (60° is a bare, Lambertian LED; a datasheet's viewing angle is twice the
+half angle), from a point or a small disc. Each ray is followed through reflections and
+refractions until it leaves the scene, is absorbed, or reaches the bounce limit. Random numbers
+come from a fixed seed, so a study gives the same numbers on every run and machine.
+
+- **Surfaces** (Input data → *Sources*): bodies absorb light until given a surface: a mirror
+  or a diffuse (white) reflector with its reflectance, or a clear material with its refractive
+  index (PMMA 1.49, polycarbonate 1.585, glass 1.52). Clear bodies reflect and transmit by
+  Fresnel's equations, so lenses, light guides and total internal reflection work. Pick a face
+  to name its body.
+- **Light sources, receivers and detector planes**: placed at a picked or typed point, with a
+  direction. A receiver is a photodiode's disc with a field of view. It can be paired with the
+  emitter whose beam it watches. A detector plane counts irradiance (and illuminance, for
+  sources given a luminous efficacy) on a grid. Neither blocks light.
+- **Light curtains**: name the bodies that stand for what the curtain must detect, such as a
+  test rod, as test objects. The run is traced with and without them. A receiver is blocked when
+  its paired emitter delivers less than half its clear-path power (`switch_fraction`). The
+  results also give each receiver's crosstalk: the light from the other emitters, relative to
+  the paired one.
+- **What the rays found** (Results → *Point Parameters*): which beams are broken, every
+  receiver's power and share of its clear path, each detector plane's peak, mean and minimum
+  irradiance or lux with its uniformity and centre of light, and the far-field intensity
+  against the angle from the beam's axis. The far field gives the beam angle (half intensity)
+  and the field angle (a tenth). The power balance shows emitted, escaped and lost power, and the
+  power each body absorbs, which is the heat the light leaves in it. The view draws the
+  detector maps as heat maps on the model and sample rays as lines, and rings each receiver
+  green (clear) or red (blocked).
+
+The counts are Monte Carlo: a count of N rays varies by about 1/√N, so a small receiver needs
+many rays. Wavelength is recorded but not used: refractive indices do not change with it,
+and interference and diffraction are not modelled.
 
 ## Results mesh
 

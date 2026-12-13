@@ -1401,3 +1401,171 @@ pub struct AcousticWavReply {
     pub sample_rate_hz: f64,
     pub full_scale_pa: f64,
 }
+
+// ---------------------------------------------------------------- optics of the loaded model
+
+/// `multiphysics.optics.create`: an optical study of the loaded model.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpticsCreate {
+    pub name: String,
+    /// Bodies of the design; empty or absent means every body.
+    #[serde(default)]
+    pub bodies: Vec<String>,
+    /// A part selection whose bodies the study uses; not with `bodies`.
+    #[serde(default)]
+    pub selection: Option<String>,
+}
+
+/// `multiphysics.optics.set`: the run's settings and the light curtain's test objects.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpticsSet {
+    pub id: String,
+    pub expected_revision: u64,
+    /// The surface of bodies without their own.
+    #[serde(default)]
+    pub default_surface: Option<solidcraft_multiphysics::optics::OpticalSurface>,
+    /// Bodies standing for what a light curtain must detect (replaces the list).
+    #[serde(default)]
+    pub test_objects: Option<Vec<String>>,
+    #[serde(default)]
+    pub max_bounces: Option<usize>,
+    /// Sample rays kept to draw, at most 2000.
+    #[serde(default)]
+    pub path_rays: Option<usize>,
+    /// A receiver is blocked below this fraction of its clear-path power, between 0 and 1.
+    #[serde(default)]
+    pub switch_fraction: Option<f64>,
+    #[serde(default)]
+    pub seed: Option<u64>,
+}
+
+/// `multiphysics.optics.surface`: a body's own optical surface.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpticsSurfaceInput {
+    pub id: String,
+    pub expected_revision: u64,
+    pub body: String,
+    #[serde(default)]
+    pub surface: Option<solidcraft_multiphysics::optics::OpticalSurface>,
+    /// Back to the default surface.
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.optics.source`: add, change or remove a light source.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpticsSourceInput {
+    pub id: String,
+    pub expected_revision: u64,
+    pub name: String,
+    /// Where it is in the design, mm (needed for a new source).
+    #[serde(default)]
+    pub point_mm: Option<[f64; 3]>,
+    /// The way its beam points (needed for a new source).
+    #[serde(default)]
+    pub direction: Option<[f64; 3]>,
+    /// Where the intensity is half the axis's, degrees (default 60: Lambertian).
+    #[serde(default)]
+    pub half_angle_deg: Option<f64>,
+    /// Radiant power, W (default 1).
+    #[serde(default)]
+    pub power_w: Option<f64>,
+    /// Rays it emits (default 100000).
+    #[serde(default)]
+    pub rays: Option<usize>,
+    /// The emitting area's radius, mm (default 0: a point).
+    #[serde(default)]
+    pub radius_mm: Option<f64>,
+    /// lm per W, for lux and candela; 0 clears it.
+    #[serde(default)]
+    pub luminous_efficacy_lm_per_w: Option<f64>,
+    /// For the record; 0 clears it.
+    #[serde(default)]
+    pub wavelength_nm: Option<f64>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.optics.receiver`: add, change or remove a receiver.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpticsReceiverInput {
+    pub id: String,
+    pub expected_revision: u64,
+    pub name: String,
+    #[serde(default)]
+    pub point_mm: Option<[f64; 3]>,
+    /// The way it faces (needed for a new receiver).
+    #[serde(default)]
+    pub normal: Option<[f64; 3]>,
+    /// Its sensitive disc's radius, mm (default 1).
+    #[serde(default)]
+    pub radius_mm: Option<f64>,
+    /// Degrees (default 90).
+    #[serde(default)]
+    pub half_fov_deg: Option<f64>,
+    /// The source whose beam it watches; an empty name clears it.
+    #[serde(default)]
+    pub paired_source: Option<String>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.optics.detector`: add, change or remove a detector plane.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpticsDetectorInput {
+    pub id: String,
+    pub expected_revision: u64,
+    pub name: String,
+    #[serde(default)]
+    pub center_mm: Option<[f64; 3]>,
+    /// The side light is counted on faces this way (needed for a new plane).
+    #[serde(default)]
+    pub normal: Option<[f64; 3]>,
+    /// The plane's height direction (default the design's z, or y for a plane facing z).
+    #[serde(default)]
+    pub up: Option<[f64; 3]>,
+    #[serde(default)]
+    pub width_mm: Option<f64>,
+    #[serde(default)]
+    pub height_mm: Option<f64>,
+    /// Cells across and up (default 50 × 50; at most 65536 over all planes).
+    #[serde(default)]
+    pub cells: Option<[usize; 2]>,
+    #[serde(default)]
+    pub two_sided: Option<bool>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.optics.result`: what an optical run found.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpticsResultInput {
+    pub id: String,
+    /// A kept run of the study; absent: its latest.
+    #[serde(default)]
+    pub run_id: Option<String>,
+    /// Include the detector planes' grids.
+    #[serde(default)]
+    pub maps: bool,
+    /// Include the sample rays.
+    #[serde(default)]
+    pub rays: bool,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct OpticsResultReply {
+    pub id: String,
+    pub run_id: String,
+    pub result: solidcraft_multiphysics::optics::OpticsResult,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub maps: Vec<solidcraft_multiphysics::optics::DetectorMap>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub rays: Vec<solidcraft_multiphysics::optics::RayPath>,
+}

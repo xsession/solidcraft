@@ -18,6 +18,26 @@
   up to a tenth of a wavelength per cell; the report names that frequency. A source's level one
   metre away is within 1 dB in free field and a closed box's first mode is within 2% of
   c / 2L (`tests/acoustic3d.rs`). Example: `acoustic-room`.
+- `optics_raytrace3d_v1`: an `optics_raytrace3d` case, light among solid bodies in three
+  dimensions by Monte Carlo ray tracing, for LED lighting, reflectors, lenses and infrared light
+  curtains. Each body (a closed triangle surface) has a surface: absorbing, a mirror, a diffuse
+  (Lambertian) reflector, or a clear material of a refractive index, reflecting and transmitting
+  by Fresnel's equations for unpolarised light, with optional bulk absorption. Sources emit a
+  `cos^m` pattern about an axis set by its half-intensity angle (60 degrees is Lambertian), from a
+  point or a disc, with an optional luminous efficacy for photometric results. Receivers are
+  discs with a field of view that count the power from each source; detector planes count
+  irradiance (and illuminance) on a grid; light leaving the scene gives the far-field intensity,
+  the beam angle and the field angle. With `test_objects`, a second trace without them gives each
+  receiver's clear-path power, and a receiver whose paired source delivers less than
+  `switch_fraction` of it is blocked. The run writes `optics_report.json` (energy balance,
+  per-body absorbed power, receivers with crosstalk, detector statistics, far field),
+  `detectors.json` (the grids) and `ray_paths.json` (sample rays for display). Fixed seeds in
+  fixed chunks of rays give the same numbers on any number of threads. A Lambertian source's
+  on-axis irradiance is within 6% of P / (π d²) and its beam angle within 4 degrees of 120, a
+  mirror returns its reflectance, a glass slab transmits within 0.5% of (1 - R) / (1 + R), rays
+  bend by Snell's law within 0.2 degrees, light trapped in a clear cube matches the
+  total-internal-reflection condition, and a rod breaks the beam it stands in
+  (`tests/raytrace3d.rs`). Example: `light-curtain`.
 - `cfd-solve suite DIRECTORY --out DIRECTORY` runs every case file of a folder, each in a
   process of its own and into a folder of its own, and writes `suite_report.json`: per case the
   solver, where it ran, whether it finished (and what it said if not), the time and the most
