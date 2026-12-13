@@ -36,7 +36,9 @@ conditions, a system's separate studies), not a single one, and a grid must stil
    ```
 
    `--card NAME` offers only the cards with that in their name (repeat it for more), `--cpu N`
-   offers N processor slots (1 unless given), `--integrated` offers integrated graphics too.
+   offers N processor slots (1 unless given), `--integrated` offers integrated graphics too. All slots
+   work at the same time. Integrated graphics are several times slower than most cards, so a
+   study sent there when the others are busy can be the last of a batch to finish.
    Without `--listen` the server is reachable from its own machine only.
 
 4. On the machine you work at, which may run a server as well:

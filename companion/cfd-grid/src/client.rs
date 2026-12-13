@@ -187,7 +187,7 @@ fn ranked(answers: &[Answer], needs: &Needs) -> Result<Vec<String>> {
         let fit: Vec<_> = status.slots.iter().filter(|s| suits(&s.name, s.gpu, needs)).collect();
         able |= !fit.is_empty();
         let open: Vec<_> = fit.iter().filter(|s| !s.busy).collect();
-        if let Some(largest) = open.iter().map(|s| s.max_buffer_bytes).max() {
+        if let Some(largest) = open.iter().map(|s| s.memory_bytes).max() {
             free.push((largest, open.len(), name.clone()));
         }
     }
@@ -284,7 +284,7 @@ mod tests {
     use crate::proto::Slot;
 
     fn server(name: &str, slots: &[(&str, bool, u64, bool)]) -> Answer {
-        let slots = slots.iter().map(|(n, gpu, size, busy)| Slot { name: (*n).into(), gpu: *gpu, max_buffer_bytes: *size, busy: *busy }).collect();
+        let slots = slots.iter().map(|(n, gpu, size, busy)| Slot { name: (*n).into(), gpu: *gpu, memory_bytes: *size, busy: *busy }).collect();
         (name.into(), Ok(StatusReply { solvers: vec!["flow".into()], slots, ..Default::default() }))
     }
 

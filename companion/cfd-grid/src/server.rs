@@ -21,7 +21,7 @@ const MAX_SAID: usize = 16 << 10;
 pub struct Place {
     pub name: String,
     pub gpu: bool,
-    pub max_buffer_bytes: u64,
+    pub memory_bytes: u64,
     /// `CFD_SOLVE_GPU` for the solver.
     pub card: Option<String>,
 }
@@ -60,6 +60,19 @@ async fn ask(solver: &Path, args: &[&str]) -> Result<String> {
     Ok(String::from_utf8_lossy(&out.stdout).trim().to_string())
 }
 
+/// Each NVIDIA card's name and memory, as `nvidia-smi` gives them. Vulkan's buffer limit is the
+/// same 4 GB for a small card and a large one, so it cannot rank them.
+async fn nvidia_memories() -> String {
+    let query = ["--query-gpu=name,memory.total", "--format=csv,noheader,nounits"];
+    ask(Path::new("nvidia-smi"), &query).await.unwrap_or_default()
+}
+
+/// The memory in bytes of the card called `name` in `nvidia-smi`'s lines of `name, MiB`.
+fn memory_of(lines: &str, name: &str) -> Option<u64> {
+    let (_, mib) = lines.lines().filter_map(|l| l.rsplit_once(',')).find(|(card, _)| card.trim() == name)?;
+    mib.trim().parse::<u64>().ok()?.checked_mul(1 << 20)
+}
+
 /// This machine's slots: its graphics cards (`integrated` ones too if asked), `only` those whose
 /// name holds one of the given words, and `processor` shares of the processor.
 pub async fn places(solver: &Path, processor: usize, integrated: bool, only: &[String]) -> Result<Vec<Place>> {
@@ -68,6 +81,7 @@ pub async fn places(solver: &Path, processor: usize, integrated: bool, only: &[S
         Ok(text) => serde_json::from_str(&text).map_err(|e| format!("the solver's list of cards: {e}"))?,
         Err(_) => Vec::new(),
     };
+    let memories = nvidia_memories().await;
     let mut places: Vec<Place> = cards
         .into_iter()
         .filter(|c| c.kind == "discrete" || (integrated && c.kind == "integrated"))
@@ -75,11 +89,11 @@ pub async fn places(solver: &Path, processor: usize, integrated: bool, only: &[S
         .map(|c| Place {
             name: format!("{} #{}", c.name, c.index),
             gpu: true,
-            max_buffer_bytes: c.max_buffer_bytes,
+            memory_bytes: memory_of(&memories, &c.name).unwrap_or(c.max_buffer_bytes),
             card: Some(format!("#{}", c.index)),
         })
         .collect();
-    places.extend((1..=processor).map(|i| Place { name: format!("processor {i}"), gpu: false, max_buffer_bytes: 0, card: None }));
+    places.extend((1..=processor).map(|i| Place { name: format!("processor {i}"), gpu: false, memory_bytes: 0, card: None }));
     Ok(places)
 }
 
@@ -140,7 +154,7 @@ impl Service {
         if fit.is_empty() {
             return Err(Status::failed_precondition("no slot of this server suits the case"));
         }
-        let free = fit.into_iter().filter(|i| !busy[*i]).max_by_key(|i| (self.setup.places[*i].max_buffer_bytes, std::cmp::Reverse(*i)));
+        let free = fit.into_iter().filter(|i| !busy[*i]).max_by_key(|i| (self.setup.places[*i].memory_bytes, std::cmp::Reverse(*i)));
         let index = free.ok_or_else(|| Status::resource_exhausted("every slot that suits the case is busy"))?;
         busy[index] = true;
         Ok(Held { busy: self.busy.clone(), index })
@@ -156,7 +170,7 @@ impl Grid for Service {
             .places
             .iter()
             .zip(busy)
-            .map(|(p, busy)| Slot { name: p.name.clone(), gpu: p.gpu, max_buffer_bytes: p.max_buffer_bytes, busy })
+            .map(|(p, busy)| Slot { name: p.name.clone(), gpu: p.gpu, memory_bytes: p.memory_bytes, busy })
             .collect();
         Ok(Response::new(StatusReply {
             version: env!("CARGO_PKG_VERSION").into(),
@@ -325,6 +339,14 @@ pub async fn serve(listener: tokio::net::TcpListener, setup: Setup, stop: impl s
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_cards_memory_comes_from_its_driver() {
+        let lines = "NVIDIA GeForce GTX 1050 Ti, 4096\nTesla V100-PCIE-32GB, 32768";
+        assert_eq!(memory_of(lines, "Tesla V100-PCIE-32GB"), Some(32 << 30));
+        assert_eq!(memory_of(lines, "Intel(R) HD Graphics 530 (SKL GT2)"), None);
+        assert_eq!(memory_of("", "Tesla V100-PCIE-32GB"), None);
+    }
 
     #[test]
     fn tokens_are_compared_whole() {

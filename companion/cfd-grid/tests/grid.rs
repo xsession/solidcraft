@@ -33,7 +33,7 @@ fn folder(name: &str) -> PathBuf {
 }
 
 fn card(name: &str, number: usize, size: u64) -> Place {
-    Place { name: name.into(), gpu: true, max_buffer_bytes: size, card: Some(format!("#{number}")) }
+    Place { name: name.into(), gpu: true, memory_bytes: size, card: Some(format!("#{number}")) }
 }
 
 /// The script, written once before any test starts a process: a process started meanwhile would

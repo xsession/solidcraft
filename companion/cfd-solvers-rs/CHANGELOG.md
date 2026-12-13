@@ -18,6 +18,10 @@
   up to a tenth of a wavelength per cell; the report names that frequency. A source's level one
   metre away is within 1 dB in free field and a closed box's first mode is within 2% of
   c / 2L (`tests/acoustic3d.rs`). Example: `acoustic-room`.
+- Sound on a graphics card (`gpu_acoustic_kspace2d_v1`) no longer uses the card's own sine and
+  cosine, which are coarse on Intel graphics: in a 3000-step test its error
+  against the processor's double precision fell from 0.4% of the peak to 0.0003% there, and from
+  0.01% to 0.0003% on NVIDIA cards.
 - `cfd-solve cards [--json]` lists the graphics cards this build can run on. `CFD_SOLVE_GPU` (or a
   case's `device`) also takes `#` and a card's number in that list, which tells two cards of one
   model apart.

@@ -63,16 +63,40 @@ fn signed(i: u32, n: u32) -> f32 {
     return f32(i) - f32(n);
 }
 
+// The cosine and sine of `turn` of a full turn, `turn` from 0 to 1/2, to single precision. A
+// card's own may be off by a part in some thousands (Intel's are), which a transform's many
+// stages and steps add up.
+fn cos_sin(turn: f32) -> vec2<f32> {
+    let quarters = 4.0 * turn;
+    let nearest = round(quarters);
+    let x = (quarters - nearest) * (0.25 * TAU);
+    let y = x * x;
+    let s = x * (1.0 + y * (-1.0 / 6.0 + y * (1.0 / 120.0 + y * (-1.0 / 5040.0 + y * (1.0 / 362880.0)))));
+    let c = 1.0 + y * (-0.5 + y * (1.0 / 24.0 + y * (-1.0 / 720.0 + y * (1.0 / 40320.0 - y / 3628800.0))));
+    if (nearest == 1.0) {
+        return vec2<f32>(-s, c);
+    }
+    if (nearest == 2.0) {
+        return vec2<f32>(-c, -s);
+    }
+    return vec2<f32>(c, s);
+}
+
+// sin(x) / x, by its series where that is exact to single precision.
+fn sinc(x: f32) -> f32 {
+    if (x > 1.6) {
+        return sin(x) / x;
+    }
+    let y = x * x;
+    return 1.0 + y * (-1.0 / 6.0 + y * (1.0 / 120.0 + y * (-1.0 / 5040.0 + y * (1.0 / 362880.0 + y * (-1.0 / 39916800.0 + y / 6227020800.0)))));
+}
+
 // A mode's wave numbers for a slope (none at the highest mode of an axis), each times the
 // k-space correction of the time step.
 fn slope(id: vec3<u32>) -> vec2<f32> {
     let k = vec2<f32>(signed(id.x, p.size.x) * p.wave.x, signed(id.y, p.size.y) * p.wave.y);
     let x = p.medium.w * length(k);
-    var correction = 1.0;
-    if (x > 1e-6) {
-        correction = sin(x) / x;
-    }
-    var out = k * correction;
+    var out = k * sinc(x);
     if (id.x == p.size.x / 2u) {
         out.x = 0.0;
     }
@@ -104,8 +128,8 @@ fn transform(@builtin(global_invocation_id) id: vec3<u32>) {
     let row = id.y * p.size.x + id.x - t * step;
     let a = src[row + low * step];
     let b = src[row + high * step];
-    let angle = TAU * f32(within) / f32(stage.span);
-    let turned = times(vec2<f32>(cos(angle), stage.sign * sin(angle)), b);
+    let factor = cos_sin(f32(within) / f32(stage.span));
+    let turned = times(vec2<f32>(factor.x, stage.sign * factor.y), b);
     if (place < stage.half) {
         dst[row + t * step] = a + turned;
     } else {
