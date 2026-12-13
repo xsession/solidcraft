@@ -20,6 +20,8 @@ message Slot {
   // The card's memory, bytes; where its driver does not say, the largest buffer it allows.
   uint64 memory_bytes = 3;
   bool busy = 4;
+  // A card's measured speed by solver: case types compare only with themselves.
+  map<string, double> speeds = 5;
 }
 
 message StatusReply {
@@ -35,10 +37,16 @@ message StatusReply {
 message RunRequest {
   // The case file's bytes (JSON).
   bytes case_json = 1;
+  // The slot to run in, by its name; empty for the server's choice.
+  string slot = 2;
+  // Nothing else of the sender waits for a card: a study large enough may have all the cards
+  // that are free, and its solver shares it out between them.
+  bool share = 3;
 }
 
 message Started {
   string host = 1;
+  // The slot it runs in, or several joined by " + ".
   string slot = 2;
 }
 

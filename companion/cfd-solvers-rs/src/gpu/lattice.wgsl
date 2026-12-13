@@ -15,6 +15,7 @@ struct Params {
     nx: u32,
     ny: u32,
     nz: u32,
+    // Cells a copy has room for: the stride between its directions.
     n: u32,
     // Threads per row of the 2-D dispatch (workgroups along x times 64).
     row: u32,
@@ -34,6 +35,9 @@ struct Params {
     // The case's grid (cells along x, y, z) whose cells each carry an acceleration of their
     // own (buoyancy); w is 1 when they do, 2 when the grid's cells are uneven too.
     grid: vec4<u32>,
+    // Cells are numbered over the whole lattice, of which this card may hold only a slab of
+    // layers along z: x is the first cell it holds; the dispatch runs the z cells from y on.
+    slab: vec4<u32>,
 }
 
 // One internal fan: its push along `axis` (lattice acceleration) and, with a speed, its turn.
@@ -109,7 +113,7 @@ fn opposite(q: u32) -> u32 {
 
 // Five directions per buffer: direction q of cell n.
 fn load(q: u32, n: u32) -> f32 {
-    let i = (q % 5u) * p.n + n;
+    let i = (q % 5u) * p.n + n - p.slab.x;
     switch (q / 5u) {
         case 0u: { return src0[i]; }
         case 1u: { return src1[i]; }
@@ -119,7 +123,7 @@ fn load(q: u32, n: u32) -> f32 {
 }
 
 fn store(q: u32, n: u32, v: f32) {
-    let i = (q % 5u) * p.n + n;
+    let i = (q % 5u) * p.n + n - p.slab.x;
     switch (q / 5u) {
         case 0u: { dst0[i] = v; }
         case 1u: { dst1[i] = v; }
@@ -324,10 +328,11 @@ fn gather(n: u32, at: vec3<i32>, f: ptr<function, array<f32, 19>>) {
 
 @compute @workgroup_size(64)
 fn step(@builtin(global_invocation_id) id: vec3<u32>) {
-    let n = id.x + id.y * p.row;
-    if (n >= p.n) {
+    let i = id.x + id.y * p.row;
+    if (i >= p.slab.z) {
         return;
     }
+    let n = p.slab.y + i;
     let word = info[n];
     let kind = word & 7u;
     if (kind == SOLID) {
@@ -494,12 +499,13 @@ fn step(@builtin(global_invocation_id) id: vec3<u32>) {
 // Each cell's density and velocity (lattice) from the populations in the source copy.
 @compute @workgroup_size(64)
 fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
-    let n = id.x + id.y * p.row;
-    if (n >= p.n) {
+    let i = id.x + id.y * p.row;
+    if (i >= p.slab.z) {
         return;
     }
+    let n = p.slab.y + i;
     if (kind_of(n) == SOLID) {
-        moments[n] = vec4<f32>(1.0, 0.0, 0.0, 0.0);
+        moments[n - p.slab.x] = vec4<f32>(1.0, 0.0, 0.0, 0.0);
         return;
     }
     var rho = 1.0;
@@ -509,7 +515,7 @@ fn measure(@builtin(global_invocation_id) id: vec3<u32>) {
         rho += v;
         m += vec3<f32>(f32(CX[q]), f32(CY[q]), f32(CZ[q])) * v;
     }
-    moments[n] = vec4<f32>(rho, m / rho);
+    moments[n - p.slab.x] = vec4<f32>(rho, m / rho);
 }
 
 var<workgroup> partial: array<vec4<f32>, 256>;
@@ -560,10 +566,11 @@ fn probe(@builtin(workgroup_id) group: vec3<u32>, @builtin(local_invocation_inde
 // destination copy.
 @compute @workgroup_size(64)
 fn start(@builtin(global_invocation_id) id: vec3<u32>) {
-    let n = id.x + id.y * p.row;
-    if (n >= p.n) {
+    let i = id.x + id.y * p.row;
+    if (i >= p.slab.z) {
         return;
     }
+    let n = p.slab.y + i;
     // The starting velocity rides in the last inlet slot.
     let u = inlets[7].xyz;
     for (var q = 0u; q < 19u; q++) {

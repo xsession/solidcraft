@@ -30,7 +30,8 @@ use crate::{
     fvm::{PressureBoundaryType, TurbulenceModel, VelocityBoundaryType},
     gpu::{
         self,
-        lattice::{self as lb, FanGpu, Lattice, ProbeGpu, RegionGpu, Setup},
+        lattice::{self as lb, FanGpu, ProbeGpu, RegionGpu, Setup},
+        split::Split,
     },
     io::{self, DataArray, VtuMesh},
     require, Result, SolverError,
@@ -686,8 +687,7 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         grid: case.thermal.as_ref().and_then(|t| t.buoyancy.as_ref()).map(|_| d),
         grid_planes: if uneven { grid_of.iter().flatten().map(|c| *c as u32).collect() } else { Vec::new() },
     };
-    let card = gpu::open(settings.device.as_deref())?;
-    let mut lattice = Lattice::new(&card, &setup)?;
+    let mut lattice = Split::new(gpu::open_all(settings.device.as_deref(), &settings.devices)?, &setup)?;
     drop(setup);
     // The card's name is in `gpu_lattice.json`; the backend is a fixed word a reader can check.
     m.backend = "native_rust_wgpu_gpu".into();
@@ -755,7 +755,7 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         VtuMesh::box_cells(e, case.mesh.lengths, 0.0)?
     };
     let export = VtuMesh { points: full.points, cells: kept.iter().filter_map(|i| full.cells.get(*i).cloned()).collect() };
-    let frame = |lattice: &Lattice| -> Result<Vec<DataArray>> {
+    let frame = |lattice: &Split| -> Result<Vec<DataArray>> {
         let moments = lattice.moments()?;
         let mut sums = vec![[0.0f64; 4]; e[0] * e[1] * e[2]];
         for k in 0..n[2] {
@@ -834,7 +834,7 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     let mut progress = Progress::new(out, total);
     let mut frames = Vec::new();
     // `temperature`: of every cell of the case's grid (K), written with a flow that heat drives.
-    let write = |lattice: &Lattice, step: usize, temperature: Option<&[f64]>, m: &mut RunManifest, frames: &mut Vec<(f64, String)>| -> Result<()> {
+    let write = |lattice: &Split, step: usize, temperature: Option<&[f64]>, m: &mut RunManifest, frames: &mut Vec<(f64, String)>| -> Result<()> {
         if case.results_only {
             return Ok(());
         }
@@ -1010,7 +1010,7 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     let sample_from = total / 2;
     let sample_every = ((total - sample_from) / FLOW_SAMPLES).max(CONTROL_STEPS);
     let mut next_sample = sample_from.max(1);
-    let mut sample = |lattice: &Lattice| -> Result<()> {
+    let mut sample = |lattice: &Split| -> Result<()> {
         let moments = lattice.moments()?;
         if mean_flow.is_empty() {
             mean_flow = vec![[0.0; 3]; moments.len()];
@@ -1301,7 +1301,9 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
     let rate = lattice.cells() as f64 * total as f64 / wall.max(1e-9) / 1e6;
     let report = serde_json::json!({
         "schema": "cfd-solvers-rs/gpu-lattice/1",
-        "device": card.name,
+        "device": lattice.name(),
+        "devices": lattice.shares(),
+        "moves_between_devices": lattice.moves,
         "lattice": n,
         "cells": lattice.cells(),
         "memory_bytes": lb::bytes_for(lattice.cells()),

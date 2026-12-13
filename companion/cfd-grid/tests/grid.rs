@@ -11,7 +11,7 @@ const TOKEN: &str = "0123456789abcdef0123456789abcdef";
 const SOLVER: &str = r#"#!/bin/sh
 case "$1" in
   --version) echo "fake 1"; exit 0 ;;
-  list) echo '["fake"]'; exit 0 ;;
+  list) echo '["fake","collocated_flow3d"]'; exit 0 ;;
 esac
 mkdir -p "$4"
 echo '{"step":1,"steps":2}' > "$4/progress.json"
@@ -33,7 +33,7 @@ fn folder(name: &str) -> PathBuf {
 }
 
 fn card(name: &str, number: usize, size: u64) -> Place {
-    Place { name: name.into(), gpu: true, memory_bytes: size, card: Some(format!("#{number}")) }
+    Place { name: name.into(), gpu: true, memory_bytes: size, speeds: Default::default(), card: Some(format!("#{number}")) }
 }
 
 /// The script, written once before any test starts a process: a process started meanwhile would
@@ -129,5 +129,26 @@ async fn a_dropped_run_frees_its_card() {
         assert!(begun.elapsed() < Duration::from_secs(5), "the card is still held");
         tokio::time::sleep(Duration::from_millis(50)).await;
     }
+    let _ = std::fs::remove_dir_all(&f);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_large_airflow_study_gets_every_free_card_unless_others_wait() {
+    let f = folder("share");
+    let (a, _a) = start("a", vec![card("small", 0, 4), card("large", 1, 32)]).await;
+    let client = Client::new(&a, TOKEN.into()).unwrap();
+    let flow =
+        |sleep: f64| format!(r#"{{"solver":"collocated_flow3d","mesh":{{"dimensions":[300,300,300]}},"gpu":{{}},"sleep":{sleep}}}"#).into_bytes();
+    let ran = client.run(flow(0.0), &f.join("alone")).await.unwrap();
+    assert_eq!(ran.slot, "large + small");
+    assert_eq!(std::fs::read_to_string(f.join("alone/card.txt")).unwrap().trim(), "#1,#0");
+    // With a second one waiting each gets a card.
+    let other = client.queue(&flow(1.0)).unwrap();
+    let (one, two) = (f.join("one"), f.join("two"));
+    let (x, y) = tokio::join!(client.run(flow(1.0), &one), async {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        client.run_queued(other, flow(1.0), &two).await
+    });
+    assert_eq!((x.unwrap().slot, y.unwrap().slot), ("large".into(), "small".into()));
     let _ = std::fs::remove_dir_all(&f);
 }

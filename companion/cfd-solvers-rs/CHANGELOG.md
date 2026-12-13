@@ -22,6 +22,12 @@
   cosine, which are coarse on Intel graphics: in a 3000-step test its error
   against the processor's double precision fell from 0.4% of the peak to 0.0003% there, and from
   0.01% to 0.0003% on NVIDIA cards.
+- Airflow on graphics cards can be shared between several: `gpu.devices` lists them (`["all"]` for
+  every one), or `CFD_SOLVE_GPU=V100,1050`. Each computes a slab of the lattice sized by its
+  measured speed, layers move between cards while the run goes on, and a card too slow to help is
+  left out. `gpu_lattice.json` tells each card's share. On one card model the result is the same
+  bit for bit, however it is split.
+- `cfd-solve cards --json --speed` measures each card for airflow and sound.
 - `cfd-solve cards [--json]` lists the graphics cards this build can run on. `CFD_SOLVE_GPU` (or a
   case's `device`) also takes `#` and a card's number in that list, which tells two cards of one
   model apart.

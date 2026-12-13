@@ -114,18 +114,20 @@ async fn suite(args: &[String]) -> Result<()> {
         return Err("the output folder holds a previous suite; choose a new folder".into());
     }
     let begun = Instant::now();
+    // All are counted as waiting before the first is sent, so the choices reckon with them.
+    let queued: Vec<_> = files.into_iter().map(|file| (read_case(&file).and_then(|case| client.queue(&case)), file)).collect();
     // Enough to keep many machines busy without every case asking all servers all the time.
     let turns = std::sync::Arc::new(tokio::sync::Semaphore::new(64));
-    let tasks: Vec<_> = files
+    let tasks: Vec<_> = queued
         .into_iter()
-        .map(|file| {
+        .map(|(ticket, file)| {
             let name = file.file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_default();
             let (client, turns, folder) = (client.clone(), turns.clone(), out.join(&name));
             let task = tokio::spawn(async move {
                 let _turn = turns.acquire_owned().await;
                 let clock = Instant::now();
-                let ran = match read_case(&file) {
-                    Ok(case) => client.run(case, &folder).await,
+                let ran = match ticket.and_then(|ticket| Ok((ticket, read_case(&file)?))) {
+                    Ok((ticket, case)) => client.run_queued(ticket, case, &folder).await,
                     Err(why) => Err(why),
                 };
                 (ran, clock.elapsed().as_secs_f64())

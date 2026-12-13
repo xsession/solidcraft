@@ -500,3 +500,32 @@ fn sheared_grids_on_the_graphics_card_are_refused_by_name() {
     let why = case.run(&scratch.0).unwrap_err().to_string();
     assert!(why.contains("graphics-card flow solver does not do"), "{why}");
 }
+
+/// The channel with a block in it, shared between slabs of the same card, writes the very fields
+/// and forces of the whole one; a card is named by its number.
+#[test]
+fn a_run_shared_between_cards_gives_the_same_flow() {
+    let Some(_turn) = card() else { return };
+    if std::env::var("CFD_SOLVE_GPU").is_ok() {
+        return;
+    }
+    let run = |tag: &str, devices: serde_json::Value| {
+        let scratch = Scratch::new(tag);
+        let mut case = channel();
+        case["obstacles"] = json!([{"name": "block", "min": [20, 4, 1], "max": [24, 8, 3]}]);
+        case["output"] = json!({"steps": 100, "output_interval": 100});
+        case["gpu"] = json!({"refine": 2, "devices": devices});
+        let case: Case = serde_json::from_value(case).unwrap();
+        case.run(&scratch.0).unwrap();
+        let report: serde_json::Value = serde_json::from_str(&std::fs::read_to_string(scratch.0.join("gpu_lattice.json")).unwrap()).unwrap();
+        let steps = report["steps"].as_u64().unwrap();
+        (std::fs::read(scratch.0.join(format!("flow_{steps:06}.vtu"))).unwrap(), report)
+    };
+    let (whole, report) = run("whole", json!(["#0"]));
+    assert_eq!(report["devices"].as_array().unwrap().len(), 1);
+    let (shared, report) = run("shared", json!(["#0", "#0"]));
+    let shares = report["devices"].as_array().unwrap();
+    assert_eq!(shares.len(), 2);
+    assert_eq!(shares.iter().map(|s| s["layers"].as_u64().unwrap()).sum::<u64>(), 8);
+    assert!(whole == shared, "the shared run wrote other fields");
+}

@@ -3,7 +3,8 @@
 //! A server ([`server`]) offers slots: each of its graphics cards, and shares of its processor.
 //! The client ([`client`]) takes the same commands as `cfd-solve`, finds the best free slot
 //! among the servers it knows, sends the case there and brings the files back. Whole runs are
-//! spread over the machines; one run stays on one card.
+//! spread over the machines, learning how long each slot takes; a large airflow study may have
+//! all the free cards of one machine, between which its solver shares it.
 pub mod client;
 pub mod server;
 
@@ -27,18 +28,40 @@ pub struct Needs {
     pub gpu: bool,
     pub device: Option<String>,
     pub solver: String,
+    /// Large enough, and of a kind, to be shared between the cards of one machine.
+    pub shareable: bool,
+}
+
+/// The fewest lattice cells for which a second card saves time.
+const SHARED_CELLS: f64 = 1.6e7;
+
+/// Whether an airflow case on a card is worth sharing between several: by its cells, or because
+/// it lists the cards itself.
+fn shareable(case: &serde_json::Value, solver: &str, gpu: &serde_json::Value) -> bool {
+    let named = gpu.get("device").and_then(|d| d.as_str()).is_some_and(|d| !d.trim().is_empty());
+    if solver != "collocated_flow3d" || named {
+        return false;
+    }
+    if gpu.get("devices").and_then(|d| d.as_array()).is_some_and(|d| d.len() > 1 || d.iter().any(|d| d == "all")) {
+        return true;
+    }
+    let sides = case.pointer("/mesh/dimensions").and_then(|d| d.as_array()).map(|d| d.iter().filter_map(|n| n.as_f64()).product::<f64>());
+    let refine = gpu.get("refine").and_then(|r| r.as_f64()).unwrap_or(1.0);
+    sides.unwrap_or(0.0) * (refine * refine * refine) >= SHARED_CELLS
 }
 
 /// What a case needs, from its `solver` and its `gpu` settings (at the top or one level down).
 pub fn needs(case: &[u8]) -> Result<Needs> {
     let case: serde_json::Value = serde_json::from_slice(case).map_err(|e| format!("the case is not JSON: {e}"))?;
     let solver = case.get("solver").and_then(|s| s.as_str()).ok_or("the case names no solver")?.to_string();
+    let none = serde_json::Value::Null;
     let top = case.as_object().ok_or("the case is not a JSON object")?;
     let gpu = std::iter::once(top).chain(top.values().filter_map(|v| v.as_object())).find_map(|o| o.get("gpu").filter(|g| g.is_object()));
     let device = gpu.and_then(|g| g.get("device")).and_then(|d| d.as_str());
     // `#1` counts one machine's cards, which says nothing about another's.
     let device = device.map(str::trim).filter(|d| !d.is_empty() && !d.starts_with('#')).map(str::to_lowercase);
-    Ok(Needs { gpu: gpu.is_some(), device, solver })
+    let shareable = shareable(&case, &solver, gpu.unwrap_or(&none));
+    Ok(Needs { gpu: gpu.is_some(), device, solver, shareable })
 }
 
 /// Whether a slot suits what a case needs.
@@ -121,6 +144,17 @@ mod tests {
         assert_eq!(needs(br##"{"solver":"x","gpu":{"device":"#1"}}"##).unwrap().device, None);
         assert!(!needs(br#"{"solver":"x","gpu":null}"#).unwrap().gpu);
         assert!(needs(b"[]").is_err() && needs(b"nonsense").is_err());
+    }
+
+    #[test]
+    fn only_large_airflow_studies_are_shared_between_cards() {
+        let shared = |text: &str| needs(text.as_bytes()).unwrap().shareable;
+        let flow = r#""solver":"collocated_flow3d","mesh":{"dimensions":[100,100,100]}"#;
+        assert!(shared(&format!(r#"{{{flow},"gpu":{{"refine":3}}}}"#)));
+        assert!(!shared(&format!(r#"{{{flow},"gpu":{{"refine":1}}}}"#)));
+        assert!(shared(&format!(r#"{{{flow},"gpu":{{"devices":["all"]}}}}"#)));
+        assert!(!shared(&format!(r#"{{{flow},"gpu":{{"refine":3,"device":"V100"}}}}"#)));
+        assert!(!shared(r#"{"solver":"acoustic_kspace2d","gpu":{"devices":["all"]}}"#));
     }
 
     #[test]

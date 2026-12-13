@@ -10,8 +10,25 @@ it as its solver. It sends each run to the largest free card that suits the case
 the run's progress and brings its files back. If a server goes away during a run, the run starts
 again on another.
 
-**One run uses one card.** Several cards and servers shorten many runs (variants, climate
-conditions, a system's separate studies), not a single one, and a grid must still fit one card.
+## How work is shared out
+
+- **Many runs** are spread over all cards, processors and machines. Each server measures its
+  cards when it starts, for airflow and for sound, and the client learns how long each slot
+  really takes. A slow slot is left idle when the faster ones would be done with everything
+  that waits before it finished one run.
+- **One large airflow study** (16 million lattice cells or more, or one whose `gpu.devices` lists
+  cards) gets every free card of one machine when nothing else of the client waits. The solver
+  cuts the lattice into slabs, one per card, sized by each card's speed on that very lattice. It
+  goes on timing them, moves layers when the balance shifts, and leaves out a card too slow to
+  help. Cards may so hold a lattice together that is too
+  large for one; that is not tried yet.
+- **One run never spans machines.** Slabs trade their edge layers every step, some megabytes
+  thousands of times; a network between machines makes that slower than one card alone. Sound
+  studies, whose every step needs the whole field, stay on one card.
+
+How much a second card shortens one study depends on how its speed compares: a Tesla V100 with a
+GTX 1050 Ti, a seventh of its speed, took 7% less time than alone for 16 million cells. Cards closer
+in speed should gain more; that is not measured.
 
 ## Set up
 

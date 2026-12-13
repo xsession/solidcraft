@@ -3,7 +3,7 @@ use cfd_solvers::{
     Result, SolverError, UPSTREAM_REVISION,
 };
 use std::path::PathBuf;
-const HELP:&str="cfd-solve — native Rust reference solver port\n\n  cfd-solve list [--json]\n  cfd-solve cards [--json]   (graphics cards this build can run on)\n  cfd-solve run CASE.json --out DIRECTORY\n  cfd-solve example NAME --out DIRECTORY\n  cfd-solve coverage [--json]\n  cfd-solve verify --out DIRECTORY   (offline self-checks)\n  cfd-solve suite DIRECTORY --out DIRECTORY   (every case file of a folder, with a report)\n  cfd-solve --version\n\nExamples: poisson1d, poisson2d, poisson3d, scalar-mixed, heat2d,\n          lbm-taylor-green, maxwell1d, sod-weno, diffusion2d,\n          rf-tem, optics-lens, chemistry-batch, acoustic-kspace2d, acoustic-room,\n          light-curtain, casing-modes,\n          poly-scalar, flow-channel, flow-electronics-enclosure,\n          flow-electronics-enclosure-fan, flow-electronics-enclosure-cht,\n          flow-electronics-enclosure-natural,\n          flow-cavity-simple, flow-cavity-pimple,\n          solid-heat, thermal-radiation, rans-sa, rans-kepsilon,\n          rans-sst-des, rans-reynolds-stress,\n          spice-rc-filter, tcad-pn-diode, battery-discharge, battery-pack,\n          wire-dipole, fdtd3d-cavity, edge-cavity, pdn-ir-drop,\n          galvanic-corrosion, elasticity-cantilever, bar-modes, j2-cyclic,\n          phase-field-bar, cosserat-cantilever, dem-settling, pic-two-stream,\n          transport-depth-dose, bioheat-hotspot, joule-busbar, cahn-hilliard,\n          dg-advection, landau-damping, lennard-jones-md, photonic-waveguide,\n          thmc-column, power-network, multiphase-bubble-column,\n          multiphase-vof-stir, spray-evaporation\n\nOutput includes manifest.json and solver-specific VTU/PVD, CSV, S2P or JSON.\nA new output directory is required for each completed run.\nThis release does not yet provide full upstream solver/API/backend parity.\n";
+const HELP:&str="cfd-solve — native Rust reference solver port\n\n  cfd-solve list [--json]\n  cfd-solve cards [--json [--speed]]   (graphics cards this build can run on; their speeds)\n  cfd-solve run CASE.json --out DIRECTORY\n  cfd-solve example NAME --out DIRECTORY\n  cfd-solve coverage [--json]\n  cfd-solve verify --out DIRECTORY   (offline self-checks)\n  cfd-solve suite DIRECTORY --out DIRECTORY   (every case file of a folder, with a report)\n  cfd-solve --version\n\nExamples: poisson1d, poisson2d, poisson3d, scalar-mixed, heat2d,\n          lbm-taylor-green, maxwell1d, sod-weno, diffusion2d,\n          rf-tem, optics-lens, chemistry-batch, acoustic-kspace2d, acoustic-room,\n          light-curtain, casing-modes,\n          poly-scalar, flow-channel, flow-electronics-enclosure,\n          flow-electronics-enclosure-fan, flow-electronics-enclosure-cht,\n          flow-electronics-enclosure-natural,\n          flow-cavity-simple, flow-cavity-pimple,\n          solid-heat, thermal-radiation, rans-sa, rans-kepsilon,\n          rans-sst-des, rans-reynolds-stress,\n          spice-rc-filter, tcad-pn-diode, battery-discharge, battery-pack,\n          wire-dipole, fdtd3d-cavity, edge-cavity, pdn-ir-drop,\n          galvanic-corrosion, elasticity-cantilever, bar-modes, j2-cyclic,\n          phase-field-bar, cosserat-cantilever, dem-settling, pic-two-stream,\n          transport-depth-dose, bioheat-hotspot, joule-busbar, cahn-hilliard,\n          dg-advection, landau-damping, lennard-jones-md, photonic-waveguide,\n          thmc-column, power-network, multiphase-bubble-column,\n          multiphase-vof-stir, spray-evaporation\n\nOutput includes manifest.json and solver-specific VTU/PVD, CSV, S2P or JSON.\nA new output directory is required for each completed run.\nThis release does not yet provide full upstream solver/API/backend parity.\n";
 fn example(name: &str) -> Option<&'static str> {
     Some(match name {
         "poisson1d" => include_str!("../../examples/poisson1d.json"),
@@ -204,7 +204,16 @@ fn run() -> Result<()> {
             #[cfg(not(feature = "gpu"))]
             let cards: [serde_json::Value; 0] = [];
             if args.get(1).is_some_and(|s| s == "--json") {
-                println!("{}", serde_json::to_string_pretty(&cards[..])?);
+                #[allow(unused_mut)]
+                let mut cards = serde_json::to_value(&cards[..])?;
+                #[cfg(feature = "gpu")]
+                if args.get(2).is_some_and(|s| s == "--speed") {
+                    for card in cards.as_array_mut().into_iter().flatten().filter(|c| c["kind"] != "processor") {
+                        let speeds = cfd_solvers::gpu::open_number(card["index"].as_u64().unwrap_or(0) as usize);
+                        card["speeds"] = serde_json::to_value(speeds.map(|gpu| cfd_solvers::gpu::split::speeds(&gpu)).unwrap_or_default())?;
+                    }
+                }
+                println!("{}", serde_json::to_string_pretty(&cards)?);
             } else {
                 for card in serde_json::to_value(&cards[..])?.as_array().into_iter().flatten() {
                     println!("#{} {} ({})", card["index"], card["name"].as_str().unwrap_or("?"), card["kind"].as_str().unwrap_or("?"));

@@ -219,6 +219,11 @@ pub struct GpuLattice {
     /// Absent: the discrete card with the most memory.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub device: Option<String>,
+    /// Cards to share the run between, each named as `device` names one or by `#` and its
+    /// number in `cfd-solve cards`; `["all"]` for every one. Each gets a share by its speed, and a
+    /// card too slow to help gets none. `CFD_SOLVE_GPU` overrides it.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub devices: Vec<String>,
     /// The Smagorinsky constant of the eddy viscosity.
     pub smagorinsky: f64,
     /// The lattice speed the fastest air should have, in cells per step: 0.05 to 0.15. Lower is
@@ -237,7 +242,7 @@ pub struct GpuLattice {
 
 impl Default for GpuLattice {
     fn default() -> Self {
-        Self { refine: 1, device: None, smagorinsky: 0.16, lattice_speed: 0.08, reference_speed_m_per_s: None, duration_s: None, output_refine: 1 }
+        Self { refine: 1, device: None, devices: Vec::new(), smagorinsky: 0.16, lattice_speed: 0.08, reference_speed_m_per_s: None, duration_s: None, output_refine: 1 }
     }
 }
 

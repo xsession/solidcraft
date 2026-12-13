@@ -2,6 +2,7 @@
 use crate::proto::grid_server::{Grid, GridServer};
 use crate::proto::{run_event::Event, Done, FilePart, RunEvent, RunRequest, Slot, Started, StatusReply, StatusRequest};
 use crate::{needs, plain_name, suits, Needs, Result, MAX_CASE_BYTES, MAX_MESSAGE_BYTES, PART_BYTES};
+use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -22,6 +23,8 @@ pub struct Place {
     pub name: String,
     pub gpu: bool,
     pub memory_bytes: u64,
+    /// Its speed by solver, as `cfd-solve cards --speed` measured it.
+    pub speeds: HashMap<String, f64>,
     /// `CFD_SOLVE_GPU` for the solver.
     pub card: Option<String>,
 }
@@ -44,6 +47,8 @@ struct Card {
     name: String,
     kind: String,
     max_buffer_bytes: u64,
+    #[serde(default)]
+    speeds: HashMap<String, f64>,
 }
 
 async fn ask(solver: &Path, args: &[&str]) -> Result<String> {
@@ -77,7 +82,7 @@ fn memory_of(lines: &str, name: &str) -> Option<u64> {
 /// name holds one of the given words, and `processor` shares of the processor.
 pub async fn places(solver: &Path, processor: usize, integrated: bool, only: &[String]) -> Result<Vec<Place>> {
     // A solver too old to list cards has none to offer.
-    let cards: Vec<Card> = match ask(solver, &["cards", "--json"]).await {
+    let cards: Vec<Card> = match ask(solver, &["cards", "--json", "--speed"]).await {
         Ok(text) => serde_json::from_str(&text).map_err(|e| format!("the solver's list of cards: {e}"))?,
         Err(_) => Vec::new(),
     };
@@ -90,10 +95,11 @@ pub async fn places(solver: &Path, processor: usize, integrated: bool, only: &[S
             name: format!("{} #{}", c.name, c.index),
             gpu: true,
             memory_bytes: memory_of(&memories, &c.name).unwrap_or(c.max_buffer_bytes),
+            speeds: c.speeds,
             card: Some(format!("#{}", c.index)),
         })
         .collect();
-    places.extend((1..=processor).map(|i| Place { name: format!("processor {i}"), gpu: false, memory_bytes: 0, card: None }));
+    places.extend((1..=processor).map(|i| Place { name: format!("processor {i}"), gpu: false, memory_bytes: 0, speeds: HashMap::new(), card: None }));
     Ok(places)
 }
 
@@ -104,18 +110,20 @@ struct Service {
     busy: Arc<Mutex<Vec<bool>>>,
 }
 
-/// A slot held for a run, free again when dropped.
+/// The slots held for a run, the best first, free again when dropped.
 struct Held {
     busy: Arc<Mutex<Vec<bool>>>,
-    index: usize,
+    slots: Vec<usize>,
 }
 
 impl Drop for Held {
     fn drop(&mut self) {
         // A poisoned lock still holds sound flags.
         let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(slot) = busy.get_mut(self.index) {
-            *slot = false;
+        for slot in &self.slots {
+            if let Some(slot) = busy.get_mut(*slot) {
+                *slot = false;
+            }
         }
     }
 }
@@ -147,17 +155,28 @@ impl Drop for Folder {
 }
 
 impl Service {
-    /// Hold the largest free card that suits, or the first free share of the processor.
-    fn hold(&self, needs: &Needs) -> std::result::Result<Held, Status> {
+    /// Hold the slot `wanted` if it suits and is free; with none wanted the largest free card
+    /// that suits, or the first free share of the processor. With `share`, also every other free
+    /// card, for a case that can use them.
+    fn hold(&self, needs: &Needs, wanted: &str, share: bool) -> std::result::Result<Held, Status> {
         let mut busy = self.busy.lock().unwrap_or_else(|e| e.into_inner());
         let fit: Vec<usize> = (0..self.setup.places.len()).filter(|i| suits(&self.setup.places[*i].name, self.setup.places[*i].gpu, needs)).collect();
         if fit.is_empty() {
             return Err(Status::failed_precondition("no slot of this server suits the case"));
         }
-        let free = fit.into_iter().filter(|i| !busy[*i]).max_by_key(|i| (self.setup.places[*i].memory_bytes, std::cmp::Reverse(*i)));
-        let index = free.ok_or_else(|| Status::resource_exhausted("every slot that suits the case is busy"))?;
-        busy[index] = true;
-        Ok(Held { busy: self.busy.clone(), index })
+        let mut slots: Vec<usize> = fit.into_iter().filter(|i| !busy[*i]).collect();
+        slots.sort_by_key(|i| (self.setup.places[*i].name != wanted, std::cmp::Reverse(self.setup.places[*i].memory_bytes), *i));
+        let chosen = slots.first().is_some_and(|i| wanted.is_empty() || self.setup.places[*i].name == wanted);
+        if !chosen {
+            return Err(Status::resource_exhausted("every slot that suits the case is busy"));
+        }
+        if !(share && needs.shareable) {
+            slots.truncate(1);
+        }
+        for i in &slots {
+            busy[*i] = true;
+        }
+        Ok(Held { busy: self.busy.clone(), slots })
     }
 }
 
@@ -170,7 +189,7 @@ impl Grid for Service {
             .places
             .iter()
             .zip(busy)
-            .map(|(p, busy)| Slot { name: p.name.clone(), gpu: p.gpu, memory_bytes: p.memory_bytes, busy })
+            .map(|(p, busy)| Slot { name: p.name.clone(), gpu: p.gpu, memory_bytes: p.memory_bytes, busy, speeds: p.speeds.clone() })
             .collect();
         Ok(Response::new(StatusReply {
             version: env!("CARGO_PKG_VERSION").into(),
@@ -184,7 +203,7 @@ impl Grid for Service {
     type RunStream = ReceiverStream<std::result::Result<RunEvent, Status>>;
 
     async fn run(&self, request: Request<RunRequest>) -> std::result::Result<Response<Self::RunStream>, Status> {
-        let case = request.into_inner().case_json;
+        let RunRequest { case_json: case, slot: wanted, share } = request.into_inner();
         if case.len() > MAX_CASE_BYTES {
             return Err(Status::invalid_argument("the case is too large"));
         }
@@ -192,14 +211,15 @@ impl Grid for Service {
         if !self.solvers.contains(&needs.solver) {
             return Err(Status::failed_precondition(format!("this server's solver has no {}", needs.solver)));
         }
-        let held = self.hold(&needs)?;
+        let held = self.hold(&needs, &wanted, share)?;
         let (sender, receiver) = mpsc::channel(8);
         let setup = self.setup.clone();
         tokio::spawn(async move {
-            let place = setup.places[held.index].clone();
-            let started = Started { host: setup.host.clone(), slot: place.name.clone() };
+            let places: Vec<Place> = held.slots.iter().map(|i| setup.places[*i].clone()).collect();
+            let names: Vec<&str> = places.iter().map(|p| p.name.as_str()).collect();
+            let started = Started { host: setup.host.clone(), slot: names.join(" + ") };
             if send(&sender, Event::Started(started)).await {
-                let done = match work(&setup, &place, &case, &sender).await {
+                let done = match work(&setup, &places, &case, &sender).await {
                     Ok(()) => Done { ok: true, message: String::new() },
                     Err(message) => Done { ok: false, message },
                 };
@@ -218,7 +238,7 @@ async fn send(sender: &mpsc::Sender<std::result::Result<RunEvent, Status>>, even
 }
 
 /// Run the solver and send its files. The process ends when the client goes away.
-async fn work(setup: &Setup, place: &Place, case: &[u8], sender: &mpsc::Sender<std::result::Result<RunEvent, Status>>) -> Result<()> {
+async fn work(setup: &Setup, places: &[Place], case: &[u8], sender: &mpsc::Sender<std::result::Result<RunEvent, Status>>) -> Result<()> {
     let folder = Folder::new().map_err(|e| format!("cannot make a folder for the run: {e}"))?;
     let (case_file, out) = (folder.0.join("case.json"), folder.0.join("out"));
     tokio::fs::write(&case_file, case).await.map_err(|e| format!("cannot write the case: {e}"))?;
@@ -227,9 +247,10 @@ async fn work(setup: &Setup, place: &Place, case: &[u8], sender: &mpsc::Sender<s
     command.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::piped()).kill_on_drop(true);
     // The solver needs nothing of the server's secrets.
     command.env_remove("CFD_GRID_TOKEN_FILE").env_remove("CFD_SOLVE_GPU");
-    match &place.card {
-        Some(card) => command.env("CFD_SOLVE_GPU", card),
-        None => command.env("RAYON_NUM_THREADS", setup.threads.to_string()),
+    let cards: Vec<&str> = places.iter().filter_map(|p| p.card.as_deref()).collect();
+    match cards.is_empty() {
+        false => command.env("CFD_SOLVE_GPU", cards.join(",")),
+        true => command.env("RAYON_NUM_THREADS", setup.threads.to_string()),
     };
     let mut child = command.spawn().map_err(|e| format!("cannot start the solver: {e}"))?;
     let said = tokio::spawn(last_words(child.stderr.take()));
