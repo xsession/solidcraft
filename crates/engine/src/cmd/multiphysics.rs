@@ -707,7 +707,7 @@ fn inspect_result(session: &mut Session, params: &Value) -> Result<Value> {
         .iter()
         .find(|artifact| artifact.name == input.artifact)
         .ok_or_else(|| bad("artifact", "Artifact is not retained in this run"))?;
-    let content = if input.artifact.ends_with(".vtu") {
+    let content = if vtk::is_field_file(&input.artifact) {
         let grid = vtk::parse_vtu(&artifact.text).map_err(|error| bad("artifact", error.to_string()))?;
         let cell_types = grid.cell_types.iter().copied().collect::<std::collections::BTreeSet<_>>().into_iter().collect();
         ResultInspectionContent::Vtu {
@@ -742,7 +742,7 @@ fn inspect_result(session: &mut Session, params: &Value) -> Result<Value> {
             .collect();
         ResultInspectionContent::Pvd { frames }
     } else {
-        return Err(bad("artifact", "Choose a retained ASCII VTU or PVD artifact"));
+        return Err(bad("artifact", "Choose a retained ASCII VTU, VTI or PVD artifact"));
     };
     let hash = solidcraft_multiphysics::case_hash(&study.case).map_err(|error| bad("id", error.to_string()))?;
     reply(ResultInspection {

@@ -114,22 +114,22 @@ pub struct AcousticFdtd3dCase {
     pub analysis_start_s: f64,
     /// Sides of the domain (`left`, `right`, `bottom`, `top`, `front`, `back`) that are rigid
     /// walls, such as a floor; the others let sound out.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub rigid_sides: Vec<String>,
     /// The fraction of sound energy the bodies' walls absorb at normal incidence, 0 (rigid) to
     /// just under 1.
     #[serde(default)]
     pub wall_absorption: f64,
     /// Per-body absorption, replacing `wall_absorption` for the bodies named.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     pub body_absorption: BTreeMap<String, f64>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub bodies: Vec<SurfaceBody>,
     pub sources: Vec<SoundSource>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub microphones: Vec<Microphone>,
     /// Frequencies at which a level map of the whole domain is made, Hz.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub map_frequencies_hz: Vec<f64>,
 }
 

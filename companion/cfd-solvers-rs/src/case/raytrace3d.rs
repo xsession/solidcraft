@@ -200,21 +200,21 @@ fn half() -> f64 {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct OpticsRaytrace3dCase {
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub bodies: Vec<SurfaceBody>,
     /// The surface of bodies not in `surfaces`.
     #[serde(default)]
     pub default_surface: OpticalSurface,
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     pub surfaces: BTreeMap<String, OpticalSurface>,
     /// Bodies standing for objects the light curtain should detect: a second trace without them
     /// gives the clear-path power.
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub test_objects: Vec<String>,
     pub sources: Vec<LightSource>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub receivers: Vec<Receiver>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub detectors: Vec<Detector>,
     /// The far field is binned about this direction (default: the first source's).
     #[serde(default, skip_serializing_if = "Option::is_none")]

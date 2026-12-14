@@ -17,11 +17,11 @@ use crate::ui_kit::{BackingTooltipExt as _, Container, Edge, LayoutMode, Surface
 mod acoustics_ui;
 #[path = "multiphysics_model_ui.rs"]
 mod model_ui;
-#[path = "multiphysics_optics_ui.rs"]
-mod optics_ui;
 #[cfg(not(target_arch = "wasm32"))]
 #[path = "multiphysics_on_model.rs"]
 mod on_model;
+#[path = "multiphysics_optics_ui.rs"]
+mod optics_ui;
 #[path = "multiphysics_parts_ui.rs"]
 mod parts_ui;
 #[path = "multiphysics_shell.rs"]
@@ -3141,6 +3141,7 @@ fn results_artifacts(
     }
     state.selected_artifact = state.selected_artifact.min(run.artifacts.len().saturating_sub(1));
     let Some(artifact) = run.artifacts.get(state.selected_artifact) else { return };
+    let is_field = solidcraft_engine::multiphysics::vtk::is_field_file(&artifact.name);
     let picker = crate::ui_kit::dropdown_menu(ui, "multiphysics_artifact", &shell::result_file_label(&artifact.name), |ui| {
         for (index, artifact) in run.artifacts.iter().enumerate().filter(|(_, artifact)| wanted(&artifact.name)) {
             if crate::ui_kit::list_picker(
@@ -3212,15 +3213,14 @@ fn results_artifacts(
         ui.ctx().request_repaint();
         #[cfg(not(target_arch = "wasm32"))]
         if let Some(next) = run.artifacts.get(state.selected_artifact)
-            && next.name.ends_with(".vtu")
+            && solidcraft_engine::multiphysics::vtk::is_field_file(&next.name)
         {
             // Keep the field view on screen while stepping through frames.
             start_inspection(app, state, &study.id, &run.id, &next.name);
         }
     }
-    let tools_first =
-        study.model.is_some() && artifact.name.ends_with(".vtu") && matches!(focus, Node::Trajectories | Node::Particles | Node::Isosurfaces);
-    if artifact.name.ends_with(".vtu") || artifact.name.ends_with(".pvd") {
+    let tools_first = study.model.is_some() && is_field && matches!(focus, Node::Trajectories | Node::Particles | Node::Isosurfaces);
+    if is_field || artifact.name.ends_with(".pvd") {
         // A study of the model draws a flow tool's lines in a tall view of the model, so the
         // tool's seeds and its Trace button come first, where they stay on screen.
         if tools_first {
@@ -3237,7 +3237,7 @@ fn results_artifacts(
             // A field file is read as soon as it is shown (on a worker thread), so its plots
             // appear without a separate Inspect step.
             let read = state.inspected.as_ref().is_some_and(|cached| cached.key.matches(app, &study.id, &run.id, &artifact.name));
-            if !read && !inspection_busy(state) && artifact.name.ends_with(".vtu") {
+            if !read && !inspection_busy(state) && is_field {
                 start_inspection(app, state, &study.id, &run.id, &artifact.name);
                 ui.ctx().request_repaint();
             }
@@ -3288,17 +3288,17 @@ fn results_artifacts(
         #[cfg(target_arch = "wasm32")]
         ui.label(tr("prefs.appearance.desktop_only"));
     }
-    if artifact.name.ends_with(".vtu") && (all || matches!(focus, Node::PointParams | Node::VolumeParams | Node::Compare)) {
+    if is_field && (all || matches!(focus, Node::PointParams | Node::VolumeParams | Node::Compare)) {
         let fields = inspected_fields(app, state, &study.id, &run.id, &artifact.name);
         field_tools(app, state, study, run, &artifact.name, &fields, ui);
     }
     let flow = matches!(focus, Node::Trajectories | Node::Particles | Node::Isosurfaces | Node::SurfacePlots | Node::SurfaceParams);
-    if artifact.name.ends_with(".vtu") && flow && !tools_first {
+    if is_field && flow && !tools_first {
         let fields = inspected_fields(app, state, &study.id, &run.id, &artifact.name);
         let name = artifact.name.clone();
         flow_tools(app, state, study, run, &name, &fields, focus, ui);
     }
-    if artifact.name.ends_with(".vtu") && focus == Node::ResultsMesh {
+    if is_field && focus == Node::ResultsMesh {
         mesh_view(app, state, study, run, &artifact.name, ui);
     }
     // The overlay belongs to the flow tools and the mesh view; other nodes show the plain field.
@@ -6390,6 +6390,52 @@ mod tests {
         let view = &wsr(&h.app).view;
         assert!(view.model_flow_docked && view.model_with_surfaces && view.graphics_cut.is_some());
         assert_eq!(crate::scenario::count_of("multiphysics:model_plots_drawn"), Some(3.0));
+    }
+
+    /// A vibration study is set up in Sources, and its mode shapes, which are image data, draw.
+    #[test]
+    fn a_vibration_study_lists_its_setup_and_draws_its_mode_shapes() {
+        use solidcraft_engine::multiphysics as mp;
+        let mut h = harness();
+        h.app.run("solid.box", json!({"length":20,"width":10,"height":10,"center":[10,5,5],"body_name":"Block"})).unwrap();
+        let reply = h.app.run("multiphysics.vibration.create", json!({"name":"Block"})).unwrap();
+        let study = h.app.session.doc.multiphysics.study(reply["study"]["id"].as_str().unwrap()).unwrap().clone();
+        let vti = r#"<VTKFile type="ImageData"><ImageData WholeExtent="0 2 0 1 0 1" Origin="0 0 0" Spacing="0.01 0.01 0.01"><Piece Extent="0 2 0 1 0 1"><CellData><DataArray type="Float32" Name="mode_1" format="ascii">0.5 1</DataArray></CellData></Piece></ImageData></VTKFile>"#;
+        let manifest = json!({
+            "schema":"cfd-solvers-rs/run/1", "rust_port_version":mp::SOLVER_VERSION, "upstream_revision":mp::SOLVER_REVISION,
+            "capabilities":["structural_modal3d_v1"],
+            "backend":"native_rust_serial_cpu", "solver":"structural_modal3d", "complete_clone":false, "execution_completed":true,
+            "linear_solver_converged":true, "steady_state_converged":null, "case":study.case, "metrics":{"wall_time_s":0.01},
+            "files":["modes.vti","manifest.json"]
+        });
+        let evidence = mp::RunEvidence {
+            id: "modes-run".into(),
+            study_revision: study.revision,
+            case_hash: mp::case_hash(&study.case).unwrap(),
+            input_case: study.case.clone(),
+            artifacts: vec![
+                mp::Artifact { name: "modes.vti".into(), text: vti.into() },
+                mp::Artifact { name: "manifest.json".into(), text: manifest.to_string() },
+            ],
+            manifest,
+        };
+        let project = &mut Arc::make_mut(&mut h.app.session.doc).multiphysics;
+        Arc::make_mut(project).attach_evidence(&study.id, evidence).unwrap();
+        switch(&mut h.app, "multiphysics").unwrap();
+        h.frames(3);
+        let row = "multiphysics:tree_result:modes.vti";
+        if crate::scenario::rect_of(row).is_none() {
+            h.step(&json!({"click":{"handle":format!("multiphysics:study:{}", study.id)}})).unwrap();
+            h.frames(3);
+        }
+        assert!(crate::scenario::rect_of("multiphysics:tree:tree_sources").is_some());
+        h.step(&json!({"click":{"handle":row}})).unwrap();
+        let started = std::time::Instant::now();
+        while crate::scenario::rect_of("multiphysics:slice_field_menu").is_none() {
+            assert!(started.elapsed().as_secs() < 30, "the mode shapes never drew");
+            std::thread::sleep(std::time::Duration::from_millis(10));
+            h.frames(1);
+        }
     }
 
     #[test]

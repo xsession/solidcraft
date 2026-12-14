@@ -142,9 +142,9 @@ pub struct StructuralModal3dCase {
     #[serde(default)]
     pub default_material: Material,
     /// Per-body materials, replacing `default_material` for the bodies named.
-    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    #[serde(default)]
     pub materials: BTreeMap<String, Material>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub supports: Vec<Support>,
     /// How many elastic modes to find.
     #[serde(default = "ten")]
@@ -155,9 +155,9 @@ pub struct StructuralModal3dCase {
     /// Modal damping ratio of every mode (0.02 is 2 % of critical).
     #[serde(default = "damping")]
     pub damping_ratio: f64,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub forces: Vec<Force>,
-    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    #[serde(default)]
     pub probes: Vec<Probe>,
     #[serde(default)]
     pub frf: FrfSettings,
@@ -1408,7 +1408,7 @@ impl StructuralModal3dCase {
                 }
                 let _ = writeln!(v, "\n</DataArray>");
             };
-            array("body", "Float32", &|block| block_body[block].to_string());
+            // The modes come first: a plot opens on the first field.
             for (mi, map) in block_maps.iter().enumerate() {
                 array(&format!("mode_{}", mi + 1), "Float32", &|block| {
                     if map[block] == 0.0 {
@@ -1418,6 +1418,7 @@ impl StructuralModal3dCase {
                     }
                 });
             }
+            array("body", "Float32", &|block| block_body[block].to_string());
             array("vtkGhostType", "UInt8", &|block| {
                 if block_body[block] == 0 {
                     "32".into()

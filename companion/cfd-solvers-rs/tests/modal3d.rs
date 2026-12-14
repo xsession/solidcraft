@@ -88,6 +88,8 @@ fn a_cantilever_bends_at_the_euler_bernoulli_frequency() {
     assert_eq!(report["modes"][0]["dominant_body"], "bar");
     let vti = std::fs::read_to_string(dir.join("modes.vti")).unwrap();
     assert!(vti.contains("Name=\"mode_1\"") && vti.contains("Name=\"mode_4\""));
+    // A plot opens on the first field, which is the first mode.
+    assert!(vti.find("Name=\"mode_1\"") < vti.find("Name=\"body\""));
 }
 
 #[test]

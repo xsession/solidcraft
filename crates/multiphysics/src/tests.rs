@@ -251,6 +251,15 @@ fn normalized_solver_defaults_are_allowed_but_authored_changes_are_rejected() {
 }
 
 #[test]
+fn empty_lists_left_out_of_the_reported_case_are_no_change() {
+    let authored = json!({"solver": "optics_raytrace3d", "detectors": [], "surfaces": {}, "sources": [{"name": "ir"}]});
+    assert!(normalized_authored_matches(&authored, &json!({"solver": "optics_raytrace3d", "sources": [{"name": "ir"}]})));
+    // A list with something in it must come back.
+    assert!(!normalized_authored_matches(&authored, &json!({"solver": "optics_raytrace3d", "detectors": [], "surfaces": {}})));
+    assert!(!normalized_authored_matches(&authored, &json!({"solver": "optics_raytrace3d", "detectors": [1], "sources": [{"name": "ir"}]})));
+}
+
+#[test]
 fn normalized_solver_resource_defaults_are_not_new_authored_requests() {
     let study = Project::default().create("chemistry-batch", "Batch reactor").expect("template");
     assert!(study.case.pointer("/config/max_steps").is_none());

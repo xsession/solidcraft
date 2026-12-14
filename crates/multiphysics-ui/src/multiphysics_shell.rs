@@ -276,7 +276,8 @@ impl Node {
     /// Whether the tree lists this folder now: Customize Tree's choice, or the default, and
     /// always when the case has entries for it.
     /// A study of the loaded model (`model`) turns heat transfer on in Solid Materials, so that
-    /// folder is always listed for it.
+    /// folder is always listed for it; a vibration study is set up in Sources, though its case
+    /// has no entry of that name.
     fn visible(self, state: &State, case: &Value, model: bool) -> bool {
         // The Parts folder lists the design's bodies a study of the model holds; a case has none.
         if self == Self::Parts {
@@ -285,6 +286,7 @@ impl Node {
         state.tree_custom.get(self.key()).copied().unwrap_or_else(|| self.default_visible())
             || case_has(case, self)
             || (model && self == Self::SolidMaterials)
+            || (model && self == Self::Sources && case.get("solver").and_then(Value::as_str) == Some("structural_modal3d"))
     }
 
     /// Whether the node has an implementation; the others are listed for orientation only.

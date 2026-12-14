@@ -278,7 +278,10 @@ fn retained_result_inspection_reports_original_field_associations_without_datase
     run.artifacts.push(Artifact { name: "solution.vtu".into(), text: vtu.into() });
     run.artifacts.push(Artifact { name: "series.pvd".into(), text: pvd.into() });
     run.artifacts.push(Artifact { name: "invalid.vtu".into(), text: "<invalid/>".into() });
-    run.manifest["files"] = json!(["solution.csv", "manifest.json", "solution.vtu", "series.pvd", "invalid.vtu"]);
+    // Sound levels and mode shapes come as image data.
+    let vti = r#"<VTKFile type="ImageData"><ImageData WholeExtent="0 2 0 1 0 1" Origin="0 0 0" Spacing="1 1 1"><Piece Extent="0 2 0 1 0 1"><CellData><DataArray type="Float32" Name="mode_1" format="ascii">0.5 1</DataArray></CellData></Piece></ImageData></VTKFile>"#;
+    run.artifacts.push(Artifact { name: "modes.vti".into(), text: vti.into() });
+    run.manifest["files"] = json!(["solution.csv", "manifest.json", "solution.vtu", "series.pvd", "invalid.vtu", "modes.vti"]);
     run.artifacts.iter_mut().find(|artifact| artifact.name == "manifest.json").unwrap().text = serde_json::to_string_pretty(&run.manifest).unwrap();
     *host.outcome.lock().unwrap() = Some(Outcome::Completed(run));
     session.poll_multiphysics_jobs();
@@ -296,6 +299,9 @@ fn retained_result_inspection_reports_original_field_associations_without_datase
     assert_eq!(grid["content"]["fields"][1]["tuples"], 1);
     assert!(grid["content"]["fields"][0].get("values").is_none());
     assert!(grid["content"]["fields"][0].get("units").is_none());
+    let image = session.execute("multiphysics.result.inspect", &inspect("modes.vti")).unwrap();
+    assert_eq!(image["content"]["cells"], 2);
+    assert_eq!(image["content"]["fields"][0]["name"], "mode_1");
     let collection = session.execute("multiphysics.result.inspect", &inspect("series.pvd")).unwrap();
     assert_eq!(collection["content"]["frames"][0]["coordinate"], 2.5);
     assert_eq!(collection["content"]["frames"][0]["retained"], true);

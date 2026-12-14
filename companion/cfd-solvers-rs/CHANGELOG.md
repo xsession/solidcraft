@@ -2,6 +2,9 @@
 
 ## Unreleased
 
+- A run's manifest now repeats the empty lists and tables of an acoustic, optical or vibration
+  case. They were left out, so SolidCraft took the case for a changed one and refused the results.
+- `modes.vti` starts with the mode shapes and ends with the body numbers, so a plot opens on mode 1.
 - `acoustic_fdtd3d_v1`: an `acoustic_fdtd3d` case, sound in air in three dimensions around and
   inside solid bodies (closed triangle surfaces, rasterised by cell centre). Pressure at cell
   centres and velocity on cell faces of a grid of cubes, at most 64³ cells, stepped explicitly at

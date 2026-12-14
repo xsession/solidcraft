@@ -905,7 +905,10 @@ fn validate_json(value: &Value, max_bytes: usize) -> Result<()> {
 
 fn authored_subset(authored: &Value, produced: &Value) -> bool {
     match (authored, produced) {
-        (Value::Object(a), Value::Object(b)) => a.iter().all(|(key, value)| b.get(key).is_some_and(|other| authored_subset(value, other))),
+        // The companion leaves empty lists and tables out of the case it reports.
+        (Value::Object(a), Value::Object(b)) => {
+            a.iter().all(|(key, value)| b.get(key).map_or_else(|| is_empty(value), |other| authored_subset(value, other)))
+        }
         (Value::Array(a), Value::Array(b)) => a.len() == b.len() && a.iter().zip(b).all(|(a, b)| authored_subset(a, b)),
         (Value::Number(a), Value::Number(b)) => {
             if a == b {
@@ -924,6 +927,10 @@ fn authored_subset(authored: &Value, produced: &Value) -> bool {
         }
         _ => authored == produced,
     }
+}
+
+fn is_empty(value: &Value) -> bool {
+    value.as_array().is_some_and(Vec::is_empty) || value.as_object().is_some_and(serde_json::Map::is_empty)
 }
 
 fn is_integer(value: f64) -> bool {
