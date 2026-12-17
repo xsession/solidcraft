@@ -24,6 +24,8 @@ mod on_model;
 mod optics_ui;
 #[path = "multiphysics_parts_ui.rs"]
 mod parts_ui;
+#[path = "multiphysics_scintillator_ui.rs"]
+mod scintillator_ui;
 #[path = "multiphysics_shell.rs"]
 mod shell;
 #[path = "multiphysics_vibration_ui.rs"]
@@ -408,6 +410,8 @@ pub struct State {
     optics_ui: optics_ui::OpticsUi,
     /// A vibration study of the model: the item being placed, the last result and the mode shown.
     vibration_ui: vibration_ui::VibrationUi,
+    /// A study of a CT detector's scintillator: the form being typed and the last result.
+    scintillator_ui: scintillator_ui::ScintillatorUi,
     /// A study of the model's Parts folder: its component table and the picked part selection.
     parts_ui: parts_ui::PartsUi,
 }

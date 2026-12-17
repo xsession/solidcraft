@@ -1,0 +1,40 @@
+{
+  "solver": "xray_scintillator",
+  "beam": {
+    "tube_kvp": 120.0,
+    "half_value_layer_mm_al": 7.0,
+    "filters": [
+      {
+        "material": "aluminium",
+        "thickness_mm": 3.0
+      },
+      {
+        "material": "copper",
+        "thickness_mm": 0.1
+      }
+    ],
+    "object": [
+      {
+        "material": "water",
+        "thickness_mm": 200.0
+      }
+    ],
+    "air_kerma_mgy_per_s": 50.0
+  },
+  "array": {
+    "crystal": "gos",
+    "thickness_mm": 1.4,
+    "pitch_mm": [
+      1.0,
+      1.0
+    ],
+    "septum_mm": 0.1
+  },
+  "light": {},
+  "stray_light": {
+    "illuminance_lux": 0.01
+  },
+  "view_ms": 0.3,
+  "photons": 200000,
+  "light_photons": 200000
+}

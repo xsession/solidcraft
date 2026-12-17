@@ -18,6 +18,9 @@
 //! them gives each receiver's clear-path power; a receiver whose paired source delivers less than
 //! `switch_fraction` of its clear power is blocked.
 //!
+//! Foam (a sponge over an air intake) scatters and absorbs light in its volume. Light that fills
+//! the room and leaks through openings to a detector is followed backward: see `room_light`.
+//!
 //! Random numbers come from a fixed seed in fixed chunks of rays, so a case gives the same
 //! numbers every time and on any number of threads.
 use super::{bodies::SurfaceBody, RunManifest};
@@ -25,6 +28,9 @@ use crate::{require, Result};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{collections::BTreeMap, f64::consts::PI, path::Path};
+
+mod room_light;
+pub use room_light::{Opening, RoomLight, Spinning, MAX_OPENINGS, MAX_ROOM_RAYS, MAX_SPINNING};
 
 /// The most rays all sources emit together, per trace.
 pub const MAX_RAYS: usize = 4_000_000;
@@ -34,6 +40,12 @@ pub const MAX_DETECTORS: usize = 8;
 /// The most cells over all detector planes.
 pub const MAX_DETECTOR_CELLS: usize = 65_536;
 pub const MAX_BOUNCES: usize = 200;
+/// Wavelengths of a source's spectrum.
+pub const MAX_SPECTRUM: usize = 1_000;
+/// Fraunhofer's F, d and C lines, nm: an Abbe number is defined by the indices at them.
+const BLUE_NM: f64 = 486.1327;
+const YELLOW_NM: f64 = 587.5618;
+const RED_NM: f64 = 656.2725;
 /// The most ray paths recorded for display.
 pub const MAX_PATHS: usize = 2_000;
 /// Far-field bins: polar angle from the axis in 2-degree steps, azimuth in 15-degree steps.
@@ -42,6 +54,8 @@ pub const AZIMUTH_BINS: usize = 24;
 const CHUNK: usize = 4096;
 /// A ray below this fraction of its starting power is dropped (counted as lost).
 const CUTOFF: f64 = 1e-6;
+/// A ray scattered this often in foam is dropped (counted as lost).
+const MAX_SCATTERINGS: usize = 100_000;
 
 type V = [f64; 3];
 fn add(a: V, b: V) -> V {
@@ -95,6 +109,21 @@ pub enum OpticalSurface {
         index: f64,
         #[serde(default)]
         absorption_per_m: f64,
+        /// How little its index changes with colour (glass 25 to 85, PMMA 57, polycarbonate 30):
+        /// `index` is then that at 587.6 nm and light of another wavelength bends by Cauchy's
+        /// two-term formula through it. Absent: one index for all light.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        abbe_number: Option<f64>,
+    },
+    /// Foam, felt or another porous medium light gets through, taken as an even cloud: light
+    /// passes its boundary freely, and inside travels `1 / scattering_per_m` on average before it
+    /// turns, and fades by `absorption_per_m`. `anisotropy` is the mean cosine of the turn (0:
+    /// any way alike; towards 1: mostly onward).
+    Foam {
+        scattering_per_m: f64,
+        absorption_per_m: f64,
+        #[serde(default)]
+        anisotropy: f64,
     },
 }
 
@@ -106,13 +135,30 @@ impl OpticalSurface {
             Self::Mirror { reflectance } | Self::Diffuse { reflectance } => {
                 require(fraction(*reflectance), format!("{body}: reflectance is from 0 to 1"))
             }
-            Self::Refract { index, absorption_per_m } => {
+            Self::Refract { index, absorption_per_m, abbe_number } => {
+                if let Some(v) = abbe_number {
+                    require(v.is_finite() && (5.0..=200.0).contains(v), format!("{body}: the Abbe number is from 5 to 200"))?;
+                }
                 require(index.is_finite() && (1.0..=4.0).contains(index), format!("{body}: the refractive index is from 1 to 4"))?;
                 require(
                     absorption_per_m.is_finite() && (0.0..=1e6).contains(absorption_per_m),
                     format!("{body}: bulk absorption is from 0 to 1e6 per metre"),
                 )
             }
+            Self::Foam { scattering_per_m, absorption_per_m, anisotropy } => {
+                for (value, what) in [(scattering_per_m, "scattering"), (absorption_per_m, "absorption")] {
+                    require(value.is_finite() && (0.0..=1e6).contains(value), format!("{body}: foam {what} is from 0 to 1e6 per metre"))?;
+                }
+                require(anisotropy.is_finite() && anisotropy.abs() <= 0.99, format!("{body}: the mean cosine of scattering is from -0.99 to 0.99"))
+            }
+        }
+    }
+
+    /// What the bulk absorbs, per metre of path.
+    fn absorption(&self) -> f64 {
+        match self {
+            Self::Refract { absorption_per_m, .. } | Self::Foam { absorption_per_m, .. } => *absorption_per_m,
+            _ => 0.0,
         }
     }
 }
@@ -143,9 +189,30 @@ pub struct LightSource {
     /// a white LED's spectrum gives about 300). Absent: radiometric results only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub luminous_efficacy_lm_per_w: Option<f64>,
-    /// For the record (infrared curtains use 850 or 940 nm); the solver does not use it.
+    /// Infrared curtains use 850 or 940 nm. It sets how clear bodies with an Abbe number bend the
+    /// light, nothing else.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wavelength_nm: Option<f64>,
+    /// Light of several colours: `[nm, power]` pairs, each ray one of them drawn by its power
+    /// (the powers count relative to each other). Instead of `wavelength_nm`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spectrum: Vec<[f64; 2]>,
+}
+
+impl LightSource {
+    /// One ray's wavelength, nm.
+    fn wavelength(&self, random: &mut Random) -> f64 {
+        let total: f64 = self.spectrum.iter().map(|p| p[1]).sum();
+        let Some(last) = self.spectrum.last() else { return self.wavelength_nm.unwrap_or(YELLOW_NM) };
+        let mut left = total * random.next();
+        for [nm, power] in &self.spectrum {
+            left -= power;
+            if left < 0.0 {
+                return *nm;
+            }
+        }
+        last[0]
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -211,7 +278,11 @@ pub struct OpticsRaytrace3dCase {
     /// gives the clear-path power.
     #[serde(default)]
     pub test_objects: Vec<String>,
+    #[serde(default)]
     pub sources: Vec<LightSource>,
+    /// Even light filling the room around the bodies, followed to the detector planes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_light: Option<RoomLight>,
     #[serde(default)]
     pub receivers: Vec<Receiver>,
     #[serde(default)]
@@ -443,6 +514,35 @@ fn cos_power(axis: V, m: f64, r: &mut Random) -> V {
     add(mul(axis, cos_t), add(mul(a, sin_t * phi.cos()), mul(b, sin_t * phi.sin())))
 }
 
+/// How far light goes in foam before it is scattered, m.
+fn free_path(scattering_per_m: f64, r: &mut Random) -> f64 {
+    if scattering_per_m > 0.0 {
+        -(1.0 - r.next()).ln() / scattering_per_m
+    } else {
+        f64::INFINITY
+    }
+}
+
+/// The Henyey-Greenstein density per steradian of turning by an angle of cosine `cos`.
+fn henyey_greenstein_density(cos: f64, g: f64) -> f64 {
+    (1.0 - g * g) / (4.0 * PI * (1.0 + g * g - 2.0 * g * cos).max(1e-12).powf(1.5))
+}
+
+/// A direction scattered from `dir` with mean cosine `g`.
+fn henyey_greenstein(dir: V, g: f64, r: &mut Random) -> V {
+    let u = r.next();
+    let cos = if g.abs() < 1e-6 {
+        1.0 - 2.0 * u
+    } else {
+        let s = (1.0 - g * g) / (1.0 - g + 2.0 * g * u);
+        ((1.0 + g * g - s * s) / (2.0 * g)).clamp(-1.0, 1.0)
+    };
+    let sin = (1.0 - cos * cos).max(0.0).sqrt();
+    let phi = 2.0 * PI * r.next();
+    let (a, b) = basis(dir);
+    unit(add(mul(dir, cos), add(mul(a, sin * phi.cos()), mul(b, sin * phi.sin())))).unwrap_or(dir)
+}
+
 /// The exponent of `cos^m` whose intensity halves at `half_angle_deg`.
 pub fn cos_exponent(half_angle_deg: f64) -> f64 {
     let c = half_angle_deg.to_radians().cos();
@@ -472,6 +572,8 @@ struct Tally {
     /// Per detector cell, W and lm.
     watts: Vec<f64>,
     lumens: Vec<f64>,
+    /// W × nm, for the mean wavelength.
+    colour: Vec<f64>,
     /// Far-field bins, W and lm.
     far: Vec<f64>,
     far_lm: Vec<f64>,
@@ -498,6 +600,7 @@ impl Tally {
             received: vec![0.0; receivers * sources],
             watts: vec![0.0; cells],
             lumens: vec![0.0; cells],
+            colour: vec![0.0; cells],
             far: vec![0.0; POLAR_BINS * AZIMUTH_BINS],
             far_lm: vec![0.0; POLAR_BINS * AZIMUTH_BINS],
             absorbed: vec![0.0; bodies],
@@ -511,6 +614,7 @@ impl Tally {
         sum(&mut self.received, &o.received);
         sum(&mut self.watts, &o.watts);
         sum(&mut self.lumens, &o.lumens);
+        sum(&mut self.colour, &o.colour);
         sum(&mut self.far, &o.far);
         sum(&mut self.far_lm, &o.far_lm);
         sum(&mut self.absorbed, &o.absorbed);
@@ -568,7 +672,7 @@ fn plane_cross(point: V, normal: V, origin: V, dir: V, limit: f64) -> Option<f64
 
 impl Setup<'_> {
     /// Count what the segment from `origin` along unit `dir` for `limit` metres crosses.
-    fn count(&self, tally: &mut Tally, source: usize, origin: V, dir: V, limit: f64, w: f64, lm: f64) {
+    fn count(&self, tally: &mut Tally, source: usize, (origin, dir, limit): (V, V, f64), [w, lm, nm]: [f64; 3]) {
         let sources = self.case.sources.len();
         for (r, disc) in self.discs.iter().enumerate() {
             let cos = -dot(dir, disc.normal);
@@ -598,6 +702,7 @@ impl Setup<'_> {
             let cell = plane.offset + j * plane.cells[0] + i;
             tally.watts[cell] += w;
             tally.lumens[cell] += lm;
+            tally.colour[cell] += w * nm;
         }
     }
 
@@ -628,6 +733,7 @@ impl Setup<'_> {
             let (r, a) = (s.radius_m * random.next().sqrt(), 2.0 * PI * random.next());
             let mut origin = add(s.position_m, add(mul(da, r * a.cos()), mul(db, r * a.sin())));
             let mut dir = cos_power(axis, m, &mut random);
+            let nm = s.wavelength(&mut random);
             let mut w = w0;
             let mut medium = self.start_medium[source];
             let mut end = ("lost", None);
@@ -635,14 +741,36 @@ impl Setup<'_> {
                 p.push(origin);
             }
             let mut bounce = 0;
+            let mut scatterings = 0;
             loop {
-                if w < CUTOFF * w0 || bounce > case.max_bounces {
+                if w < CUTOFF * w0 || bounce > case.max_bounces || scatterings > MAX_SCATTERINGS {
                     tally.lost += w;
                     break;
                 }
                 let hit = self.scene.hit(origin, dir, offset);
-                let limit = hit.as_ref().map_or(f64::INFINITY, |h| h.t);
-                self.count(&mut tally, source, origin, dir, limit, w, w * efficacy);
+                let mut limit = hit.as_ref().map_or(f64::INFINITY, |h| h.t);
+                // In foam the light may be scattered before it meets a surface.
+                let mut scattered = None;
+                if let Some((b, OpticalSurface::Foam { scattering_per_m, anisotropy, .. })) = medium.map(|b| (b, &self.surfaces[b])) {
+                    let free = free_path(*scattering_per_m, &mut random);
+                    if free < limit {
+                        limit = free;
+                        scattered = Some((b, *anisotropy));
+                    }
+                }
+                self.count(&mut tally, source, (origin, dir, limit), [w, w * efficacy, nm]);
+                if let Some((b, g)) = scattered {
+                    let kept = w * (-self.surfaces[b].absorption() * limit).exp();
+                    tally.absorbed[b] += w - kept;
+                    w = kept;
+                    origin = add(origin, mul(dir, limit));
+                    dir = henyey_greenstein(dir, g, &mut random);
+                    scatterings += 1;
+                    if let Some(p) = points.as_mut() {
+                        p.push(origin);
+                    }
+                    continue;
+                }
                 let Some(hit) = hit else {
                     let bin = self.far_bin(dir);
                     tally.far[bin] += w;
@@ -656,13 +784,11 @@ impl Setup<'_> {
                 };
                 let triangle = &self.scene.triangles[hit.triangle];
                 let body = triangle.body;
-                // Bulk absorption on the way through a refracting body.
+                // Bulk absorption on the way through a clear body or foam.
                 if let Some(b) = medium {
-                    if let OpticalSurface::Refract { absorption_per_m, .. } = self.surfaces[b] {
-                        let kept = w * (-absorption_per_m * hit.t).exp();
-                        tally.absorbed[b] += w - kept;
-                        w = kept;
-                    }
+                    let kept = w * (-self.surfaces[b].absorption() * hit.t).exp();
+                    tally.absorbed[b] += w - kept;
+                    w = kept;
                 }
                 let at = add(origin, mul(dir, hit.t));
                 if let Some(p) = points.as_mut() {
@@ -690,11 +816,16 @@ impl Setup<'_> {
                         dir = cos_power(facing, 1.0, &mut random);
                         origin = add(at, mul(facing, offset));
                     }
-                    OpticalSurface::Refract { index, .. } => {
+                    OpticalSurface::Foam { .. } => {
+                        origin = add(at, mul(facing, -offset));
+                        medium = if entering { Some(body) } else { None };
+                    }
+                    surface @ OpticalSurface::Refract { .. } => {
+                        let index = refractive(surface, nm);
                         let (n1, n2) = match (entering, medium) {
-                            (true, Some(m)) => (refractive(&self.surfaces[m]), *index),
-                            (true, None) => (1.0, *index),
-                            (false, _) => (*index, 1.0),
+                            (true, Some(m)) => (refractive(&self.surfaces[m], nm), index),
+                            (true, None) => (1.0, index),
+                            (false, _) => (index, 1.0),
                         };
                         let cos_i = -dot(dir, facing);
                         let (reflect, cos_t) = fresnel(cos_i.clamp(0.0, 1.0), n1, n2);
@@ -729,8 +860,15 @@ impl Setup<'_> {
     }
 }
 
-fn refractive(surface: &OpticalSurface) -> f64 {
+/// A body's index for light of wavelength `nm`. With an Abbe number V it is Cauchy's
+/// `A + B / λ²`, through `index` at the d line with `V = (n_d - 1) / (n_F - n_C)`.
+fn refractive(surface: &OpticalSurface, nm: f64) -> f64 {
     match surface {
+        OpticalSurface::Refract { index, abbe_number: Some(v), .. } => {
+            let inverse = |nm: f64| 1.0 / (nm * nm);
+            let b = (index - 1.0) / (v * (inverse(BLUE_NM) - inverse(RED_NM)));
+            (index + b * (inverse(nm) - inverse(YELLOW_NM))).max(1.0)
+        }
         OpticalSurface::Refract { index, .. } => *index,
         _ => 1.0,
     }
@@ -822,7 +960,10 @@ pub struct FarField {
 
 impl OpticsRaytrace3dCase {
     fn check(&self) -> Result<()> {
-        require(!self.sources.is_empty() && self.sources.len() <= MAX_SOURCES, format!("1 to {MAX_SOURCES} light sources"))?;
+        require(
+            (!self.sources.is_empty() || self.room_light.is_some()) && self.sources.len() <= MAX_SOURCES,
+            format!("1 to {MAX_SOURCES} light sources, or room light"),
+        )?;
         require(self.receivers.len() <= MAX_RECEIVERS, format!("at most {MAX_RECEIVERS} receivers"))?;
         require(self.detectors.len() <= MAX_DETECTORS, format!("at most {MAX_DETECTORS} detector planes"))?;
         require(self.max_bounces >= 1 && self.max_bounces <= MAX_BOUNCES, format!("max_bounces is 1 to {MAX_BOUNCES}"))?;
@@ -859,6 +1000,17 @@ impl OpticsRaytrace3dCase {
             if let Some(e) = s.luminous_efficacy_lm_per_w {
                 require(e.is_finite() && (0.0..=683.0).contains(&e), format!("{}: the efficacy is 0 to 683 lm/W", s.name))?;
             }
+            for nm in s.wavelength_nm.iter().chain(s.spectrum.iter().map(|[nm, _]| nm)) {
+                require(nm.is_finite() && (200.0..=20_000.0).contains(nm), format!("{}: wavelengths are from 200 to 20000 nm", s.name))?;
+            }
+            require(
+                s.spectrum.len() <= MAX_SPECTRUM && s.spectrum.iter().all(|[_, p]| p.is_finite() && (0.0..=1e30).contains(p)),
+                format!("{}: a spectrum has at most {MAX_SPECTRUM} wavelengths with powers of 0 or more", s.name),
+            )?;
+            require(
+                s.spectrum.is_empty() || (s.wavelength_nm.is_none() && s.spectrum.iter().any(|[_, p]| *p > 0.0)),
+                format!("{}: give a wavelength or a spectrum with some power, not both", s.name),
+            )?;
             rays += s.rays;
         }
         require(rays <= MAX_RAYS, format!("{rays} rays in all; at most {MAX_RAYS}"))?;
@@ -882,6 +1034,9 @@ impl OpticsRaytrace3dCase {
             cells = cells.saturating_add(d.cells[0].saturating_mul(d.cells[1]));
         }
         require(cells <= MAX_DETECTOR_CELLS, format!("{cells} detector cells; at most {MAX_DETECTOR_CELLS}"))?;
+        if let Some(room) = &self.room_light {
+            room.check(&self.bodies, self.detectors.len())?;
+        }
         if let Some(a) = self.far_field_axis {
             require(unit(a).is_some(), "the far-field axis needs a direction")?;
         }
@@ -911,7 +1066,7 @@ impl OpticsRaytrace3dCase {
             start_medium: starts,
             count_planes: full,
         };
-        let per_source = if full { self.path_rays.div_ceil(self.sources.len()) } else { 0 };
+        let per_source = if full { self.path_rays.div_ceil(self.sources.len().max(1)) } else { 0 };
         let jobs: Vec<(usize, usize, usize)> = self
             .sources
             .iter()
@@ -950,7 +1105,7 @@ impl OpticsRaytrace3dCase {
                 for (b, body) in self.bodies.iter().enumerate() {
                     if inside(body, s.position_m) {
                         match surfaces[b] {
-                            OpticalSurface::Refract { .. } => start = Some(b),
+                            OpticalSurface::Refract { .. } | OpticalSurface::Foam { .. } => start = Some(b),
                             _ => notes.push(format!("{} is inside {}, which is opaque: its light is absorbed at once", s.name, body.name)),
                         }
                     }
@@ -991,8 +1146,8 @@ impl OpticsRaytrace3dCase {
                 cos_fov: r.half_fov_deg.to_radians().cos(),
             })
             .collect();
-        let axis = self.far_field_axis.and_then(unit).or_else(|| unit(self.sources[0].direction)).unwrap_or([0.0, 0.0, 1.0]);
-        let tally = self.trace(&scene, &surfaces, &planes, &discs, axis, &starts, true);
+        let axis = self.far_field_axis.and_then(unit).or_else(|| self.sources.first().and_then(|s| unit(s.direction))).unwrap_or([0.0, 0.0, 1.0]);
+        let mut tally = self.trace(&scene, &surfaces, &planes, &discs, axis, &starts, true);
 
         // The clear path: the same trace without the test objects, receivers only.
         let clear = if !self.test_objects.is_empty() && !self.receivers.is_empty() {
@@ -1039,6 +1194,8 @@ impl OpticsRaytrace3dCase {
                 notes.push(format!("{} gets no light from its paired source even with the test objects removed: aim it", r.name));
             }
         }
+        // Colours are told where every source has one.
+        let coloured = !self.sources.is_empty() && self.sources.iter().all(|s| s.wavelength_nm.is_some() || !s.spectrum.is_empty());
         let photometric = self.sources.iter().any(|s| s.luminous_efficacy_lm_per_w.is_some());
         let mut detectors = Vec::new();
         let mut maps = Vec::new();
@@ -1081,6 +1238,11 @@ impl OpticsRaytrace3dCase {
                 "cells": d.cells,
                 "irradiance_w_per_m2": e,
                 "illuminance_lux": if photometric { json!(lux) } else { json!(null) },
+                // Null where no light arrived.
+                "mean_wavelength_nm": coloured.then(|| {
+                    let sums = &tally.colour[plane.offset..plane.offset + n];
+                    sums.iter().zip(watts).map(|(c, w)| (*w > 0.0).then(|| c / w)).collect::<Vec<_>>()
+                }),
             }));
         }
         let far = far_field(&tally.far, &tally.far_lm, axis, photometric);
@@ -1090,12 +1252,24 @@ impl OpticsRaytrace3dCase {
             notes.push(format!("{:.1}% of the light was still bouncing when it was dropped: raise max_bounces", 100.0 * tally.lost / emitted));
         }
         let ray_count: usize = self.sources.iter().map(|s| s.rays).sum();
-        notes.push(format!(
-            "{ray_count} rays{}; the relative noise of a count of N rays is about 1/sqrt(N)",
-            if clear.is_some() { ", traced twice (with and without the test objects)" } else { "" }
-        ));
+        if ray_count > 0 {
+            notes.push(format!(
+                "{ray_count} rays{}; the relative noise of a count of N rays is about 1/sqrt(N)",
+                if clear.is_some() { ", traced twice (with and without the test objects)" } else { "" }
+            ));
+        }
+        let room = match &self.room_light {
+            Some(room) => {
+                let mut result = room_light::run(self, room, &surfaces, &planes)?;
+                maps.append(&mut result.maps);
+                tally.paths.append(&mut result.paths);
+                notes.append(&mut result.notes);
+                Some(result.report)
+            }
+            None => None,
+        };
         let blocked: Vec<&str> = receivers.iter().filter(|r| r.blocked == Some(true)).map(|r| r.name.as_str()).collect();
-        let report = json!({
+        let mut report = json!({
             "emitted_w": emitted,
             "escaped_w": tally.escaped,
             "lost_w": tally.lost,
@@ -1108,6 +1282,14 @@ impl OpticsRaytrace3dCase {
             "far_field": far,
             "notes": notes,
         });
+        if let Some(room) = room {
+            for d in room["detectors"].as_array().into_iter().flatten() {
+                if let (Some(name), Some(lux)) = (d["name"].as_str(), d["mean_lux"].as_f64()) {
+                    super::domains::metric(m, &format!("room_light_lux_{name}"), lux);
+                }
+            }
+            report["room_light"] = room;
+        }
         super::domains::json(out, m, "optics_report.json", &report)?;
         if !maps.is_empty() {
             super::domains::json(out, m, "detectors.json", &maps)?;

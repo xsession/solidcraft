@@ -10,11 +10,16 @@ use crate::schema::multiphysics::*;
 use crate::{Result, Session, params::bad};
 use serde_json::Value;
 use solidcraft_multiphysics::model::ModelLink;
-use solidcraft_multiphysics::optics::{self, ModelDetector, ModelLightSource, ModelOptics, ModelReceiver};
+use solidcraft_multiphysics::optics::{
+    self, ModelDetector, ModelLightSource, ModelOpening, ModelOptics, ModelReceiver, ModelRoomLight, OpticsResult,
+};
+use solidcraft_multiphysics::{RunEvidence, Study};
 use std::sync::Arc;
 
 /// A new source's power when none is given, W.
 const DEFAULT_POWER_W: f64 = 1.0;
+/// A room's illuminance when none is given: an office.
+const DEFAULT_ROOM_LUX: f64 = 500.0;
 
 fn optics_of(link: &mut ModelLink) -> Result<&mut ModelOptics> {
     link.optics.as_mut().ok_or_else(|| bad("id", "this study of the model is not an optical study"))
@@ -128,6 +133,16 @@ pub(super) fn source(session: &mut Session, params: &Value) -> Result<Value> {
             }
             if let Some(v) = wavelength {
                 s.wavelength_nm = v;
+                // One colour or several, the one given last.
+                if v.is_some() && input.spectrum.is_none() {
+                    s.spectrum.clear();
+                }
+            }
+            if let Some(v) = input.spectrum {
+                if !v.is_empty() && wavelength.is_none() {
+                    s.wavelength_nm = None;
+                }
+                s.spectrum = v;
             }
         }
         None => {
@@ -143,6 +158,7 @@ pub(super) fn source(session: &mut Session, params: &Value) -> Result<Value> {
                 radius_mm: 0.0,
                 luminous_efficacy_lm_per_w: None,
                 wavelength_nm: None,
+                spectrum: Vec::new(),
             };
             o.sources.push(ModelLightSource {
                 name: input.name.trim().to_string(),
@@ -152,6 +168,7 @@ pub(super) fn source(session: &mut Session, params: &Value) -> Result<Value> {
                 radius_mm: input.radius_mm.unwrap_or(defaults.radius_mm),
                 luminous_efficacy_lm_per_w: efficacy.flatten(),
                 wavelength_nm: wavelength.flatten(),
+                spectrum: input.spectrum.unwrap_or_default(),
                 ..defaults
             });
         }
@@ -247,12 +264,7 @@ pub(super) fn detector(session: &mut Session, params: &Value) -> Result<Value> {
                 (Some(w), Some(h)) => (w, h),
                 _ => return Err(bad("width_mm", "a new detector plane needs its width and height")),
             };
-            // Up: the design's z unless the plane faces along it, then y.
-            let up = input.up.unwrap_or(if normal[2].abs() > 0.9 * normal.iter().map(|v| v * v).sum::<f64>().sqrt() {
-                [0.0, 1.0, 0.0]
-            } else {
-                [0.0, 0.0, 1.0]
-            });
+            let up = input.up.unwrap_or_else(|| optics::default_up(normal));
             o.detectors.push(ModelDetector {
                 name: input.name.trim().to_string(),
                 center_mm: center,
@@ -268,19 +280,105 @@ pub(super) fn detector(session: &mut Session, params: &Value) -> Result<Value> {
     commit(session, &input.id, input.expected_revision, link)
 }
 
-pub(super) fn result(session: &mut Session, params: &Value) -> Result<Value> {
-    let input: OpticsResultInput = parse(params)?;
-    let study = selected(session, &input.id)?;
+pub(super) fn room_light(session: &mut Session, params: &Value) -> Result<Value> {
+    let input: OpticsRoomLightInput = parse(params)?;
+    let (_, mut link) = linked(session, &input.id)?;
+    let o = optics_of(&mut link)?;
+    if input.remove {
+        o.room_light.take().ok_or_else(|| bad("remove", "the study has no room light"))?;
+        return commit(session, &input.id, input.expected_revision, link);
+    }
+    let room = o.room_light.get_or_insert_with(|| ModelRoomLight::new(DEFAULT_ROOM_LUX));
+    if let Some(v) = input.illuminance_lux {
+        room.illuminance_lux = v;
+    }
+    if let Some(v) = input.luminous_efficacy_lm_per_w {
+        room.luminous_efficacy_lm_per_w = (v != 0.0).then_some(v);
+    }
+    if let Some(v) = input.wavelength_nm {
+        room.wavelength_nm = (v != 0.0).then_some(v);
+    }
+    if let Some(v) = input.rays {
+        room.rays = v;
+    }
+    if let Some(v) = input.spinning {
+        room.spinning = v;
+    }
+    commit(session, &input.id, input.expected_revision, link)
+}
+
+pub(super) fn opening(session: &mut Session, params: &Value) -> Result<Value> {
+    let input: OpticsOpeningInput = parse(params)?;
+    let (_, mut link) = linked(session, &input.id)?;
+    let room =
+        optics_of(&mut link)?.room_light.as_mut().ok_or_else(|| bad("id", "give the study its room light first (multiphysics.optics.room_light)"))?;
+    let found = room.openings.iter().position(|o| o.name == input.name);
+    if input.remove {
+        let at = found.ok_or_else(|| bad("name", format!("the study has no opening called {}", input.name)))?;
+        room.openings.remove(at);
+        return commit(session, &input.id, input.expected_revision, link);
+    }
+    match found {
+        Some(at) => {
+            let o = &mut room.openings[at];
+            if let Some(v) = input.center_mm {
+                o.center_mm = v;
+            }
+            if let Some(v) = input.normal {
+                o.normal = v;
+            }
+            if let Some(v) = input.up {
+                o.up = v;
+            }
+            if let Some(v) = input.width_mm {
+                o.width_mm = v;
+            }
+            if let Some(v) = input.height_mm {
+                o.height_mm = v;
+            }
+        }
+        None => {
+            let center = input.center_mm.ok_or_else(|| bad("center_mm", "a new opening needs its centre"))?;
+            let normal = input.normal.ok_or_else(|| bad("normal", "a new opening needs the way it faces"))?;
+            let (Some(width), Some(height)) = (input.width_mm, input.height_mm) else {
+                return Err(bad("width_mm", "a new opening needs its width and height"));
+            };
+            room.openings.push(ModelOpening {
+                name: input.name.trim().to_string(),
+                center_mm: center,
+                normal,
+                up: input.up.unwrap_or_else(|| optics::default_up(normal)),
+                width_mm: width,
+                height_mm: height,
+            });
+        }
+    }
+    commit(session, &input.id, input.expected_revision, link)
+}
+
+/// A kept run of an optical study, or its latest, and the report it wrote.
+pub(super) fn run_report(study: &Study, run_id: Option<&str>) -> Result<(RunEvidence, OpticsResult)> {
     if !optics::is_optical(&study.case) {
         return Err(bad("id", "this study is not an optical study"));
     }
-    let run = match input.run_id.as_deref() {
-        Some(id) => study.runs.iter().find(|r| r.id == id).ok_or_else(|| bad("run_id", format!("the study has no kept run {id}")))?,
-        None => study.runs.last().ok_or_else(|| bad("id", "the study has no run yet; run it first"))?,
-    };
+    let run = kept_run(study, run_id)?;
+    let report = run.artifacts.iter().find(|a| a.name == "optics_report.json").ok_or_else(|| bad("run_id", "the run has no optics_report.json"))?;
+    let result = optics::read_report(&report.text).map_err(|e| bad("run_id", e.to_string()))?;
+    Ok((run.clone(), result))
+}
+
+pub(super) fn kept_run<'a>(study: &'a Study, run_id: Option<&str>) -> Result<&'a RunEvidence> {
+    match run_id {
+        Some(id) => study.runs.iter().find(|r| r.id == id).ok_or_else(|| bad("run_id", format!("the study has no kept run {id}"))),
+        None => study.runs.last().ok_or_else(|| bad("id", "the study has no run yet; run it first")),
+    }
+}
+
+pub(super) fn result(session: &mut Session, params: &Value) -> Result<Value> {
+    let input: OpticsResultInput = parse(params)?;
+    let study = selected(session, &input.id)?;
+    let (run, result) = run_report(&study, input.run_id.as_deref())?;
     let artifact = |name: &str| run.artifacts.iter().find(|a| a.name == name).map(|a| a.text.as_str());
-    let report = artifact("optics_report.json").ok_or_else(|| bad("run_id", "the run has no optics_report.json"))?;
-    let result = optics::read_report(report).map_err(|e| bad("run_id", e.to_string()))?;
     let maps = match (input.maps, artifact("detectors.json")) {
         (true, Some(text)) => optics::read_maps(text).map_err(|e| bad("run_id", e.to_string()))?,
         _ => Vec::new(),

@@ -583,6 +583,24 @@ pub(super) fn material(session: &mut Session, params: &Value) -> Result<Value> {
     commit(session, &input.id, input.expected_revision, link)
 }
 
+pub(super) fn light_heat(session: &mut Session, params: &Value) -> Result<Value> {
+    let input: ModelLightHeat = parse(params)?;
+    let (_, mut link) = linked(session, &input.id)?;
+    let heat = heat_of(&mut link)?;
+    if input.remove {
+        heat.light.take().ok_or_else(|| bad("remove", "no light warms this study's bodies"))?;
+        return commit(session, &input.id, input.expected_revision, link);
+    }
+    let from = input.from.ok_or_else(|| bad("from", "give the optical study, or remove: true"))?;
+    let (run, found) = super::optics::run_report(&selected(session, &from)?, input.run_id.as_deref())?;
+    let absorbed_w: std::collections::BTreeMap<String, f64> = found.absorbed_w.into_iter().filter(|(_, w)| *w > 0.0).collect();
+    if absorbed_w.is_empty() {
+        return Err(bad("from", "the optical run's bodies absorbed no light of its sources"));
+    }
+    heat.light = Some(model::LightHeat { study: from, run_id: run.id, absorbed_w });
+    commit(session, &input.id, input.expected_revision, link)
+}
+
 pub(super) fn heat_source(session: &mut Session, params: &Value) -> Result<Value> {
     let input: ModelHeatSource = parse(params)?;
     let (_, mut link) = linked(session, &input.id)?;

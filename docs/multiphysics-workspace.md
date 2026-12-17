@@ -867,9 +867,50 @@ come from a fixed seed, so a study gives the same numbers on every run and machi
   detector maps as heat maps on the model and sample rays as lines, and rings each receiver
   green (clear) or red (blocked).
 
+- **Room light leaking in** (`optics_room_light_v1`): for a box that must stay dark inside, such
+  as a detector's. *Room light* gives the illuminance around the design. Place a detector plane
+  where no light should arrive, and an *Opening to the room* over each air intake, fan and gap,
+  facing out. The run follows rays back from the plane, so it finds leaks of a millionth of the
+  room's light. A fan's rotor can be a turning body: light then meets its blades at every angle,
+  as it does over a turn. Give a covering sponge the *Foam* surface, with how often it turns
+  light and how much it absorbs per metre. Those two numbers depend on the product: fit them to a
+  sheet whose transmission you measured. The results give the plane's lux, the share by each
+  opening and, as a warning, how much comes straight in.
+
 The counts are Monte Carlo: a count of N rays varies by about 1/√N, so a small receiver needs
-many rays. Wavelength is recorded but not used: refractive indices do not change with it,
-and interference and diffraction are not modelled.
+many rays. Interference and diffraction are not modelled.
+
+- **Colours** (`optics_dispersion_v1`): give a clear body its Abbe number and its index changes
+  with the wavelength, as in a prism. A source has one wavelength, or several through
+  `multiphysics.optics.source` (`spectrum`). The detector grids then hold each cell's mean
+  wavelength.
+- **Heat of the light**: in a flow study of the same design with heat on, *Take the heat* under
+  *Solid Materials* adds what each body absorbed to its own power. Give an LED itself only the
+  power it does not send out as light.
+
+## X-rays in a CT detector's scintillator (cfd-solvers-rs 0.19.0)
+
+A scintillator study (`xray_scintillator_v1`) follows X-rays into the crystal pixels of a CT
+detector, and the light they make to the photodiodes. Make one from the *Project* group's menu or
+with `multiphysics.scintillator.create`. It uses no bodies of the design: one pixel and its
+neighbours stand for the whole array. Set it up under Input data → *Sources*.
+
+- **Beam**: the tube's voltage, filters, the patient or a phantom, and the dose rate in air at the
+  detector. Without a measured half-value layer the spectrum assumes a fresh tungsten anode at 8°
+  and is uncertain by some tenths of its half-value layer, so give the tube's own when you have it.
+- **Crystal pixels**: GOS, CsI, CdWO₄ or LYSO, thickness, pitch and the white wall between pixels.
+  The light yield, refractive index, scattering and absorption of each crystal are typical values;
+  `multiphysics.scintillator.set` takes your own.
+- **Room light on the detector**: typed in lux, or taken over from an optical study of the
+  detector's box with *Take its room light*. Run again to see it against the X-ray signal.
+- **Results** (*Point Parameters*): the spectrum, the energy absorbed by depth, the light
+  collected by depth, crosstalk between pixels, the detective quantum efficiency, a pixel's
+  current, electrons and noise per reading, and the room light over the X-rays' signal and noise
+  with the lux that would add a thousandth of the signal. A steady leak can be subtracted as an
+  offset. Its noise, and flicker from lamps or fan blades, cannot.
+
+Not modelled: scatter from the patient (the object only attenuates), afterglow, the electrons'
+range in the crystal, and electronic noise of the readout.
 
 ## Vibration: resonances of a casing (cfd-solvers-rs 0.19.0)
 

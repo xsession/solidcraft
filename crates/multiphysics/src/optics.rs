@@ -30,6 +30,12 @@ pub const MAX_DETECTOR_CELLS: usize = 65_536;
 pub const MAX_RAYS: usize = 4_000_000;
 pub const MAX_BOUNCES: usize = 200;
 pub const MAX_PATHS: usize = 2_000;
+/// Rays sent back from all detector planes for the room's light.
+pub const MAX_ROOM_RAYS: usize = 50_000_000;
+pub const MAX_OPENINGS: usize = 64;
+/// Wavelengths of a source's spectrum.
+pub const MAX_SPECTRUM: usize = 1_000;
+pub const MAX_SPINNING: usize = 16;
 
 fn lambertian() -> f64 {
     60.0
@@ -73,6 +79,19 @@ pub enum OpticalSurface {
         index: f64,
         #[serde(default, skip_serializing_if = "is_zero")]
         absorption_per_m: f64,
+        /// How little `index`, then that at 587.6 nm, changes with colour: glass 25 to 85, PMMA
+        /// 57, polycarbonate 30. Absent: one index for all light.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        abbe_number: Option<f64>,
+    },
+    /// Foam, felt or a sponge that light gets through, taken as an even cloud: inside, light
+    /// goes `1 / scattering_per_m` on average before it turns and fades by `absorption_per_m`.
+    Foam {
+        scattering_per_m: f64,
+        absorption_per_m: f64,
+        /// The mean cosine of a turn (0: any way alike; towards 1: mostly onward).
+        #[serde(default, skip_serializing_if = "is_zero")]
+        anisotropy: f64,
     },
 }
 
@@ -89,6 +108,17 @@ impl OpticalSurface {
             }
             Self::Refract { absorption_per_m, .. } if !(absorption_per_m.is_finite() && (0.0..=1e6).contains(absorption_per_m)) => {
                 Err(bad(format!("{body}: bulk absorption is 0 to 1e6 per metre")))
+            }
+            Self::Refract { abbe_number: Some(v), .. } if !(v.is_finite() && (5.0..=200.0).contains(v)) => {
+                Err(bad(format!("{body}: the Abbe number is 5 to 200")))
+            }
+            Self::Foam { scattering_per_m, absorption_per_m, .. }
+                if ![scattering_per_m, absorption_per_m].iter().all(|v| v.is_finite() && (0.0..=1e6).contains(*v)) =>
+            {
+                Err(bad(format!("{body}: a foam's scattering and absorption are 0 to 1e6 per metre")))
+            }
+            Self::Foam { anisotropy, .. } if !(anisotropy.is_finite() && anisotropy.abs() <= 0.99) => {
+                Err(bad(format!("{body}: the mean cosine of a foam's scattering is -0.99 to 0.99")))
             }
             _ => Ok(()),
         }
@@ -118,9 +148,12 @@ pub struct ModelLightSource {
     /// lm per W of its light, for lux and candela (about 300 for a white LED).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub luminous_efficacy_lm_per_w: Option<f64>,
-    /// For the record (infrared curtains: 850 or 940 nm).
+    /// Infrared curtains: 850 or 940 nm. It sets how clear bodies with an Abbe number bend it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wavelength_nm: Option<f64>,
+    /// Light of several colours, instead of `wavelength_nm`: `[nm, relative power]` pairs.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spectrum: Vec<[f64; 2]>,
 }
 
 /// A receiver: a photodiode's sensitive disc.
@@ -158,6 +191,97 @@ pub struct ModelDetector {
     pub two_sided: bool,
 }
 
+/// Where room light can get in: a rectangle over an air intake, a gap or a fan. Rays are aimed at
+/// it and the light through it is told apart; it blocks nothing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelOpening {
+    pub name: String,
+    pub center_mm: [f64; 3],
+    pub normal: [f64; 3],
+    /// The rectangle's height direction; its width runs along `up × normal`.
+    pub up: [f64; 3],
+    pub width_mm: f64,
+    pub height_mm: f64,
+}
+
+/// A body that turns fast, such as a fan's rotor: light meets it at every angle in turn.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSpinning {
+    pub body: String,
+    /// A point on its axis, mm.
+    pub center_mm: [f64; 3],
+    pub axis: [f64; 3],
+}
+
+fn room_rays() -> usize {
+    1_000_000
+}
+
+/// The light that fills the room around the design, evenly bright from every side, and how much
+/// of it leaks to the detector planes.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelRoomLight {
+    /// On any surface in the open, lux (an office 500, a brightly lit room 1000).
+    pub illuminance_lux: f64,
+    /// lm per W of its light (about 300 for white light).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub luminous_efficacy_lm_per_w: Option<f64>,
+    /// Its mean wavelength, for counting photons (550 nm).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub wavelength_nm: Option<f64>,
+    /// Rays sent back from each detector plane.
+    #[serde(default = "room_rays")]
+    pub rays: usize,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub openings: Vec<ModelOpening>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spinning: Vec<ModelSpinning>,
+}
+
+impl ModelRoomLight {
+    pub fn new(illuminance_lux: f64) -> Self {
+        Self { illuminance_lux, luminous_efficacy_lm_per_w: None, wavelength_nm: None, rays: room_rays(), openings: Vec::new(), spinning: Vec::new() }
+    }
+
+    fn validate(&self, detectors: usize) -> Result<()> {
+        if !positive(self.illuminance_lux, 1e6) {
+            return Err(bad("the room's illuminance is above 0 and at most 1e6 lux"));
+        }
+        if self.luminous_efficacy_lm_per_w.is_some_and(|e| !positive(e, 683.0)) {
+            return Err(bad("the room light's luminous efficacy is above 0 and at most 683 lm/W"));
+        }
+        if self.wavelength_nm.is_some_and(|w| !(w.is_finite() && (200.0..=2000.0).contains(&w))) {
+            return Err(bad("the room light's wavelength is 200 to 2000 nm"));
+        }
+        if self.rays == 0 || self.rays.saturating_mul(detectors.max(1)) > MAX_ROOM_RAYS {
+            return Err(bad(format!("room light takes 1 to {MAX_ROOM_RAYS} rays over all detector planes")));
+        }
+        if self.openings.len() > MAX_OPENINGS || self.spinning.len() > MAX_SPINNING {
+            return Err(bad(format!("at most {MAX_OPENINGS} openings and {MAX_SPINNING} spinning bodies")));
+        }
+        let mut names = BTreeSet::new();
+        for o in &self.openings {
+            if !name_ok(&o.name) || !names.insert(o.name.as_str()) {
+                return Err(bad("openings need different names of 1 to 80 characters"));
+            }
+            plane_ok(&o.name, &o.center_mm, &o.normal, &o.up, o.width_mm, o.height_mm)?;
+        }
+        let mut names = BTreeSet::new();
+        for s in &self.spinning {
+            if !name_ok(&s.body) || !names.insert(s.body.as_str()) {
+                return Err(bad("spinning bodies are named once each, with 1 to 80 characters"));
+            }
+            if !point_ok(&s.center_mm) || !direction_ok(&s.axis) {
+                return Err(bad(format!("{}: a finite point on its axis and the axis's direction", s.body)));
+            }
+        }
+        Ok(())
+    }
+}
+
 /// The light of a study of the model.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -178,6 +302,9 @@ pub struct ModelOptics {
     pub receivers: Vec<ModelReceiver>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub detectors: Vec<ModelDetector>,
+    /// The room's light, followed to the detector planes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_light: Option<ModelRoomLight>,
     #[serde(default = "bounces")]
     pub max_bounces: usize,
     /// Sample rays kept to draw in the view.
@@ -199,6 +326,7 @@ impl Default for ModelOptics {
             sources: Vec::new(),
             receivers: Vec::new(),
             detectors: Vec::new(),
+            room_light: None,
             max_bounces: bounces(),
             path_rays: paths(),
             switch_fraction: half(),
@@ -225,6 +353,28 @@ fn direction_ok(d: &[f64; 3]) -> bool {
 
 fn positive(v: f64, most: f64) -> bool {
     v.is_finite() && v > 0.0 && v <= most
+}
+
+/// A rectangle's centre, the way it faces, its height direction and its size.
+fn plane_ok(name: &str, center: &[f64; 3], n: &[f64; 3], u: &[f64; 3], width: f64, height: f64) -> Result<()> {
+    if !point_ok(center) || !direction_ok(n) || !direction_ok(u) {
+        return Err(bad(format!("{name}: a finite centre, a normal and an up direction")));
+    }
+    let cross = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]];
+    let along = cross.iter().map(|v| v * v).sum::<f64>() / (n.iter().map(|v| v * v).sum::<f64>() * u.iter().map(|v| v * v).sum::<f64>());
+    if along.is_nan() || along < 1e-6 {
+        return Err(bad(format!("{name}: up must not be along the normal")));
+    }
+    if !positive(width, 1e9) || !positive(height, 1e9) {
+        return Err(bad(format!("{name}: a size above 0 mm")));
+    }
+    Ok(())
+}
+
+/// The height direction of a plane facing `normal` when none is given: the design's z, or y for
+/// a plane that faces along z.
+pub fn default_up(normal: [f64; 3]) -> [f64; 3] {
+    if normal[2].abs() > 0.9 * normal.iter().map(|v| v * v).sum::<f64>().sqrt() { [0.0, 1.0, 0.0] } else { [0.0, 0.0, 1.0] }
 }
 
 impl ModelOptics {
@@ -285,8 +435,14 @@ impl ModelOptics {
             if s.luminous_efficacy_lm_per_w.is_some_and(|e| !(e.is_finite() && (0.0..=683.0).contains(&e))) {
                 return Err(bad(format!("{}: the luminous efficacy is 0 to 683 lm/W", s.name)));
             }
-            if s.wavelength_nm.is_some_and(|w| !positive(w, 1e5)) {
-                return Err(bad(format!("{}: the wavelength is above 0 nm", s.name)));
+            if !s.wavelength_nm.iter().chain(s.spectrum.iter().map(|[w, _]| w)).all(|w| w.is_finite() && (200.0..=20_000.0).contains(w)) {
+                return Err(bad(format!("{}: wavelengths are 200 to 20000 nm", s.name)));
+            }
+            if s.spectrum.len() > MAX_SPECTRUM || !s.spectrum.iter().all(|[_, p]| p.is_finite() && (0.0..=1e30).contains(p)) {
+                return Err(bad(format!("{}: a spectrum has at most {MAX_SPECTRUM} wavelengths with powers of 0 or more", s.name)));
+            }
+            if !s.spectrum.is_empty() && (s.wavelength_nm.is_some() || s.spectrum.iter().all(|[_, p]| *p == 0.0)) {
+                return Err(bad(format!("{}: give a wavelength or a spectrum with some power, not both", s.name)));
             }
             rays = rays.saturating_add(s.rays);
         }
@@ -320,18 +476,7 @@ impl ModelOptics {
             if !name_ok(&d.name) || !names.insert(d.name.as_str()) {
                 return Err(bad("detector planes need different names of 1 to 80 characters"));
             }
-            if !point_ok(&d.center_mm) || !direction_ok(&d.normal) || !direction_ok(&d.up) {
-                return Err(bad(format!("{}: a finite centre, a normal and an up direction", d.name)));
-            }
-            let (n, u) = (d.normal, d.up);
-            let cross = [n[1] * u[2] - n[2] * u[1], n[2] * u[0] - n[0] * u[2], n[0] * u[1] - n[1] * u[0]];
-            let along = cross.iter().map(|v| v * v).sum::<f64>() / (n.iter().map(|v| v * v).sum::<f64>() * u.iter().map(|v| v * v).sum::<f64>());
-            if along.is_nan() || along < 1e-6 {
-                return Err(bad(format!("{}: up must not be along the normal", d.name)));
-            }
-            if !positive(d.width_mm, 1e9) || !positive(d.height_mm, 1e9) {
-                return Err(bad(format!("{}: a size above 0 mm", d.name)));
-            }
+            plane_ok(&d.name, &d.center_mm, &d.normal, &d.up, d.width_mm, d.height_mm)?;
             if d.cells[0] == 0 || d.cells[1] == 0 {
                 return Err(bad(format!("{}: at least one cell each way", d.name)));
             }
@@ -340,6 +485,9 @@ impl ModelOptics {
         if cells > MAX_DETECTOR_CELLS {
             return Err(bad(format!("{cells} detector cells; at most {MAX_DETECTOR_CELLS}")));
         }
+        if let Some(room) = &self.room_light {
+            room.validate(self.detectors.len())?;
+        }
         Ok(())
     }
 
@@ -347,6 +495,23 @@ impl ModelOptics {
     pub fn rays(&self) -> usize {
         self.sources.iter().map(|s| s.rays).fold(0, usize::saturating_add)
     }
+}
+
+/// Whether an optical case needs the companion's room light and foam (`optics_room_light_v1`).
+pub fn needs_room_light(case: &Value) -> bool {
+    let foam = |s: &Value| s.get("kind").and_then(Value::as_str) == Some("foam");
+    case.get("room_light").is_some_and(|r| !r.is_null())
+        || case.get("default_surface").is_some_and(foam)
+        || case.get("surfaces").and_then(Value::as_object).is_some_and(|s| s.values().any(foam))
+}
+
+/// Whether an optical case needs the companion's dispersion (`optics_dispersion_v1`).
+pub fn needs_dispersion(case: &Value) -> bool {
+    let coloured = |s: &Value| s.get("abbe_number").is_some_and(|v| !v.is_null());
+    let sources = case.get("sources").and_then(Value::as_array);
+    sources.is_some_and(|s| s.iter().any(|s| s.get("spectrum").and_then(Value::as_array).is_some_and(|l| !l.is_empty())))
+        || case.get("default_surface").is_some_and(coloured)
+        || case.get("surfaces").and_then(Value::as_object).is_some_and(|s| s.values().any(coloured))
 }
 
 /// Whether a study's case is an optical one.
@@ -412,6 +577,9 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
                 if let Some(w) = s.wavelength_nm {
                     object.insert("wavelength_nm".into(), json!(w));
                 }
+                if !s.spectrum.is_empty() {
+                    object.insert("spectrum".into(), json!(s.spectrum));
+                }
             }
             v
         })
@@ -437,18 +605,56 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
             })
         })
         .collect();
-    if optics.sources.is_empty() {
+    // The companion follows the room's light from detector planes; without one there is nothing
+    // to send yet.
+    let room_light = optics.room_light.as_ref().filter(|_| !optics.detectors.is_empty()).map(|room| {
+        let mut spinning = Vec::new();
+        for s in &room.spinning {
+            let name = part_name(&s.body);
+            if names.contains(&name) {
+                spinning.push(json!({"body": name, "center_m": m(&s.center_mm), "axis": s.axis}));
+            } else {
+                issues.push(format!("the spinning body {} is not one of the study's bodies", s.body));
+            }
+        }
+        let openings: Vec<Value> = room
+            .openings
+            .iter()
+            .map(|o| {
+                json!({"name": o.name, "center_m": m(&o.center_mm), "normal": o.normal, "up": o.up,
+                       "width_m": o.width_mm / 1000.0, "height_m": o.height_mm / 1000.0})
+            })
+            .collect();
+        let mut v = json!({"illuminance_lux": room.illuminance_lux, "rays": room.rays, "openings": openings, "spinning": spinning});
+        if let Some(object) = v.as_object_mut() {
+            if let Some(e) = room.luminous_efficacy_lm_per_w {
+                object.insert("luminous_efficacy_lm_per_w".into(), json!(e));
+            }
+            if let Some(w) = room.wavelength_nm {
+                object.insert("wavelength_nm".into(), json!(w));
+            }
+        }
+        v
+    });
+    if optics.room_light.is_some() && optics.detectors.is_empty() {
+        notes.push("add a detector plane: the surface the room's light must not reach".into());
+    } else if optics.room_light.as_ref().is_some_and(|r| r.openings.is_empty()) {
+        notes.push("name the openings light can get in by: rays are then aimed at them and a small leak is found sooner".into());
+    }
+    if optics.sources.is_empty() && optics.room_light.is_none() {
         notes.push("add a light source before running".into());
     }
     if !test_objects.is_empty() && optics.receivers.iter().all(|r| r.paired_source.is_none()) {
         notes.push("test objects only tell which beams they break when receivers are paired with sources".into());
     }
     let rays = optics.rays();
-    notes.push(format!(
-        "{rays} rays from {} sources{}; a count of N rays varies by about 1/√N",
-        optics.sources.len(),
-        if test_objects.is_empty() || optics.receivers.is_empty() { "" } else { ", traced with and without the test objects" }
-    ));
+    if rays > 0 {
+        notes.push(format!(
+            "{rays} rays from {} sources{}; a count of N rays varies by about 1/√N",
+            optics.sources.len(),
+            if test_objects.is_empty() || optics.receivers.is_empty() { "" } else { ", traced with and without the test objects" }
+        ));
+    }
     let mut case = base.clone();
     if let Some(object) = case.as_object_mut() {
         object.retain(|k, _| k == "solver");
@@ -460,6 +666,9 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
         object.insert("sources".into(), Value::Array(sources));
         object.insert("receivers".into(), Value::Array(receivers));
         object.insert("detectors".into(), Value::Array(detectors));
+        if let Some(room) = room_light {
+            object.insert("room_light".into(), room);
+        }
         object.insert("max_bounces".into(), json!(optics.max_bounces));
         object.insert("path_rays".into(), json!(optics.path_rays));
         object.insert("switch_fraction".into(), json!(optics.switch_fraction));
@@ -538,6 +747,42 @@ pub struct FarFieldResult {
     pub power_w: f64,
 }
 
+/// The room's light at one detector plane.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RoomLightDetector {
+    pub name: String,
+    pub mean_lux: f64,
+    pub peak_lux: f64,
+    pub mean_w_per_m2: f64,
+    pub photons_per_mm2_s: f64,
+    /// The plane's illuminance over that of a surface in the open room.
+    pub fraction_of_room: f64,
+    /// When no ray got out: the leak is below this fraction, with 95 % confidence.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub fraction_below: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub relative_standard_error: Option<f64>,
+    /// The share that came in by each opening, and `elsewhere`.
+    pub by_opening: BTreeMap<String, f64>,
+    /// The share that passed through each foam or clear body.
+    pub through: BTreeMap<String, f64>,
+    /// The share that meets nothing on its way: a clear view of the room.
+    pub line_of_sight_share: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct RoomLightResult {
+    pub illuminance_lux: f64,
+    pub wavelength_nm: f64,
+    pub luminous_efficacy_lm_per_w: f64,
+    pub detectors: Vec<RoomLightDetector>,
+}
+
+/// The name of a detector plane's grid of room light among a run's maps.
+pub fn room_light_map(detector: &str) -> String {
+    format!("{detector} (room light)")
+}
+
 /// What an optical run found.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct OpticsResult {
@@ -552,6 +797,9 @@ pub struct OpticsResult {
     pub blocked: Vec<String>,
     pub detectors: Vec<DetectorResult>,
     pub far_field: FarFieldResult,
+    /// The room's light that leaked to the detector planes.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub room_light: Option<RoomLightResult>,
     pub notes: Vec<String>,
 }
 
@@ -569,6 +817,9 @@ pub struct DetectorMap {
     pub irradiance_w_per_m2: Vec<f64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub illuminance_lux: Option<Vec<f64>>,
+    /// The mean wavelength of each cell's light, where every source has one; none in a dark cell.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_wavelength_nm: Option<Vec<Option<f64>>>,
 }
 
 /// A sample ray, in the design (mm).
@@ -632,6 +883,8 @@ pub fn read_report(text: &str) -> Result<OpticsResult> {
         blocked: strings("blocked"),
         detectors,
         far_field,
+        room_light: serde_json::from_value(report.get("room_light").cloned().unwrap_or(Value::Null))
+            .map_err(|e| bad(format!("the optical report's room light: {e}")))?,
         notes: strings("notes"),
     })
 }
@@ -664,6 +917,11 @@ pub fn read_maps(text: &str) -> Result<Vec<DetectorMap>> {
             cells,
             irradiance_w_per_m2: irradiance,
             illuminance_lux: illuminance,
+            mean_wavelength_nm: row
+                .get("mean_wavelength_nm")
+                .and_then(Value::as_array)
+                .filter(|v| v.len() == count)
+                .map(|v| v.iter().map(Value::as_f64).collect()),
         });
     }
     Ok(maps)
@@ -716,7 +974,7 @@ mod tests {
 
     fn light() -> ModelOptics {
         ModelOptics {
-            surfaces: BTreeMap::from([("Lens Body".into(), OpticalSurface::Refract { index: 1.49, absorption_per_m: 0.0 })]),
+            surfaces: BTreeMap::from([("Lens Body".into(), OpticalSurface::Refract { index: 1.49, absorption_per_m: 0.0, abbe_number: None })]),
             test_objects: vec![],
             sources: vec![ModelLightSource {
                 name: "led".into(),
@@ -728,6 +986,7 @@ mod tests {
                 radius_mm: 0.5,
                 luminous_efficacy_lm_per_w: Some(300.0),
                 wavelength_nm: None,
+                spectrum: Vec::new(),
             }],
             receivers: vec![ModelReceiver {
                 name: "pd".into(),
@@ -774,6 +1033,72 @@ mod tests {
         assert!(crate::validate_case(case).is_ok());
     }
 
+    /// Room light with an intake and a fan's rotor, through foam: in metres, with its capability;
+    /// held back until there is a detector plane; its settings checked.
+    #[test]
+    fn room_light_goes_into_the_case_with_its_openings_and_rotors() {
+        let mut o = light();
+        o.sources.clear();
+        o.receivers.clear();
+        o.surfaces.insert("Lens Body".into(), OpticalSurface::Foam { scattering_per_m: 800.0, absorption_per_m: 120.0, anisotropy: 0.0 });
+        let intake = ModelOpening {
+            name: "intake".into(),
+            center_mm: [0.0, 50.0, 50.0],
+            normal: [-1.0, 0.0, 0.0],
+            up: [0.0, 0.0, 1.0],
+            width_mm: 40.0,
+            height_mm: 30.0,
+        };
+        let rotor = ModelSpinning { body: "Lens Body".into(), center_mm: [50.0; 3], axis: [1.0, 0.0, 0.0] };
+        o.room_light = Some(ModelRoomLight { openings: vec![intake], spinning: vec![rotor], ..ModelRoomLight::new(500.0) });
+        let built = build(&base(), &link(o.clone()), &cube()).unwrap();
+        assert!(built.issues.is_empty(), "{:?}", built.issues);
+        let room = &built.case["room_light"];
+        assert_eq!(room["openings"][0]["center_m"], json!([0.0, 0.05, 0.05]));
+        assert_eq!(room["openings"][0]["width_m"], json!(0.04));
+        assert_eq!(room["spinning"][0]["body"], "Lens_Body");
+        assert_eq!(built.case["surfaces"]["Lens_Body"]["kind"], "foam");
+        assert_eq!(crate::airflow::requirements(&built.case), vec![crate::airflow::OPTICS_RAYTRACE3D, crate::airflow::OPTICS_ROOM_LIGHT]);
+        let saved = serde_json::to_string(&o).unwrap();
+        assert_eq!(serde_json::from_str::<ModelOptics>(&saved).unwrap(), o);
+        let mut bare = o.clone();
+        bare.detectors.clear();
+        let built = build(&base(), &link(bare), &cube()).unwrap();
+        assert!(built.case.get("room_light").is_none() && built.notes.iter().any(|n| n.contains("detector plane")), "{:?}", built.notes);
+        for edit in [
+            (|r: &mut ModelRoomLight| r.illuminance_lux = 0.0) as fn(&mut ModelRoomLight),
+            |r| r.rays = MAX_ROOM_RAYS + 1,
+            |r| r.wavelength_nm = Some(f64::NAN),
+            |r| r.openings[0].up = [2.0, 0.0, 0.0],
+            |r| r.openings.push(r.openings[0].clone()),
+            |r| r.spinning[0].axis = [0.0; 3],
+        ] {
+            let mut bad = o.clone();
+            bad.room_light.iter_mut().for_each(edit);
+            assert!(bad.validate().is_err());
+        }
+        o.surfaces.insert("Lens Body".into(), OpticalSurface::Foam { scattering_per_m: -1.0, absorption_per_m: 0.0, anisotropy: 0.0 });
+        assert!(o.validate().is_err());
+    }
+
+    #[test]
+    fn a_lens_with_an_abbe_number_and_a_spectrum_need_dispersion() {
+        let mut o = light();
+        assert!(!needs_dispersion(&build(&base(), &link(o.clone()), &cube()).unwrap().case));
+        o.sources[0].spectrum = vec![[450.0, 1.0], [600.0, 2.0]];
+        let built = build(&base(), &link(o.clone()), &cube()).unwrap();
+        assert_eq!(built.case["sources"][0]["spectrum"], json!([[450.0, 1.0], [600.0, 2.0]]));
+        assert!(crate::airflow::requirements(&built.case).contains(&crate::airflow::OPTICS_DISPERSION));
+        o.sources[0].spectrum.clear();
+        o.surfaces.insert("Lens Body".into(), OpticalSurface::Refract { index: 1.49, absorption_per_m: 0.0, abbe_number: Some(57.0) });
+        assert!(needs_dispersion(&build(&base(), &link(o.clone()), &cube()).unwrap().case));
+        o.sources[0].spectrum = vec![[450.0, 0.0]];
+        assert!(o.validate().is_err());
+        o.sources[0].spectrum = vec![[450.0, 1.0]];
+        o.sources[0].wavelength_nm = Some(450.0);
+        assert!(o.validate().is_err());
+    }
+
     #[test]
     fn names_that_match_no_body_and_bad_settings_are_refused() {
         let mut o = light();
@@ -816,6 +1141,11 @@ mod tests {
                            "uniformity": 0.0, "centroid_m": [0.1, 0.2, 0.3]}],
             "far_field": {"axis": [0, 0, 1], "angle_deg": [1.0, 3.0], "intensity_w_per_sr": [0.3, 0.2], "peak_w_per_sr": 0.3,
                           "peak_angle_deg": 1.0, "beam_angle_deg": 120.0, "power_w": 0.6},
+            "room_light": {"illuminance_lux": 500.0, "wavelength_nm": 550.0, "luminous_efficacy_lm_per_w": 300.0, "rays_per_detector": 1000,
+                           "detectors": [{"name": "d", "mean_lux": 0.002, "peak_lux": 0.01, "mean_w_per_m2": 7e-6, "photons_per_mm2_s": 2e7,
+                                          "fraction_of_room": 4e-6, "fraction_below": null, "relative_standard_error": 0.03,
+                                          "by_opening": {"intake": 0.9, "elsewhere": 0.1}, "through": {"sponge": 0.9},
+                                          "line_of_sight_share": 0.0, "unfinished_fraction": 0.0}]},
             "notes": ["a note"],
         })
         .to_string();
@@ -824,6 +1154,8 @@ mod tests {
         assert_eq!(r.detectors[0].centroid_mm, Some([100.0, 200.0, 300.0]));
         assert_eq!(r.far_field.beam_angle_deg, Some(120.0));
         assert_eq!(r.absorbed_w["rod"], 0.4);
+        let room = r.room_light.unwrap();
+        assert_eq!((room.detectors[0].by_opening["intake"], room.detectors[0].fraction_below), (0.9, None));
         assert!(read_report("{}").is_err() && read_report("not json").is_err());
         let maps = json!([{"name": "d", "center_m": [0, 0, 1], "across": [1, 0, 0], "up": [0, 1, 0], "width_m": 0.5, "height_m": 0.25,
                            "cells": [2, 1], "irradiance_w_per_m2": [1.0, 2.0], "illuminance_lux": null}]);

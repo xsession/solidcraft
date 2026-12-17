@@ -216,6 +216,39 @@ fn kelvin(text: &str) -> Option<f64> {
 /// Heat transfer in a study of the model (the Solid Materials node): on or off, the inflow
 /// temperature, the bodies' materials and power, heat sources on faces and thermal conditions
 /// on the faces on the domain boundary.
+/// The heat of an optical study's light: what is taken now, and the studies it can be taken from.
+/// Gives the study a click takes it from, or none to take it out.
+fn light_heat(app: &SolveApp, heat: &solidcraft_engine::multiphysics::model::ModelHeat, ui: &mut egui::Ui) -> Option<Option<String>> {
+    let t = Tokens::get();
+    let mut wanted = None;
+    let studies = &app.session.doc.multiphysics.studies;
+    let lit: Vec<_> = studies.iter().filter(|s| solidcraft_engine::multiphysics::optics::is_optical(&s.case) && !s.runs.is_empty()).collect();
+    if lit.is_empty() && heat.light.is_none() {
+        return None;
+    }
+    ui.strong(tr("multiphysics.light_heat"));
+    ui.label(RichText::new(tr("multiphysics.light_heat_hint")).small().color(t.text_dim));
+    if let Some(light) = &heat.light {
+        ui.horizontal(|ui| {
+            let name = studies.iter().find(|s| s.id == light.study).map_or(light.study.as_str(), |s| s.name.as_str());
+            ui.label(format!("{name} · {:.4} W", light.absorbed_w.values().sum::<f64>()));
+            if remove_button(ui).clicked() {
+                wanted = Some(None);
+            }
+        });
+    }
+    for s in lit {
+        let label = solidcraft_ui_text::format("multiphysics.light_heat_take", &[("study", &s.name)]);
+        let response = crate::ui_kit::button(ui, &label, crate::ui_kit::Button::Small);
+        crate::scenario::publish_target(&format!("multiphysics:light_heat:{}", s.id), response.rect);
+        if response.clicked() {
+            wanted = Some(Some(s.id.clone()));
+        }
+    }
+    ui.separator();
+    wanted
+}
+
 pub(super) fn heat_panel(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::Ui) {
     let Some(link) = study.model.clone() else { return };
     let t = Tokens::get();
@@ -267,6 +300,16 @@ pub(super) fn heat_panel(app: &mut SolveApp, state: &mut State, study: &Study, u
         return;
     }
     ui.separator();
+    // What an optical study's light leaves in the bodies.
+    if let Some(wanted) = light_heat(app, &heat, ui) {
+        let mut params = base();
+        match wanted {
+            Some(from) => params["from"] = json!(from),
+            None => params["remove"] = json!(true),
+        }
+        model_command(app, state, study, "multiphysics.model.light_heat", params);
+        return;
+    }
     // Materials and power of the bodies.
     ui.strong(tr("multiphysics.model_materials"));
     let mut remove: Option<(&str, Value)> = None;

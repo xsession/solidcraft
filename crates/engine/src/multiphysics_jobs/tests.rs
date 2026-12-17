@@ -1420,7 +1420,28 @@ fn an_optical_study_places_emitters_receivers_and_detectors_around_the_model() {
     assert!(s.execute("multiphysics.optics.source", &json!({"id":id,"expected_revision":r,"name":"new","point_mm":[0,0,0]})).is_err());
     assert!(s.execute("multiphysics.optics.receiver", &json!({"id":id,"expected_revision":r,"name":"rx","paired_source":"ghost"})).is_err());
     assert!(s.execute("multiphysics.optics.result", &json!({"id":id})).is_err());
+    // The room's light: its openings need it, its rotor must be a body of the study.
+    let r = revision(&s);
+    let intake =
+        json!({"id":id,"expected_revision":r,"name":"intake","center_mm":[0.0,20.0,20.0],"normal":[-1,0,0],"width_mm":40.0,"height_mm":30.0});
+    assert!(s.execute("multiphysics.optics.opening", &intake).is_err());
+    s.execute(
+        "multiphysics.optics.room_light",
+        &json!({"id":id,"expected_revision":r,"rays":20000,"spinning":[{"body":"Duct","center_mm":[0,20,20],"axis":[1,0,0]}]}),
+    )
+    .unwrap();
+    let mut intake = intake;
+    intake["expected_revision"] = json!(revision(&s));
+    let reply = s.execute("multiphysics.optics.opening", &intake).unwrap();
+    let room = &reply["study"]["case"]["room_light"];
+    assert_eq!((&room["illuminance_lux"], &room["openings"][0]["up"]), (&json!(500.0), &json!([0.0, 0.0, 1.0])), "{reply}");
+    assert_eq!(room["spinning"][0]["body"], "Duct", "{reply}");
+    let r = revision(&s);
+    let foam = json!({"kind":"foam","scattering_per_m":800.0,"absorption_per_m":50.0});
+    let reply = s.execute("multiphysics.optics.surface", &json!({"id":id,"expected_revision":r,"body":"Duct","surface":foam})).unwrap();
+    assert_eq!(reply["study"]["case"]["surfaces"]["Duct"]["kind"], "foam", "{reply}");
     // Removing the emitter leaves its receiver watching nothing.
+    let r = revision(&s);
     s.execute("multiphysics.optics.source", &json!({"id":id,"expected_revision":r,"name":"ir","remove":true})).unwrap();
     let link = s.doc.multiphysics.study(&id).unwrap().model.clone().unwrap();
     assert!(link.optics.as_ref().unwrap().sources.is_empty() && link.optics.as_ref().unwrap().receivers[0].paired_source.is_none());
@@ -1439,6 +1460,36 @@ fn an_optical_study_places_emitters_receivers_and_detectors_around_the_model() {
         .unwrap_err()
         .to_string();
     assert!(why.contains("not an optical study"), "{why}");
+}
+
+#[test]
+fn a_scintillator_study_is_set_up_and_takes_only_an_optical_runs_room_light() {
+    let mut s = duct_session();
+    let reply = s.execute("multiphysics.scintillator.create", &json!({"name":"GOS pixel"})).unwrap();
+    let id = reply["study"]["id"].as_str().unwrap().to_string();
+    assert_eq!(reply["study"]["case"]["solver"], "xray_scintillator", "{reply}");
+    let revision = |s: &Session| s.doc.multiphysics.study(&id).unwrap().revision;
+    let r = revision(&s);
+    let array = json!({"crystal":"cdwo4","thickness_mm":2.0,"pitch_mm":[1.2,1.0],"septum_mm":0.1});
+    let reply = s
+        .execute("multiphysics.scintillator.set", &json!({"id":id,"expected_revision":r,"array":array,"stray_light":{"illuminance_lux":0.0}}))
+        .unwrap();
+    let case = &reply["study"]["case"];
+    assert_eq!((&case["array"]["crystal"], case.get("stray_light")), (&json!("cdwo4"), None), "{reply}");
+    assert_eq!(case["beam"]["tube_kvp"], json!(120.0), "{reply}");
+    // Refusals: a stale revision, an unknown material, no run yet, a study of another kind.
+    assert!(s.execute("multiphysics.scintillator.set", &json!({"id":id,"expected_revision":r,"view_ms":1.0})).is_err());
+    let r = revision(&s);
+    let cheese = json!({"crystal":"cheese","thickness_mm":2.0,"pitch_mm":[1.2,1.0],"septum_mm":0.1});
+    assert!(s.execute("multiphysics.scintillator.set", &json!({"id":id,"expected_revision":r,"array":cheese})).is_err());
+    assert!(s.execute("multiphysics.scintillator.result", &json!({"id":id})).is_err());
+    let why = s.execute("multiphysics.scintillator.room_light", &json!({"id":id,"expected_revision":r,"from":id})).unwrap_err().to_string();
+    assert!(why.contains("not an optical study"), "{why}");
+    let box_light = s.execute("multiphysics.optics.create", &json!({"name":"Box"})).unwrap()["study"]["id"].as_str().unwrap().to_string();
+    let why = s.execute("multiphysics.scintillator.room_light", &json!({"id":id,"expected_revision":r,"from":box_light})).unwrap_err().to_string();
+    assert!(why.contains("no run yet"), "{why}");
+    let r = s.doc.multiphysics.study(&box_light).unwrap().revision;
+    assert!(s.execute("multiphysics.scintillator.set", &json!({"id":box_light,"expected_revision":r,"view_ms":1.0})).is_err());
 }
 
 #[test]

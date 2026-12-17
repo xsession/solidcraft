@@ -44,6 +44,8 @@ fn every_embedded_example_executes_and_exports() {
         "chemistry-batch",
         "acoustic-kspace2d",
         "light-curtain",
+        "detector-light-leak",
+        "ct-scintillator",
         "casing-modes",
         "poly-scalar",
         "flow-channel",

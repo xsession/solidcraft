@@ -1,0 +1,3 @@
+| companion/cfd-solvers-rs/src/case/scintillator/attenuation.rs | D. E. Cullen, Lawrence Livermore National Laboratory; fitted by SolidCraft contributors | Polynomial fits to photon cross sections of 18 elements from EPICS2025 (EPDL, EADL), https://nuclear.llnl.gov/EPICS/ ; changed: fitted, 16 to 200 keV only | CC BY 4.0 |
+| crates/multiphysics/data/templates/ct-scintillator.json | László Iványi | Original CT scintillator example; illustrative tube, crystal and dose values, not product data | MIT |
+| crates/multiphysics/data/templates/detector-light-leak.json | László Iványi | Original detector box example with sponge, fan and baffle; illustrative values | MIT |

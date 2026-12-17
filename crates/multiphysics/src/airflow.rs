@@ -168,6 +168,12 @@ pub const CLOSED_AIR_FILL: Requirement = Requirement { capability: "closed_air_f
 pub const ACOUSTIC_FDTD3D: Requirement = Requirement { capability: "acoustic_fdtd3d_v1", versions: &["0.19.0"] };
 /// Light traced among the model's bodies (`optics_raytrace3d`).
 pub const OPTICS_RAYTRACE3D: Requirement = Requirement { capability: "optics_raytrace3d_v1", versions: &["0.19.0"] };
+/// Room light leaking to a detector, spinning bodies and foam in an optical study.
+pub const OPTICS_ROOM_LIGHT: Requirement = Requirement { capability: "optics_room_light_v1", versions: &["0.19.0"] };
+/// Clear bodies whose index changes with colour, and sources with a spectrum.
+pub const OPTICS_DISPERSION: Requirement = Requirement { capability: "optics_dispersion_v1", versions: &["0.19.0"] };
+/// X-rays in a CT detector's scintillator (`xray_scintillator`).
+pub const XRAY_SCINTILLATOR: Requirement = Requirement { capability: "xray_scintillator_v1", versions: &["0.19.0"] };
 /// The natural frequencies of the model's bodies (`structural_modal3d`).
 pub const STRUCTURAL_MODAL3D: Requirement = Requirement { capability: "structural_modal3d_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
@@ -238,6 +244,16 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     }
     if crate::optics::is_optical(case) {
         out.push(OPTICS_RAYTRACE3D);
+        if crate::optics::needs_room_light(case) {
+            out.push(OPTICS_ROOM_LIGHT);
+        }
+        if crate::optics::needs_dispersion(case) {
+            out.push(OPTICS_DISPERSION);
+        }
+        return out;
+    }
+    if crate::scintillator::is_scintillator(case) {
+        out.push(XRAY_SCINTILLATOR);
         return out;
     }
     if crate::vibration::is_vibration(case) {

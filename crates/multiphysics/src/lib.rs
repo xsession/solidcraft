@@ -39,6 +39,7 @@ pub mod parts;
 pub mod report;
 pub mod result_views;
 pub mod results;
+pub mod scintillator;
 pub mod setup;
 pub mod setup_check;
 pub mod sizing;
@@ -621,7 +622,7 @@ pub fn profile_for_solver(solver: &str) -> Option<&'static str> {
         "cosserat_cantilever" => "cosserat-rods",
         "dem_granular" => "multibody-dem",
         "pic_two_stream1d" => "pic-plasma",
-        "particle_transport_slab" => "particle-transport",
+        "particle_transport_slab" | "xray_scintillator" => "particle-transport",
         "pennes_bioheat2d" => "bioheat-sar",
         "joule_heating2d" => "multiphysics-transfer",
         "cahn_hilliard1d" => "phase-field",

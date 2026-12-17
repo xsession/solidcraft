@@ -1022,6 +1022,23 @@ pub struct ModelMaterial {
     pub remove: bool,
 }
 
+/// `multiphysics.model.light_heat`: the heat light leaves in the bodies, from an optical run.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelLightHeat {
+    pub id: String,
+    pub expected_revision: u64,
+    /// The optical study of the same design.
+    #[serde(default)]
+    pub from: Option<String>,
+    /// A kept run of it; absent: its latest.
+    #[serde(default)]
+    pub run_id: Option<String>,
+    /// No heat from light any more.
+    #[serde(default)]
+    pub remove: bool,
+}
+
 /// `multiphysics.model.heat_source`: heat released on a face of the model, or remove one.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1504,9 +1521,12 @@ pub struct OpticsSourceInput {
     /// lm per W, for lux and candela; 0 clears it.
     #[serde(default)]
     pub luminous_efficacy_lm_per_w: Option<f64>,
-    /// For the record; 0 clears it.
+    /// Sets how clear bodies with an Abbe number bend the light; 0 clears it.
     #[serde(default)]
     pub wavelength_nm: Option<f64>,
+    /// Several colours instead of one wavelength, `[nm, relative power]`; an empty list clears it.
+    #[serde(default)]
+    pub spectrum: Option<Vec<[f64; 2]>>,
     #[serde(default)]
     pub remove: bool,
 }
@@ -1564,6 +1584,55 @@ pub struct OpticsDetectorInput {
     pub remove: bool,
 }
 
+/// `multiphysics.optics.room_light`: the light of the room around the design.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpticsRoomLightInput {
+    pub id: String,
+    pub expected_revision: u64,
+    /// On any surface in the open, lux (default 500 for a new one).
+    #[serde(default)]
+    pub illuminance_lux: Option<f64>,
+    /// lm per W of its light; 0 goes back to 300.
+    #[serde(default)]
+    pub luminous_efficacy_lm_per_w: Option<f64>,
+    /// Its mean wavelength; 0 goes back to 550.
+    #[serde(default)]
+    pub wavelength_nm: Option<f64>,
+    /// Rays sent back from each detector plane (default 1 000 000).
+    #[serde(default)]
+    pub rays: Option<usize>,
+    /// Bodies that turn fast, such as a fan's rotor (replaces the list).
+    #[serde(default)]
+    pub spinning: Option<Vec<solidcraft_multiphysics::optics::ModelSpinning>>,
+    /// No room light any more.
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.optics.opening`: add, change or remove an opening room light can get in by.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpticsOpeningInput {
+    pub id: String,
+    pub expected_revision: u64,
+    pub name: String,
+    #[serde(default)]
+    pub center_mm: Option<[f64; 3]>,
+    /// Out of the box, towards the room (needed for a new opening).
+    #[serde(default)]
+    pub normal: Option<[f64; 3]>,
+    /// Its height direction (default the design's z, or y for an opening facing z).
+    #[serde(default)]
+    pub up: Option<[f64; 3]>,
+    #[serde(default)]
+    pub width_mm: Option<f64>,
+    #[serde(default)]
+    pub height_mm: Option<f64>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
 /// `multiphysics.optics.result`: what an optical run found.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1589,6 +1658,82 @@ pub struct OpticsResultReply {
     pub maps: Vec<solidcraft_multiphysics::optics::DetectorMap>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rays: Vec<solidcraft_multiphysics::optics::RayPath>,
+}
+
+// ---------------------------------------------------------------- X-rays in a scintillator
+
+/// `multiphysics.scintillator.create`: a study of a CT detector's crystal.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScintillatorCreate {
+    pub name: String,
+    /// Absent: a 120 kV tube behind 200 mm of water on 1.4 mm of GOS.
+    #[serde(default)]
+    pub setup: Option<solidcraft_multiphysics::scintillator::Setup>,
+}
+
+/// `multiphysics.scintillator.set`: change parts of the setup; each given part replaces the old.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScintillatorSet {
+    pub id: String,
+    pub expected_revision: u64,
+    #[serde(default)]
+    pub beam: Option<solidcraft_multiphysics::scintillator::Beam>,
+    #[serde(default)]
+    pub array: Option<solidcraft_multiphysics::scintillator::Array>,
+    #[serde(default)]
+    pub light: Option<solidcraft_multiphysics::scintillator::Light>,
+    /// Room light on the detector's face; 0 lux takes it out.
+    #[serde(default)]
+    pub stray_light: Option<solidcraft_multiphysics::scintillator::StrayLight>,
+    #[serde(default)]
+    pub view_ms: Option<f64>,
+    #[serde(default)]
+    pub photons: Option<usize>,
+    #[serde(default)]
+    pub light_photons: Option<usize>,
+    #[serde(default)]
+    pub seed: Option<u64>,
+}
+
+/// `multiphysics.scintillator.room_light`: take the room light an optical run found.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScintillatorRoomLight {
+    pub id: String,
+    pub expected_revision: u64,
+    /// The optical study whose run followed the room's light.
+    pub from: String,
+    /// A kept run of it; absent: its latest.
+    #[serde(default)]
+    pub run_id: Option<String>,
+    /// The detector plane over the crystals; not needed when the run has one only.
+    #[serde(default)]
+    pub detector: Option<String>,
+    /// The plane's brightest cell instead of its mean.
+    #[serde(default)]
+    pub peak: bool,
+    /// The part that gets through the cover over the crystal (default: as set, or 0.01).
+    #[serde(default)]
+    pub cover_transmittance: Option<f64>,
+}
+
+/// `multiphysics.scintillator.result`: what a run found.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ScintillatorResultInput {
+    pub id: String,
+    /// A kept run of the study; absent: its latest.
+    #[serde(default)]
+    pub run_id: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct ScintillatorResultReply {
+    pub id: String,
+    pub run_id: String,
+    pub result: solidcraft_multiphysics::scintillator::ScintillatorResult,
 }
 
 // ---------------------------------------------------------------- vibration of the loaded model

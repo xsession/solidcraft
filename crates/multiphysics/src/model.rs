@@ -304,6 +304,20 @@ pub struct ModelHeat {
     /// 0.6.0, `natural_convection_v1`). None: heat is solved on the settled flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buoyancy: Option<ModelBuoyancy>,
+    /// Heat an optical study's light leaves in the bodies, beside their own power.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub light: Option<LightHeat>,
+}
+
+/// The light a run of an optical study found absorbed in the bodies.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct LightHeat {
+    /// The optical study and its run the powers were taken from.
+    pub study: String,
+    pub run_id: String,
+    /// W per body, by the body's name in a case (`case_scene::part_name`).
+    pub absorbed_w: std::collections::BTreeMap<String, f64>,
 }
 
 /// Natural convection in a study of the model: warmer fluid is lighter by
@@ -349,6 +363,7 @@ impl Default for ModelHeat {
             face_sources: Vec::new(),
             face_conditions: Vec::new(),
             buoyancy: None,
+            light: None,
         }
     }
 }
@@ -370,6 +385,11 @@ impl ModelHeat {
         }
         if let Some(b) = &self.buoyancy {
             b.validate()?;
+        }
+        if let Some(light) = &self.light
+            && (light.absorbed_w.len() > MAX_BODIES || !light.absorbed_w.values().all(|w| w.is_finite() && (0.0..=1e9).contains(w)))
+        {
+            return Err(bad(format!("light warms at most {MAX_BODIES} bodies, each by 0 to 1e9 W")));
         }
         if self.materials.len() > MAX_BODIES || self.face_sources.len() > MAX_OPENINGS || self.face_conditions.len() > MAX_OPENINGS {
             return Err(Error::Limit(format!(
@@ -1320,6 +1340,20 @@ fn thermal_block(case: &Value, heat: &ModelHeat, notes: &mut Vec<String>) -> Res
     if !left_out.is_empty() {
         notes.push(format!("{} have a material but the study leaves them out; it is kept for when they are back", left_out.join(", ")));
     }
+    let lit = |part: &str| heat.light.as_ref().and_then(|l| l.absorbed_w.get(part)).copied().unwrap_or(0.0);
+    if let Some(light) = &heat.light {
+        let (inside, outside): (Vec<_>, Vec<_>) = light.absorbed_w.iter().filter(|(_, w)| **w > 0.0).partition(|(part, _)| parts.contains(part));
+        notes.push(format!(
+            "light of study {} warms {} bodies with {:.4} W in all",
+            light.study,
+            inside.len(),
+            inside.iter().map(|(_, w)| **w).sum::<f64>()
+        ));
+        if !outside.is_empty() {
+            let names: Vec<&str> = outside.iter().map(|(part, _)| part.as_str()).collect();
+            notes.push(format!("light also falls on {}, which this study leaves out", names.join(", ")));
+        }
+    }
     let mut starter = Vec::new();
     let solids: Vec<Value> = parts
         .iter()
@@ -1328,7 +1362,7 @@ fn thermal_block(case: &Value, heat: &ModelHeat, notes: &mut Vec<String>) -> Res
                 let mut row = serde_json::json!({
                     "obstacle": part,
                     "conductivity_w_per_m_k": vec![m.conductivity_w_per_m_k; 3],
-                    "power_w": m.power_w,
+                    "power_w": m.power_w + lit(part),
                 });
                 for (key, value) in [
                     ("density_kg_per_m3", m.density_kg_per_m3),
@@ -1343,7 +1377,7 @@ fn thermal_block(case: &Value, heat: &ModelHeat, notes: &mut Vec<String>) -> Res
             }
             None => {
                 starter.push(part.clone());
-                serde_json::json!({"obstacle": part, "conductivity_w_per_m_k": vec![STARTER_CONDUCTIVITY; 3], "power_w": 0.0})
+                serde_json::json!({"obstacle": part, "conductivity_w_per_m_k": vec![STARTER_CONDUCTIVITY; 3], "power_w": lit(part)})
             }
         })
         .collect();
@@ -1878,6 +1912,8 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
                 _ => None,
             })
             .fold(fan_speed.max(buoyant_speed), f64::max);
+        // The ions of a corona blow the air at a few m/s, with no opening that says so.
+        let speed = if link.ion_wind.is_some() { speed.max(ION_WIND_M_PER_S) } else { speed };
         // The template's time step no longer counts: say only what this one does.
         notes.retain(|n| !n.starts_with("the time step was cut"));
         apply_flow(&mut case, flow, speed, &mut notes)?;
@@ -2422,6 +2458,15 @@ mod tests {
                 "density_kg_per_m3": 2700.0, "specific_heat_j_per_kg_k": 900.0, "max_temperature_k": 360.0
             }])
         );
+        // An optical run's light adds to the body's own power; what it leaves elsewhere is noted.
+        let mut lit = heated.clone();
+        if let Some(heat) = &mut lit.heat {
+            let absorbed_w = [("Duct".to_string(), 0.25), ("Lamp".to_string(), 0.5)].into();
+            heat.light = Some(LightHeat { study: "mp-study-2".into(), run_id: "run-1".into(), absorbed_w });
+        }
+        let warmed = build(&channel(), &lit, &input).expect("build");
+        assert_eq!(warmed.case["thermal"]["solids"][0]["power_w"], serde_json::json!(1.25));
+        assert!(warmed.notes.iter().any(|n| n.contains("Lamp")), "{:?}", warmed.notes);
         assert_eq!(thermal["face_sources"], serde_json::json!([{"name": "heater", "body": "Duct", "triangles": [12, 13], "power_w": 5.0}]));
         assert_eq!(thermal["boundaries"], serde_json::json!([{"patch": "left", "condition": {"kind": "temperature", "temperature_k": 310.0}}]));
         let goals = built.case["goals"].as_array().cloned().unwrap_or_default();

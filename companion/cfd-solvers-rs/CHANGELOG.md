@@ -16,6 +16,31 @@
   at Peek's onset voltage and carries the coaxial corona current within 15%, and a wire above a
   plate pushes the air with current × gap ÷ mobility within 10% (`tests/ion_wind.rs`).
   Processor only; the graphics card refuses it.
+- `optics_room_light_v1`: the light of the room around an `optics_raytrace3d` case (`room_light`,
+  an even illuminance from every side), followed back from each detector plane, so that a leak of
+  a millionth is found. Rays are aimed at named `openings` (an intake, a fan, a gap) as well as
+  spread over the plane's view, weighted so that the mean is unchanged. `spinning` bodies, such as
+  a fan's rotor, are met at a random angle by every ray. A new surface, `foam`, is a cloud that
+  scatters and absorbs light (`scattering_per_m`, `absorption_per_m`, `anisotropy`). Per detector
+  plane the report gives the mean and peak lux, photons, the fraction of the room's light with its
+  standard error (or an upper bound when no ray got out), and the share by opening, through each
+  foam and by a clear view of the room. `sources` may be left out when there is room light.
+  Example: `detector-light-leak`.
+- `optics_dispersion_v1`: a clear body of an `optics_raytrace3d` case may have an `abbe_number`;
+  its index then changes with the wavelength by Cauchy's two-term formula through `index` at
+  587.6 nm. A source has one `wavelength_nm` or a `spectrum`, from which each ray draws its colour,
+  and `detectors.json` gives each cell's mean wavelength. A prism turns the F, d and C lines apart
+  by its Abbe number within 2% (`tests/raytrace3d.rs`).
+- `xray_scintillator_v1`: an `xray_scintillator` case, X-rays in the crystal pixels of a CT
+  detector. A tungsten tube's spectrum (Kramers' law with the anode's absorption, which can be
+  fitted to a measured half-value layer) or a given one goes through filters and an object into a
+  periodic array of crystal and septa. Photons are followed with photoelectric absorption, K
+  fluorescence, Compton and coherent scattering; their cross sections are fits to EPICS2025 (LLNL,
+  CC BY 4.0) from 16 to 200 keV. The light made is followed to the photodiodes with the crystal's
+  scattering and absorption, the septa, the cover and the glue. `scintillator_report.json` holds the
+  spectrum, the energy by depth and pixel, the light collected by depth, crosstalk, electrons per
+  photon, the detective quantum efficiency, with a dose rate the current and noise of a pixel, and
+  `stray_light`, room light on the detector, over that signal and noise. Example: `ct-scintillator`.
 - A run's manifest now repeats the empty lists and tables of an acoustic, optical or vibration
   case. They were left out, so SolidCraft took the case for a changed one and refused the results.
 - `modes.vti` starts with the mode shapes and ends with the body numbers, so a plot opens on mode 1.

@@ -286,7 +286,14 @@ impl Node {
         state.tree_custom.get(self.key()).copied().unwrap_or_else(|| self.default_visible())
             || case_has(case, self)
             || (model && self == Self::SolidMaterials)
-            || (model && self == Self::Sources && case.get("solver").and_then(Value::as_str) == Some("structural_modal3d"))
+            // These studies are set up there, also before they have a source.
+            || (self == Self::Sources
+                && matches!(
+                    case.get("solver").and_then(Value::as_str),
+                    Some("structural_modal3d" | "acoustic_fdtd3d" | "optics_raytrace3d" | "xray_scintillator")
+                )
+                && (model
+                    || solidcraft_engine::multiphysics::scintillator::is_scintillator(case)))
     }
 
     /// Whether the node has an implementation; the others are listed for orientation only.
@@ -667,6 +674,10 @@ fn groups(app: &SolveApp, state: &State, study: Option<&Study>, tab: usize) -> V
                 cmd("wizard", "multiphysics.cmd_wizard", "new", true),
                 cmd("create", "multiphysics.cmd_new_project", "plus", true),
                 cmd("model_study", "multiphysics.cmd_model_study", "box", true),
+                cmd("acoustic_study", "cmd.multiphysics.acoustics.create", "box", true),
+                cmd("optical_study", "cmd.multiphysics.optics.create", "box", true),
+                cmd("vibration_study", "cmd.multiphysics.vibration.create", "box", true),
+                cmd("scintillator_study", "cmd.multiphysics.scintillator.create", "plus", true),
                 cmd("clone", "multiphysics.menu_clone", "copy", has_study),
                 cmd("general", "multiphysics.cmd_general_settings", "settings", has_study),
                 cmd("component_control", "multiphysics.tree_component_control", "component", has_study),
@@ -783,6 +794,7 @@ pub(super) fn result_file_label(name: &str) -> String {
         "optics_report.json" => "multiphysics.result_file_light_report",
         "detectors.json" => "multiphysics.result_file_light_maps",
         "ray_paths.json" => "multiphysics.result_file_light_rays",
+        "scintillator_report.json" => "multiphysics.result_file_xray_report",
         "modal_report.json" => "multiphysics.result_file_modal_report",
         "modes.vti" => "multiphysics.result_file_mode_shapes",
         "frf.json" => "multiphysics.result_file_vibration_response",
@@ -857,6 +869,10 @@ fn node_for(id: &str) -> Option<Node> {
 /// Commands that stay in their group's menu (and the menu bar) instead of the ribbon row: one
 /// row of every command squeezed each button to its narrowest and cut most labels short.
 const MENU_ONLY: &[&str] = &[
+    "acoustic_study",
+    "optical_study",
+    "vibration_study",
+    "scintillator_study",
     "clone",
     "component_control",
     "add_from_components",
@@ -1113,6 +1129,20 @@ fn run(app: &mut SolveApp, state: &mut State, studies: &[Study], id: &str) {
                 state.selected_run = None;
                 state.model_ui.last_build = state.selected.clone().map(|id| (id, reply));
                 select(state, Node::Project);
+            }
+        }
+        "acoustic_study" | "optical_study" | "vibration_study" | "scintillator_study" => {
+            let (create, name) = match id {
+                "acoustic_study" => ("multiphysics.acoustics.create", "multiphysics.acoustic_study_name"),
+                "optical_study" => ("multiphysics.optics.create", "multiphysics.optical_study_name"),
+                "vibration_study" => ("multiphysics.vibration.create", "multiphysics.vibration_study_name"),
+                _ => ("multiphysics.scintillator.create", "multiphysics.scintillator_study_name"),
+            };
+            let name = solidcraft_ui_text::format(name, &[("design", &app.session.doc.name)]);
+            if let Some(reply) = command(app, state, create, json!({"name":name})) {
+                state.selected = reply["study"]["id"].as_str().map(str::to_string);
+                state.selected_run = None;
+                select(state, Node::Sources);
             }
         }
         "clone" => {
@@ -2077,6 +2107,15 @@ fn feature(
     }
     if super::vibration_ui::vibration(study).is_some() && node == Node::PointParams {
         super::vibration_ui::results_panel(app, state, study, ui);
+        return;
+    }
+    // X-rays in a scintillator: its form and what its run found.
+    if super::scintillator_ui::is_xray(study) && node == Node::Sources {
+        super::scintillator_ui::setup_panel(app, state, study, ui);
+        return;
+    }
+    if super::scintillator_ui::is_xray(study) && node == Node::PointParams {
+        super::scintillator_ui::results_panel(app, state, study, ui);
         return;
     }
     if study.model.is_some() && node == Node::Parts {

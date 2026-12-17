@@ -13,7 +13,13 @@ const SOURCES: &[(&str, &str, &str)] = &[
     ("casing-modes", "Structures · 3D resonances of bodies (casing walls)", include_str!("../data/templates/casing-modes.json")),
     ("chemistry-batch", "Chemistry · isothermal batch", include_str!("../data/templates/chemistry-batch.json")),
     ("cosserat-cantilever", "Rods · Cosserat cantilever under gravity", include_str!("../data/templates/cosserat-cantilever.json")),
+    ("ct-scintillator", "Radiation · X-rays in a CT detector's scintillator", include_str!("../data/templates/ct-scintillator.json")),
     ("dem-settling", "Granular · DEM spheres settling in a box", include_str!("../data/templates/dem-settling.json")),
+    (
+        "detector-light-leak",
+        "Optics · room light leaking into a detector box (intake, sponge, fan)",
+        include_str!("../data/templates/detector-light-leak.json"),
+    ),
     ("dg-advection", "High order · DG advection", include_str!("../data/templates/dg-advection.json")),
     ("diffusion2d", "Diffusion · structured 2D", include_str!("../data/templates/diffusion2d.json")),
     ("edge-cavity", "EM · Nédélec FEM cavity port impedance", include_str!("../data/templates/edge-cavity.json")),

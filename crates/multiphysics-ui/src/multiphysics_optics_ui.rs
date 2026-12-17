@@ -1,15 +1,15 @@
 //! An optical study of the loaded model: light sources (LEDs, infrared emitters), receivers
 //! (photodiodes) and detector planes placed in the design's 3-D view, the bodies' optical
 //! surfaces, and what the run's rays found — which light-curtain beams a test object breaks,
-//! crosstalk, irradiance and illuminance maps, the far-field beam and field angles, and the
-//! power each body absorbs.
+//! crosstalk, irradiance and illuminance maps, the far-field beam and field angles, the power each
+//! body absorbs, and how much of the room's light leaks to a detector plane and by which opening.
 //!
 //! Detector maps are drawn over the model as heat maps and sample rays as lines. Every change
 //! here is a `multiphysics.optics.*` command.
 use egui::{Color32, RichText, Stroke};
 use serde_json::{Value, json};
 use solidcraft_engine::multiphysics::Study;
-use solidcraft_engine::multiphysics::optics::{DetectorMap, ModelOptics, OpticalSurface, OpticsResult, RayPath};
+use solidcraft_engine::multiphysics::optics::{DetectorMap, ModelOptics, ModelSpinning, OpticalSurface, OpticsResult, RayPath, room_light_map};
 use solidcraft_engine::multiphysics::results::ColorMap;
 use solidcraft_theme::Tokens;
 
@@ -17,13 +17,16 @@ use super::{State, command, tr};
 use crate::SolveApp;
 
 /// What a new item is.
-const KINDS: [&str; 3] = ["multiphysics.light_kind_source", "multiphysics.light_kind_receiver", "multiphysics.light_kind_detector"];
+const KINDS: [&str; 4] =
+    ["multiphysics.light_kind_source", "multiphysics.light_kind_receiver", "multiphysics.light_kind_detector", "multiphysics.light_kind_opening"];
+const KIND_OPENING: usize = 3;
 /// Surface kinds, as `OpticalSurface` names them.
-const SURFACES: [(&str, &str); 4] = [
+const SURFACES: [(&str, &str); 5] = [
     ("absorb", "multiphysics.light_surface_absorb"),
     ("mirror", "multiphysics.light_surface_mirror"),
     ("diffuse", "multiphysics.light_surface_diffuse"),
     ("refract", "multiphysics.light_surface_refract"),
+    ("foam", "multiphysics.light_surface_foam"),
 ];
 
 /// What the optical panels remember between frames.
@@ -49,6 +52,12 @@ pub(super) struct OpticsUi {
     body: String,
     surface: usize,
     surface_value: String,
+    /// Beside `surface_value`: a foam's absorption per metre, or a clear body's Abbe number.
+    surface_second: String,
+    /// A source's wavelength, nm.
+    wavelength: String,
+    /// The room's illuminance as typed, for the study it was typed for.
+    room_lux: Option<(String, String)>,
     /// The test objects as typed, for the study they were typed for.
     tests: Option<(String, String)>,
     /// The last result with its grids and rays, for the study and run it was read for.
@@ -58,6 +67,8 @@ pub(super) struct OpticsUi {
     show_rays: bool,
     /// Lux instead of W/m² where the sources have an efficacy.
     lux: bool,
+    /// The detector maps show the room's light instead of the sources'.
+    room_maps: bool,
 }
 
 impl Default for OpticsUi {
@@ -79,11 +90,15 @@ impl Default for OpticsUi {
             body: String::new(),
             surface: 0,
             surface_value: String::new(),
+            surface_second: String::new(),
+            wavelength: String::new(),
+            room_lux: None,
             tests: None,
             result: None,
             show_maps: true,
             show_rays: true,
             lux: false,
+            room_maps: true,
         }
     }
 }
@@ -128,16 +143,23 @@ fn surface_label(surface: &OpticalSurface) -> String {
         OpticalSurface::Absorb => tr("multiphysics.light_surface_absorb").to_string(),
         OpticalSurface::Mirror { reflectance } => format!("{} {:.0} %", tr("multiphysics.light_surface_mirror"), reflectance * 100.0),
         OpticalSurface::Diffuse { reflectance } => format!("{} {:.0} %", tr("multiphysics.light_surface_diffuse"), reflectance * 100.0),
-        OpticalSurface::Refract { index, .. } => format!("{} n = {index}", tr("multiphysics.light_surface_refract")),
+        OpticalSurface::Refract { index, abbe_number, .. } => {
+            let abbe = abbe_number.map_or_else(String::new, |v| format!(", V = {v}"));
+            format!("{} n = {index}{abbe}", tr("multiphysics.light_surface_refract"))
+        }
+        OpticalSurface::Foam { scattering_per_m, absorption_per_m, .. } => {
+            format!("{} {scattering_per_m} / {absorption_per_m} 1/m", tr("multiphysics.light_surface_foam"))
+        }
     }
 }
 
 /// The surface the kind and value fields describe.
-fn typed_surface(kind: usize, value: &str) -> Value {
-    match SURFACES[kind.min(3)].0 {
+fn typed_surface(kind: usize, value: &str, second: &str) -> Value {
+    match SURFACES[kind.min(SURFACES.len() - 1)].0 {
         "mirror" => json!({"kind": "mirror", "reflectance": number(value).unwrap_or(0.9)}),
         "diffuse" => json!({"kind": "diffuse", "reflectance": number(value).unwrap_or(0.8)}),
-        "refract" => json!({"kind": "refract", "index": number(value).unwrap_or(1.49)}),
+        "refract" => json!({"kind": "refract", "index": number(value).unwrap_or(1.49), "abbe_number": number(second)}),
+        "foam" => json!({"kind": "foam", "scattering_per_m": number(value).unwrap_or(800.0), "absorption_per_m": number(second).unwrap_or(50.0)}),
         _ => json!({"kind": "absorb"}),
     }
 }
@@ -174,25 +196,42 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
         crate::scenario::publish_target("multiphysics:light_body", response.rect);
     });
     crate::ui_kit::row(ui, tr("multiphysics.light_surface"), |ui| {
-        egui::ComboBox::from_id_salt("multiphysics:light_surface").selected_text(tr(SURFACES[ui_state.surface.min(3)].1)).show_ui(ui, |ui| {
-            for (index, (_, key)) in SURFACES.iter().enumerate() {
-                ui.selectable_value(&mut ui_state.surface, index, tr(key));
-            }
-        });
-        let hint = match SURFACES[ui_state.surface.min(3)].0 {
+        egui::ComboBox::from_id_salt("multiphysics:light_surface").selected_text(tr(SURFACES[ui_state.surface.min(SURFACES.len() - 1)].1)).show_ui(
+            ui,
+            |ui| {
+                for (index, (_, key)) in SURFACES.iter().enumerate() {
+                    ui.selectable_value(&mut ui_state.surface, index, tr(key));
+                }
+            },
+        );
+        let hint = match SURFACES[ui_state.surface.min(SURFACES.len() - 1)].0 {
             "refract" => "1.49",
             "mirror" => "0.9",
             "diffuse" => "0.8",
+            "foam" => "800",
             _ => "",
         };
         if !hint.is_empty() {
             ui.add(egui::TextEdit::singleline(&mut ui_state.surface_value).hint_text(hint).desired_width(56.0));
         }
+        match SURFACES[ui_state.surface.min(SURFACES.len() - 1)].0 {
+            "foam" => {
+                ui.add(egui::TextEdit::singleline(&mut ui_state.surface_second).hint_text("50").desired_width(56.0));
+            }
+            "refract" => {
+                ui.label(tr("multiphysics.light_abbe"));
+                ui.add(egui::TextEdit::singleline(&mut ui_state.surface_second).desired_width(56.0));
+            }
+            _ => {}
+        }
     });
+    if SURFACES[ui_state.surface.min(SURFACES.len() - 1)].0 == "foam" {
+        ui.label(RichText::new(tr("multiphysics.light_foam_hint")).small().color(t.text_dim));
+    }
     ui.label(RichText::new(tr("multiphysics.light_surface_hint")).small().color(t.text_dim));
     ui.horizontal(|ui| {
         let body = ui_state.body.trim().to_string();
-        let surface = typed_surface(ui_state.surface, &ui_state.surface_value);
+        let surface = typed_surface(ui_state.surface, &ui_state.surface_value, &ui_state.surface_second);
         if super::button(ui, "multiphysics.light_set_surface", "multiphysics:light_set_surface", !body.is_empty()).clicked() {
             let mut params = base(study);
             params["body"] = json!(body);
@@ -222,6 +261,10 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
     });
     state.optics_ui.tests = Some((study.id.clone(), tests));
     ui.label(RichText::new(tr("multiphysics.light_test_hint")).small().color(t.text_dim));
+    ui.separator();
+    if let Some(wanted) = room_light_panel(state, study, &light, ui) {
+        action = Some(wanted);
+    }
     ui.separator();
 
     // What is placed now.
@@ -254,6 +297,17 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
             }
         });
     }
+    if let Some(room) = &light.room_light {
+        ui.strong(tr("multiphysics.light_openings"));
+        for o in &room.openings {
+            ui.horizontal(|ui| {
+                ui.label(format!("{} · {} × {} mm", o.name, o.width_mm, o.height_mm));
+                if crate::ui_kit::button(ui, tr("multiphysics.sound_remove"), crate::ui_kit::Button::Small).clicked() {
+                    remove = Some(("multiphysics.optics.opening", o.name.clone()));
+                }
+            });
+        }
+    }
     if let Some((id, name)) = remove {
         let mut params = base(study);
         params["name"] = json!(name);
@@ -275,8 +329,10 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
         ui_state.xyz = point.map(|v| format!("{v:.1}"));
     }
     crate::ui_kit::row(ui, tr("multiphysics.light_kind"), |ui| {
-        egui::ComboBox::from_id_salt("multiphysics:light_kind").selected_text(tr(KINDS[ui_state.kind.min(2)])).show_ui(ui, |ui| {
-            for (index, key) in KINDS.iter().enumerate() {
+        egui::ComboBox::from_id_salt("multiphysics:light_kind").selected_text(tr(KINDS[ui_state.kind.min(KINDS.len() - 1)])).show_ui(ui, |ui| {
+            // An opening lets the room's light in, so it needs that first.
+            let offered = if light.room_light.is_some() { KINDS.len() } else { KIND_OPENING };
+            for (index, key) in KINDS.iter().enumerate().take(offered) {
                 ui.selectable_value(&mut ui_state.kind, index, tr(key));
             }
         });
@@ -308,6 +364,7 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
                 small(ui, &mut ui_state.half_angle, "60");
             });
             crate::ui_kit::row(ui, tr("multiphysics.light_rays"), |ui| small(ui, &mut ui_state.rays, "100000"));
+            crate::ui_kit::row(ui, tr("multiphysics.light_wavelength"), |ui| small(ui, &mut ui_state.wavelength, ""));
         }
         1 => {
             crate::ui_kit::row(ui, tr("multiphysics.light_radius"), |ui| {
@@ -324,7 +381,9 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
                 small(ui, &mut ui_state.height, "100");
                 ui.label("mm");
             });
-            crate::ui_kit::row(ui, tr("multiphysics.light_cells"), |ui| small(ui, &mut ui_state.cells, "50"));
+            if ui_state.kind != KIND_OPENING {
+                crate::ui_kit::row(ui, tr("multiphysics.light_cells"), |ui| small(ui, &mut ui_state.cells, "50"));
+            }
         }
     }
     let point = triple(&ui_state.xyz);
@@ -349,6 +408,7 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
             params["direction"] = json!(direction);
             set(&mut params, "power_w", &ui_state.power);
             set(&mut params, "half_angle_deg", &ui_state.half_angle);
+            set(&mut params, "wavelength_nm", &ui_state.wavelength);
             if let Some(rays) = number(&ui_state.rays).filter(|r| *r >= 1.0) {
                 params["rays"] = json!(rays.round() as u64);
             }
@@ -369,6 +429,12 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
             params["normal"] = json!(direction);
             params["width_mm"] = json!(number(&ui_state.width).unwrap_or(100.0));
             params["height_mm"] = json!(number(&ui_state.height).unwrap_or(100.0));
+            if ui_state.kind == KIND_OPENING {
+                if command(app, state, "multiphysics.optics.opening", params).is_some() {
+                    state.optics_ui.name.clear();
+                }
+                return;
+            }
             if let Some(n) = number(&ui_state.cells).filter(|n| *n >= 1.0) {
                 let n = n.round() as u64;
                 params["cells"] = json!([n, n]);
@@ -379,6 +445,64 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
     if command(app, state, id, params).is_some() {
         state.optics_ui.name.clear();
     }
+}
+
+/// The room's light: how bright it is, and the bodies that turn (fan rotors). Gives the command a
+/// click asks for.
+fn room_light_panel(state: &mut State, study: &Study, light: &ModelOptics, ui: &mut egui::Ui) -> Option<(&'static str, Value)> {
+    const COMMAND: &str = "multiphysics.optics.room_light";
+    let t = Tokens::get();
+    let mut action = None;
+    ui.strong(tr("multiphysics.light_room"));
+    ui.label(RichText::new(tr("multiphysics.light_room_hint")).small().color(t.text_dim));
+    let room = light.room_light.as_ref();
+    let mut lux = match &state.optics_ui.room_lux {
+        Some((id, text)) if *id == study.id => text.clone(),
+        _ => room.map_or_else(String::new, |r| r.illuminance_lux.to_string()),
+    };
+    crate::ui_kit::row(ui, tr("multiphysics.light_room_lux"), |ui| {
+        let response = ui.add(egui::TextEdit::singleline(&mut lux).hint_text("500").desired_width(64.0));
+        crate::scenario::publish_target("multiphysics:light_room_lux", response.rect);
+        if super::button(ui, "multiphysics.model_apply", "multiphysics:light_room_apply", true).clicked() {
+            let mut params = base(study);
+            params["illuminance_lux"] = json!(number(&lux).unwrap_or(500.0));
+            action = Some((COMMAND, params));
+        }
+        if room.is_some() && crate::ui_kit::button(ui, tr("multiphysics.sound_remove"), crate::ui_kit::Button::Small).clicked() {
+            let mut params = base(study);
+            params["remove"] = json!(true);
+            lux.clear();
+            action = Some((COMMAND, params));
+        }
+    });
+    state.optics_ui.room_lux = Some((study.id.clone(), lux));
+    let room = room?;
+    for s in &room.spinning {
+        ui.horizontal(|ui| {
+            ui.label(format!("{} · {}", tr("multiphysics.light_rotor"), s.body));
+            if crate::ui_kit::button(ui, tr("multiphysics.sound_remove"), crate::ui_kit::Button::Small).clicked() {
+                let left: Vec<&ModelSpinning> = room.spinning.iter().filter(|o| o.body != s.body).collect();
+                let mut params = base(study);
+                params["spinning"] = json!(left);
+                action = Some((COMMAND, params));
+            }
+        });
+    }
+    // The body named above turns about the point and direction typed below.
+    let body = state.optics_ui.body.trim().to_string();
+    let at = triple(&state.optics_ui.xyz).zip(triple(&state.optics_ui.direction));
+    let ready = !body.is_empty() && at.is_some();
+    if super::button(ui, "multiphysics.light_add_rotor", "multiphysics:light_add_rotor", ready).clicked()
+        && let Some((center_mm, axis)) = at
+    {
+        let mut spinning: Vec<ModelSpinning> = room.spinning.iter().filter(|o| o.body != body).cloned().collect();
+        spinning.push(ModelSpinning { body, center_mm, axis });
+        let mut params = base(study);
+        params["spinning"] = json!(spinning);
+        action = Some((COMMAND, params));
+    }
+    ui.label(RichText::new(tr("multiphysics.light_rotor_hint")).small().color(t.text_dim));
+    action
 }
 
 /// The latest run's result with its grids and rays, read once per run.
@@ -423,6 +547,61 @@ fn shown(map: &DetectorMap, lux: bool) -> &[f64] {
     }
 }
 
+/// A detector plane's map: the room's light where that is shown and was followed, else the
+/// sources'.
+fn map_of<'a>(read: &'a Read, detector: &str, room: bool) -> Option<&'a DetectorMap> {
+    let room_map = room_light_map(detector);
+    let found = |name: &str| read.maps.iter().find(|m| m.name == name);
+    if room { found(&room_map).or_else(|| found(detector)) } else { found(detector) }
+}
+
+/// Lux that may be very small.
+pub(super) fn lux_text(lux: f64) -> String {
+    match lux.abs() {
+        v if v == 0.0 || v >= 0.01 => format!("{lux:.3} lx"),
+        _ => format!("{lux:.2e} lx"),
+    }
+}
+
+/// The room's light at each detector plane and the ways it came in by.
+fn room_light_results(read: &Read, ui: &mut egui::Ui) {
+    let t = Tokens::get();
+    let Some(room) = &read.result.room_light else { return };
+    ui.strong(tr("multiphysics.light_room"));
+    for d in &room.detectors {
+        match d.fraction_below {
+            Some(below) => ui.label(solidcraft_ui_text::format(
+                "multiphysics.light_room_below",
+                &[("name", &d.name), ("lux", &lux_text(below * room.illuminance_lux))],
+            )),
+            None => ui.label(format!(
+                "{}: {} {} · {} {} · ±{:.0} %",
+                d.name,
+                tr("multiphysics.light_mean"),
+                lux_text(d.mean_lux),
+                tr("multiphysics.light_peak"),
+                lux_text(d.peak_lux),
+                100.0 * d.relative_standard_error.unwrap_or(0.0)
+            )),
+        };
+        ui.label(solidcraft_ui_text::format(
+            "multiphysics.light_room_fraction",
+            &[("percent", &format!("{:.2e}", 100.0 * d.fraction_of_room)), ("lux", &format!("{}", room.illuminance_lux))],
+        ));
+        let mut ways: Vec<(&String, &f64)> = d.by_opening.iter().filter(|(_, share)| **share > 0.0).collect();
+        ways.sort_by(|a, b| b.1.total_cmp(a.1));
+        for (opening, share) in ways {
+            let name = if opening == "elsewhere" { tr("multiphysics.light_elsewhere") } else { opening.as_str() };
+            ui.label(format!("   {name}: {:.1} %", 100.0 * share));
+        }
+        if d.line_of_sight_share > 0.0 {
+            let straight = format!("{:.1}", 100.0 * d.line_of_sight_share);
+            ui.label(RichText::new(solidcraft_ui_text::format("multiphysics.light_room_straight", &[("percent", &straight)])).color(t.warning));
+        }
+    }
+    ui.separator();
+}
+
 /// What the run found: the light curtain's receivers, the detector planes, the far field, where
 /// the power went.
 pub(super) fn results_panel(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::Ui) {
@@ -445,7 +624,11 @@ pub(super) fn results_panel(app: &mut SolveApp, state: &mut State, study: &Study
         if read.maps.iter().any(|m| m.illuminance_lux.is_some()) {
             ui.checkbox(&mut state.optics_ui.lux, tr("multiphysics.light_in_lux"));
         }
+        if r.room_light.is_some() {
+            ui.checkbox(&mut state.optics_ui.room_maps, tr("multiphysics.light_room_maps"));
+        }
     });
+    room_light_results(&read, ui);
 
     // The light curtain.
     if !r.receivers.is_empty() {
@@ -484,7 +667,9 @@ pub(super) fn results_panel(app: &mut SolveApp, state: &mut State, study: &Study
     }
 
     // Detector planes, each as a small heat map.
-    for (stats, map) in r.detectors.iter().filter_map(|d| read.maps.iter().find(|m| m.name == d.name).map(|m| (d, m))) {
+    for (stats, map) in
+        r.detectors.iter().filter_map(|d| read.maps.iter().find(|m| m.name == d.name).map(|m| (d, m))).filter(|(d, _)| d.power_w > 0.0)
+    {
         let lux = state.optics_ui.lux && map.illuminance_lux.is_some();
         let unit = if lux { "lx" } else { "W/m²" };
         ui.strong(&stats.name);
@@ -563,6 +748,40 @@ pub(super) fn results_panel(app: &mut SolveApp, state: &mut State, study: &Study
     }
 }
 
+fn unit(d: [f64; 3]) -> [f64; 3] {
+    let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
+    if l > 0.0 { d.map(|v| v / l) } else { [0.0, 0.0, 1.0] }
+}
+
+/// A rectangle's centre, the way it faces, its height direction, width and height.
+type Plane = ([f64; 3], [f64; 3], [f64; 3], f64, f64);
+
+/// Draws a rectangle of the design with its name at a corner.
+fn outline(
+    painter: &egui::Painter,
+    rect: egui::Rect,
+    to_screen: &impl Fn([f64; 3]) -> Option<egui::Pos2>,
+    (center, normal, up, width, height): Plane,
+    name: &str,
+    colour: Color32,
+) {
+    let n = unit(normal);
+    let u = {
+        let up = unit(up);
+        let along = up[0] * n[0] + up[1] * n[1] + up[2] * n[2];
+        unit([0, 1, 2].map(|k| up[k] - along * n[k]))
+    };
+    let a = [u[1] * n[2] - u[2] * n[1], u[2] * n[0] - u[0] * n[2], u[0] * n[1] - u[1] * n[0]];
+    let at = |x: f64, y: f64| to_screen([0, 1, 2].map(|k| center[k] + a[k] * x * width / 2.0 + u[k] * y * height / 2.0));
+    let corners: Option<Vec<egui::Pos2>> =
+        [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)].into_iter().map(|(x, y)| at(x, y)).collect();
+    if let Some(corners) = corners {
+        let label = corners[2] + egui::vec2(4.0, -4.0);
+        painter.add(egui::Shape::line(corners, Stroke::new(1.5, colour)));
+        super::model_ui::tag(painter, rect, label, name, colour);
+    }
+}
+
 /// Sources, receivers, detector planes (with their maps) and sample rays drawn over the model.
 pub(super) fn overlay(app: &mut SolveApp, state: &mut State, study: &Study, ui: &egui::Ui, rect: egui::Rect) {
     let Some(light) = optics(study).cloned() else { return };
@@ -573,10 +792,6 @@ pub(super) fn overlay(app: &mut SolveApp, state: &mut State, study: &Study, ui: 
     let read = match &state.optics_ui.result {
         Some((id, run, Ok(read))) if *id == study.id && study.runs.last().is_some_and(|r| r.id == *run) => Some(read),
         _ => None,
-    };
-    let unit = |d: [f64; 3]| {
-        let l = (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt();
-        if l > 0.0 { d.map(|v| v / l) } else { [0.0, 0.0, 1.0] }
     };
     // Rays first, so the markers stay on top.
     if let Some(read) = read
@@ -591,9 +806,20 @@ pub(super) fn overlay(app: &mut SolveApp, state: &mut State, study: &Study, ui: 
             }
         }
     }
-    // Detector planes: their maps after a run, else their outline.
+    // Openings the room's light can come in by, and the detector planes: their maps after a run,
+    // else their outline.
+    let room = light.room_light.iter();
+    for o in room.clone().flat_map(|r| &r.openings) {
+        outline(&painter, rect, &to_screen, (o.center_mm, o.normal, o.up, o.width_mm, o.height_mm), &o.name, t.accent);
+    }
+    for s in room.flat_map(|r| &r.spinning) {
+        if let Some(at) = to_screen(s.center_mm) {
+            painter.circle_stroke(at, 8.0, Stroke::new(1.5, t.accent));
+            super::model_ui::tag(&painter, rect, at + egui::vec2(10.0, -8.0), &s.body, t.accent);
+        }
+    }
     for d in &light.detectors {
-        let map = read.filter(|_| state.optics_ui.show_maps).and_then(|r| r.maps.iter().find(|m| m.name == d.name));
+        let map = read.filter(|_| state.optics_ui.show_maps).and_then(|r| map_of(r, &d.name, state.optics_ui.room_maps));
         if let Some(map) = map {
             let lux = state.optics_ui.lux && map.illuminance_lux.is_some();
             let values = shown(map, lux);
@@ -615,20 +841,7 @@ pub(super) fn overlay(app: &mut SolveApp, state: &mut State, study: &Study, ui: 
                 }
             }
         }
-        let n = unit(d.normal);
-        let u = {
-            let up = unit(d.up);
-            let along = up[0] * n[0] + up[1] * n[1] + up[2] * n[2];
-            unit([0, 1, 2].map(|k| up[k] - along * n[k]))
-        };
-        let a = [u[1] * n[2] - u[2] * n[1], u[2] * n[0] - u[0] * n[2], u[0] * n[1] - u[1] * n[0]];
-        let at = |x: f64, y: f64| to_screen([0, 1, 2].map(|k| d.center_mm[k] + a[k] * x * d.width_mm / 2.0 + u[k] * y * d.height_mm / 2.0));
-        let outline: Option<Vec<egui::Pos2>> =
-            [(-1.0, -1.0), (1.0, -1.0), (1.0, 1.0), (-1.0, 1.0), (-1.0, -1.0)].into_iter().map(|(x, y)| at(x, y)).collect();
-        if let Some(outline) = outline {
-            painter.add(egui::Shape::line(outline.clone(), Stroke::new(1.5, t.text_dim)));
-            super::model_ui::tag(&painter, rect, outline[2] + egui::vec2(4.0, -4.0), &d.name, t.text_dim);
-        }
+        outline(&painter, rect, &to_screen, (d.center_mm, d.normal, d.up, d.width_mm, d.height_mm), &d.name, t.text_dim);
     }
     // Sources with their beam's axis, receivers ringed in their state's colour.
     for s in &light.sources {
