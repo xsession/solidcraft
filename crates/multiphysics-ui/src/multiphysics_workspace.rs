@@ -26,6 +26,8 @@ mod optics_ui;
 mod parts_ui;
 #[path = "multiphysics_scintillator_ui.rs"]
 mod scintillator_ui;
+#[path = "multiphysics_tube_steering_ui.rs"]
+mod tube_steering_ui;
 #[path = "multiphysics_shell.rs"]
 mod shell;
 #[path = "multiphysics_vibration_ui.rs"]
@@ -412,6 +414,8 @@ pub struct State {
     vibration_ui: vibration_ui::VibrationUi,
     /// A study of a CT detector's scintillator: the form being typed and the last result.
     scintillator_ui: scintillator_ui::ScintillatorUi,
+    /// A study of magnets beside an X-ray tube: the form being typed, the last result, the slider.
+    tube_steering_ui: tube_steering_ui::TubeSteeringUi,
     /// A study of the model's Parts folder: its component table and the picked part selection.
     parts_ui: parts_ui::PartsUi,
 }

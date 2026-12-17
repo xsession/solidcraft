@@ -1493,6 +1493,53 @@ fn a_scintillator_study_is_set_up_and_takes_only_an_optical_runs_room_light() {
 }
 
 #[test]
+fn an_x_ray_tubes_magnets_and_currents_are_set() {
+    let mut s = duct_session();
+    let reply = s.execute("multiphysics.xray_tube.create", &json!({"name":"Tube"})).unwrap();
+    let id = reply["study"]["id"].as_str().unwrap().to_string();
+    assert_eq!(reply["study"]["case"]["solver"], "xray_tube_steering", "{reply}");
+    let revision = |s: &Session| s.doc.multiphysics.study(&id).unwrap().revision;
+    let run = |s: &mut Session, command: &str, mut params: serde_json::Value| {
+        params["id"] = json!(id);
+        params["expected_revision"] = json!(s.doc.multiphysics.study(&id).unwrap().revision);
+        s.execute(command, &params)
+    };
+    // One current for the only coil, and the sweep is gone.
+    let reply = run(&mut s, "multiphysics.xray_tube.current", json!({"current_a":1.5})).unwrap();
+    let case = &reply["study"]["case"];
+    assert_eq!((&case["coils"][0]["current_a"], case.get("sweep")), (&json!(1.5), None), "{reply}");
+    let mut second = case["coils"][0].clone();
+    second["name"] = json!("Side");
+    second["axis"] = json!([1.0, 0.0, 0.0]);
+    let reply = run(&mut s, "multiphysics.xray_tube.coil", json!({"name":"Side","coil":second})).unwrap();
+    assert_eq!(reply["study"]["case"]["coils"].as_array().unwrap().len(), 2, "{reply}");
+    run(&mut s, "multiphysics.xray_tube.current", json!({"sweep":{"coil":"Side","from":-1.0,"to":1.0,"steps":3}})).unwrap();
+    // A renamed coil stays the one that is swept; a removed one takes the sweep with it.
+    second["name"] = json!("Flank");
+    let reply = run(&mut s, "multiphysics.xray_tube.coil", json!({"name":"Side","coil":second})).unwrap();
+    assert_eq!(reply["study"]["case"]["sweep"]["coil"], "Flank", "{reply}");
+    let reply = run(&mut s, "multiphysics.xray_tube.coil", json!({"name":"Flank","remove":true})).unwrap();
+    assert!(reply["study"]["case"].get("sweep").is_none(), "{reply}");
+    let reply = run(&mut s, "multiphysics.xray_tube.set", json!({"switch_ms":0.0,"electrons":50})).unwrap();
+    let case = &reply["study"]["case"];
+    assert_eq!((case.get("switch_ms"), &case["electrons"]), (None, &json!(50)), "{reply}");
+    // Refusals: no such coil, both a current and a sweep, neither, a tube without voltage, no run
+    // yet, a stale revision.
+    for (command, params) in [
+        ("multiphysics.xray_tube.current", json!({"coil":"ghost","current_a":1.0})),
+        ("multiphysics.xray_tube.current", json!({"current_a":1.0,"sweep":{"from":0.0,"to":1.0,"steps":3}})),
+        ("multiphysics.xray_tube.current", json!({})),
+        ("multiphysics.xray_tube.coil", json!({"name":"ghost","remove":true})),
+        ("multiphysics.xray_tube.set", json!({"tube":{"tube_kvp":0.0,"cathode_m":[0,0,1],"target_m":[0,0,0],"anode_normal":[0,0,1]}})),
+    ] {
+        assert!(run(&mut s, command, params.clone()).is_err(), "{command} {params}");
+    }
+    assert!(s.execute("multiphysics.xray_tube.result", &json!({"id":id})).is_err());
+    let r = revision(&s);
+    assert!(s.execute("multiphysics.xray_tube.set", &json!({"id":id,"expected_revision":r + 5,"electrons":60})).is_err());
+}
+
+#[test]
 fn a_vibration_study_gives_the_models_bodies_materials_supports_and_forces() {
     let mut s = duct_session();
     let reply = s.execute("multiphysics.vibration.create", &json!({"name":"Duct walls"})).unwrap();

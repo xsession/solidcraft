@@ -36,6 +36,7 @@ pub mod raytrace3d;
 pub mod scintillator;
 pub mod modal3d;
 pub mod rotating;
+pub mod tube_steering;
 mod turning;
 pub mod verification;
 pub use bodies::{BodyFaceCondition, SurfaceBody};
@@ -375,6 +376,7 @@ pub enum Case {
     OpticsRaytrace3d(raytrace3d::OpticsRaytrace3dCase),
     StructuralModal3d(modal3d::StructuralModal3dCase),
     XrayScintillator(scintillator::ScintillatorCase),
+    XrayTubeSteering(tube_steering::TubeSteeringCase),
     AcousticKspace2d {
         #[serde(default)]
         config: KSpace2DConfig,
@@ -543,6 +545,7 @@ impl Case {
             Self::OpticsRaytrace3d(..) => "optics_raytrace3d",
             Self::StructuralModal3d(..) => "structural_modal3d",
             Self::XrayScintillator(..) => "xray_scintillator",
+            Self::XrayTubeSteering(..) => "xray_tube_steering",
         }
     }
     pub fn run(&self, out: &Path) -> Result<RunManifest> {
@@ -600,6 +603,7 @@ impl Case {
                 "optics_dispersion_v1".into(),
                 "structural_modal3d_v1".into(),
                 "xray_scintillator_v1".into(),
+                "xray_tube_steering_v1".into(),
                 "ionic_wind_v1".into(),
                 #[cfg(feature = "gpu")]
                 "gpu_lattice_flow_v1".into(),
@@ -1209,7 +1213,7 @@ pub(crate) fn write_field(
     m.files.push(file.into());
     Ok(())
 }
-pub const SOLVERS: [&str; 49] = [
+pub const SOLVERS: [&str; 50] = [
     "poly_scalar_transport3d",
     "collocated_flow3d",
     "solid_heat3d",
@@ -1259,4 +1263,5 @@ pub const SOLVERS: [&str; 49] = [
     "optics_raytrace3d",
     "structural_modal3d",
     "xray_scintillator",
+    "xray_tube_steering",
 ];

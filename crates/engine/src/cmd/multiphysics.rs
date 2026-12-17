@@ -18,6 +18,8 @@ mod optics;
 mod parts;
 #[path = "multiphysics_scintillator.rs"]
 mod scintillator;
+#[path = "multiphysics_tube_steering.rs"]
+mod tube_steering;
 #[path = "multiphysics_vibration.rs"]
 mod vibration;
 
@@ -39,7 +41,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("mesh: bounded indexed triangle surface. Reports index connectivity only; does not establish watertight geometry or solver readiness."),
     CommandSpec::new("multiphysics.catalog", "Multiphysics Catalogue", crate::checked!("multiphysics.catalog", catalog))
         .doc_only().noundo().icon("list").contract(&TypedContract::<Empty>::new()).output(output_schema_for::<CatalogReply>)
-        .params("No parameters. Original 34-profile inventory, 61 bounded Rust case templates and separate host status. Inventory is not execution qualification."),
+        .params("No parameters. Original 34-profile inventory, 62 bounded Rust case templates and separate host status. Inventory is not execution qualification."),
     CommandSpec::new("multiphysics.study.list", "List Multiphysics Studies", crate::checked!("multiphysics.study.list", list))
         .doc_only().noundo().icon("list").contract(&TypedContract::<Empty>::new()).output(output_schema_for::<ProjectReply>)
         .params("No parameters. Document-owned study and run summaries with case hashes; case payloads, manifests and artifact bytes are omitted."),
@@ -205,6 +207,21 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("multiphysics.optics.result", "Optical Result", crate::checked!("multiphysics.optics.result", optics::result))
         .doc_only().noundo().icon("inspect").contract(&TypedContract::<OpticsResultInput>::new()).output(output_schema_for::<OpticsResultReply>)
         .params("id, run_id? (default the latest), maps? (the detector grids), rays? (the sample rays, design mm). Emitted, escaped and lost power; power absorbed per body (its heat); per receiver the power from each source, crosstalk, clear-path power and whether a test object blocks it; per detector plane peak, mean and minimum irradiance (and lux), uniformity and centroid; the far-field intensity (W/sr, and cd) by angle from the axis with the beam angle (half intensity) and field angle (a tenth); per detector plane the room light that leaked in: mean and peak lux, photons, the fraction of the room's, its statistical error, the share by each opening, through each foam and with a clear view of the room."),
+    CommandSpec::new("multiphysics.xray_tube.create", "New X-ray Tube Steering Study", crate::checked!("multiphysics.xray_tube.create", tube_steering::create))
+        .doc_only().icon("new").contract(&TypedContract::<TubeSteeringCreate>::new()).output(output_schema_for::<StudyReply>)
+        .params("name; setup? {tube, coils, sweep?, aperture?, detector?, background_field_t?, switch_ms?, electrons?} (absent: a 120 kV tube with a ferrite-cored magnet opposite its window, tried from -2 to 2 A). Electromagnets beside an X-ray tube bend its electron beam; the focal spot moves on the anode and the X-ray beam through the fixed aperture turns (companion solver xray_tube_steering). Metres, amperes, tesla. It uses no bodies of the model. In one undo step."),
+    CommandSpec::new("multiphysics.xray_tube.set", "X-ray Tube Steering Settings", crate::checked!("multiphysics.xray_tube.set", tube_steering::set))
+        .doc_only().icon("settings").contract(&TypedContract::<TubeSteeringSet>::new()).output(output_schema_for::<StudyReply>)
+        .params("id, expected_revision; any of setup (all of it), tube {tube_kvp, cathode_m, target_m, anode_normal, accelerating_m?, focal_spot_m? [width, length], tube_ma?}, aperture and detector {center_m, normal (towards the focal spot), up, width_m, height_m}, background_field_t [x, y, z] (zeros clear), switch_ms (time to change the current over, gives the voltage it takes; 0 clears), electrons. Each part replaces the old. In one undo step."),
+    CommandSpec::new("multiphysics.xray_tube.coil", "Electromagnet beside the X-ray Tube", crate::checked!("multiphysics.xray_tube.coil", tube_steering::coil))
+        .doc_only().icon("settings").contract(&TypedContract::<TubeSteeringCoil>::new()).output(output_schema_for::<StudyReply>)
+        .params("id, expected_revision, name; coil {name, center_m, axis, turns, inner_radius_m, outer_radius_m, length_m, current_a, core? {radius_m, length_m, relative_permeability?, saturation_t?}, wire_diameter_m?} (replaces the coil of that name or adds one, up to 8), or remove: true. Electrons are pushed at right angles to the beam and the field: a coil on one side moves the focal spot along the other. In one undo step."),
+    CommandSpec::new("multiphysics.xray_tube.current", "Current of the Steering Coil", crate::checked!("multiphysics.xray_tube.current", tube_steering::current))
+        .doc_only().icon("settings").contract(&TypedContract::<TubeSteeringCurrent>::new()).output(output_schema_for::<StudyReply>)
+        .params("id, expected_revision; current_a with coil (its name, not needed with one coil), which takes a sweep out; or sweep {coil?, from, to, steps}: currents tried in one run, A; without coil the values multiply all coils' currents. In one undo step."),
+    CommandSpec::new("multiphysics.xray_tube.result", "X-ray Tube Steering Result", crate::checked!("multiphysics.xray_tube.result", tube_steering::result))
+        .doc_only().noundo().icon("inspect").contract(&TypedContract::<TubeSteeringResultInput>::new()).output(output_schema_for::<TubeSteeringResultReply>)
+        .params("id, run_id? (default the latest). For each current the focal spot, its shift across the anode and up its slope, its size, the X-ray beam's direction, its turn in degrees and its shift on the detector, the strongest field and the cores' flux density; for each coil inductance, resistance, heat, and the voltage to hold and to change the current."),
     CommandSpec::new("multiphysics.scintillator.create", "New Scintillator Study", crate::checked!("multiphysics.scintillator.create", scintillator::create))
         .doc_only().icon("new").contract(&TypedContract::<ScintillatorCreate>::new()).output(output_schema_for::<StudyReply>)
         .params("name; setup? {beam, array, light?, stray_light?, view_ms?, photons?, light_photons?, seed?} (absent: a 120 kV tube behind 200 mm of water on 1.4 mm GOS pixels of 1 mm). X-rays in a CT detector's crystal pixels (companion solver xray_scintillator). It uses no bodies of the model: one pixel and its neighbours stand for the array. In one undo step."),

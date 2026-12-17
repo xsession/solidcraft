@@ -174,6 +174,8 @@ pub const OPTICS_ROOM_LIGHT: Requirement = Requirement { capability: "optics_roo
 pub const OPTICS_DISPERSION: Requirement = Requirement { capability: "optics_dispersion_v1", versions: &["0.19.0"] };
 /// X-rays in a CT detector's scintillator (`xray_scintillator`).
 pub const XRAY_SCINTILLATOR: Requirement = Requirement { capability: "xray_scintillator_v1", versions: &["0.19.0"] };
+/// Electromagnets beside an X-ray tube (`xray_tube_steering`).
+pub const XRAY_TUBE_STEERING: Requirement = Requirement { capability: "xray_tube_steering_v1", versions: &["0.19.0"] };
 /// The natural frequencies of the model's bodies (`structural_modal3d`).
 pub const STRUCTURAL_MODAL3D: Requirement = Requirement { capability: "structural_modal3d_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
@@ -254,6 +256,10 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     }
     if crate::scintillator::is_scintillator(case) {
         out.push(XRAY_SCINTILLATOR);
+        return out;
+    }
+    if crate::tube_steering::is_tube_steering(case) {
+        out.push(XRAY_TUBE_STEERING);
         return out;
     }
     if crate::vibration::is_vibration(case) {

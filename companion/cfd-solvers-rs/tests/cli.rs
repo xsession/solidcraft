@@ -46,6 +46,7 @@ fn every_embedded_example_executes_and_exports() {
         "light-curtain",
         "detector-light-leak",
         "ct-scintillator",
+        "xray-tube-steering",
         "casing-modes",
         "poly-scalar",
         "flow-channel",

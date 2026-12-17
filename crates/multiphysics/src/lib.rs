@@ -43,6 +43,7 @@ pub mod scintillator;
 pub mod setup;
 pub mod setup_check;
 pub mod sizing;
+pub mod tube_steering;
 mod templates;
 pub mod variants;
 pub mod vibration;
@@ -622,7 +623,7 @@ pub fn profile_for_solver(solver: &str) -> Option<&'static str> {
         "cosserat_cantilever" => "cosserat-rods",
         "dem_granular" => "multibody-dem",
         "pic_two_stream1d" => "pic-plasma",
-        "particle_transport_slab" | "xray_scintillator" => "particle-transport",
+        "particle_transport_slab" | "xray_scintillator" | "xray_tube_steering" => "particle-transport",
         "pennes_bioheat2d" => "bioheat-sar",
         "joule_heating2d" => "multiphysics-transfer",
         "cahn_hilliard1d" => "phase-field",

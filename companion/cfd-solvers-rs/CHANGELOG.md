@@ -41,6 +41,12 @@
   spectrum, the energy by depth and pixel, the light collected by depth, crosstalk, electrons per
   photon, the detective quantum efficiency, with a dose rate the current and noise of a pixel, and
   `stray_light`, room light on the detector, over that signal and noise. Example: `ct-scintillator`.
+- `xray_tube_steering_v1`: an `xray_tube_steering` case, electromagnets beside an X-ray tube. The
+  coils' field (elliptic integrals) and their saturating cores bend relativistic electrons on the
+  way to the anode. A sweep of the current gives the focal spot's place and size, the direction of
+  the X-ray beam through a fixed aperture, where it lands on a detector, and each coil's
+  inductance, resistance, heat and voltage (`steering_report.json`, `steering_paths.json`).
+  Example: `xray-tube-steering`.
 - A run's manifest now repeats the empty lists and tables of an acoustic, optical or vibration
   case. They were left out, so SolidCraft took the case for a changed one and refused the results.
 - `modes.vti` starts with the mode shapes and ends with the body numbers, so a plot opens on mode 1.

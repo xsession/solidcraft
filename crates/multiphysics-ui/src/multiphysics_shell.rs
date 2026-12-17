@@ -290,10 +290,11 @@ impl Node {
             || (self == Self::Sources
                 && matches!(
                     case.get("solver").and_then(Value::as_str),
-                    Some("structural_modal3d" | "acoustic_fdtd3d" | "optics_raytrace3d" | "xray_scintillator")
+                    Some("structural_modal3d" | "acoustic_fdtd3d" | "optics_raytrace3d" | "xray_scintillator" | "xray_tube_steering")
                 )
                 && (model
-                    || solidcraft_engine::multiphysics::scintillator::is_scintillator(case)))
+                    || solidcraft_engine::multiphysics::scintillator::is_scintillator(case)
+                    || solidcraft_engine::multiphysics::tube_steering::is_tube_steering(case)))
     }
 
     /// Whether the node has an implementation; the others are listed for orientation only.
@@ -678,6 +679,7 @@ fn groups(app: &SolveApp, state: &State, study: Option<&Study>, tab: usize) -> V
                 cmd("optical_study", "cmd.multiphysics.optics.create", "box", true),
                 cmd("vibration_study", "cmd.multiphysics.vibration.create", "box", true),
                 cmd("scintillator_study", "cmd.multiphysics.scintillator.create", "plus", true),
+                cmd("xray_tube_study", "cmd.multiphysics.xray_tube.create", "plus", true),
                 cmd("clone", "multiphysics.menu_clone", "copy", has_study),
                 cmd("general", "multiphysics.cmd_general_settings", "settings", has_study),
                 cmd("component_control", "multiphysics.tree_component_control", "component", has_study),
@@ -795,6 +797,8 @@ pub(super) fn result_file_label(name: &str) -> String {
         "detectors.json" => "multiphysics.result_file_light_maps",
         "ray_paths.json" => "multiphysics.result_file_light_rays",
         "scintillator_report.json" => "multiphysics.result_file_xray_report",
+        "steering_report.json" => "multiphysics.result_file_steering_report",
+        "steering_paths.json" => "multiphysics.result_file_steering_paths",
         "modal_report.json" => "multiphysics.result_file_modal_report",
         "modes.vti" => "multiphysics.result_file_mode_shapes",
         "frf.json" => "multiphysics.result_file_vibration_response",
@@ -873,6 +877,7 @@ const MENU_ONLY: &[&str] = &[
     "optical_study",
     "vibration_study",
     "scintillator_study",
+    "xray_tube_study",
     "clone",
     "component_control",
     "add_from_components",
@@ -1131,11 +1136,12 @@ fn run(app: &mut SolveApp, state: &mut State, studies: &[Study], id: &str) {
                 select(state, Node::Project);
             }
         }
-        "acoustic_study" | "optical_study" | "vibration_study" | "scintillator_study" => {
+        "acoustic_study" | "optical_study" | "vibration_study" | "scintillator_study" | "xray_tube_study" => {
             let (create, name) = match id {
                 "acoustic_study" => ("multiphysics.acoustics.create", "multiphysics.acoustic_study_name"),
                 "optical_study" => ("multiphysics.optics.create", "multiphysics.optical_study_name"),
                 "vibration_study" => ("multiphysics.vibration.create", "multiphysics.vibration_study_name"),
+                "xray_tube_study" => ("multiphysics.xray_tube.create", "multiphysics.xray_tube_study_name"),
                 _ => ("multiphysics.scintillator.create", "multiphysics.scintillator_study_name"),
             };
             let name = solidcraft_ui_text::format(name, &[("design", &app.session.doc.name)]);
@@ -2116,6 +2122,15 @@ fn feature(
     }
     if super::scintillator_ui::is_xray(study) && node == Node::PointParams {
         super::scintillator_ui::results_panel(app, state, study, ui);
+        return;
+    }
+    // Magnets beside an X-ray tube, the same way.
+    if super::tube_steering_ui::is_tube(study) && node == Node::Sources {
+        super::tube_steering_ui::setup_panel(app, state, study, ui);
+        return;
+    }
+    if super::tube_steering_ui::is_tube(study) && node == Node::PointParams {
+        super::tube_steering_ui::results_panel(app, state, study, ui);
         return;
     }
     if study.model.is_some() && node == Node::Parts {

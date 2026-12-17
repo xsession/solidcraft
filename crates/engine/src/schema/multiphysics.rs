@@ -1736,6 +1736,92 @@ pub struct ScintillatorResultReply {
     pub result: solidcraft_multiphysics::scintillator::ScintillatorResult,
 }
 
+// ---------------------------------------------------------------- magnets beside an X-ray tube
+
+/// `multiphysics.xray_tube.create`: a study of electromagnets that steer an X-ray tube's beam.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TubeSteeringCreate {
+    pub name: String,
+    /// Absent: a 120 kV tube with one magnet opposite its window, tried from -2 to 2 A.
+    #[serde(default)]
+    pub setup: Option<solidcraft_multiphysics::tube_steering::Setup>,
+}
+
+/// `multiphysics.xray_tube.set`: the tube, the opening and the detector; each given part replaces
+/// the old.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TubeSteeringSet {
+    pub id: String,
+    pub expected_revision: u64,
+    /// Everything at once; the other parts given change it further.
+    #[serde(default)]
+    pub setup: Option<solidcraft_multiphysics::tube_steering::Setup>,
+    #[serde(default)]
+    pub tube: Option<solidcraft_multiphysics::tube_steering::Tube>,
+    /// What the X-rays pass: the tube's window or a collimator.
+    #[serde(default)]
+    pub aperture: Option<solidcraft_multiphysics::tube_steering::Window>,
+    #[serde(default)]
+    pub detector: Option<solidcraft_multiphysics::tube_steering::Window>,
+    /// An even field everywhere, T; all 0 takes it out.
+    #[serde(default)]
+    pub background_field_t: Option<[f64; 3]>,
+    /// The time to change the current over, ms; 0 clears it.
+    #[serde(default)]
+    pub switch_ms: Option<f64>,
+    #[serde(default)]
+    pub electrons: Option<usize>,
+}
+
+/// `multiphysics.xray_tube.coil`: add, replace or remove an electromagnet.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TubeSteeringCoil {
+    pub id: String,
+    pub expected_revision: u64,
+    /// The coil to replace or remove, or the new one's name.
+    pub name: String,
+    #[serde(default)]
+    pub coil: Option<solidcraft_multiphysics::tube_steering::Coil>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.xray_tube.current`: one current, or the currents to try.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TubeSteeringCurrent {
+    pub id: String,
+    pub expected_revision: u64,
+    /// With `current_a`; not needed when the study has one coil only.
+    #[serde(default)]
+    pub coil: Option<String>,
+    /// The coil's current, A; takes a sweep out.
+    #[serde(default)]
+    pub current_a: Option<f64>,
+    #[serde(default)]
+    pub sweep: Option<solidcraft_multiphysics::tube_steering::Sweep>,
+}
+
+/// `multiphysics.xray_tube.result`: what a run found.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct TubeSteeringResultInput {
+    pub id: String,
+    /// A kept run of the study; absent: its latest.
+    #[serde(default)]
+    pub run_id: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct TubeSteeringResultReply {
+    pub id: String,
+    pub run_id: String,
+    pub result: solidcraft_multiphysics::tube_steering::SteeringResult,
+}
+
 // ---------------------------------------------------------------- vibration of the loaded model
 
 /// `multiphysics.vibration.create`: a vibration study of the loaded model.

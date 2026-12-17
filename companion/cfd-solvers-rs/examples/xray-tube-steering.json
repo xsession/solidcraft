@@ -1,0 +1,30 @@
+{
+  "solver": "xray_tube_steering",
+  "tube": {
+    "tube_kvp": 120.0,
+    "cathode_m": [0.0, 0.0, 0.06],
+    "target_m": [0.0, 0.0, 0.0],
+    "anode_normal": [0.0, 0.139173, 0.990268],
+    "accelerating_m": 0.015,
+    "focal_spot_m": [0.001, 0.007],
+    "tube_ma": 200.0
+  },
+  "coils": [
+    {
+      "name": "Magnet",
+      "center_m": [0.0, -0.065, 0.03],
+      "axis": [0.0, 1.0, 0.0],
+      "turns": 300.0,
+      "inner_radius_m": 0.009,
+      "outer_radius_m": 0.017,
+      "length_m": 0.03,
+      "current_a": 1.0,
+      "core": {"radius_m": 0.008, "length_m": 0.04, "relative_permeability": 2000.0, "saturation_t": 0.4},
+      "wire_diameter_m": 0.0008
+    }
+  ],
+  "sweep": {"coil": "Magnet", "from": -2.0, "to": 2.0, "steps": 9},
+  "aperture": {"center_m": [0.0, 0.1, 0.0], "normal": [0.0, -1.0, 0.0], "up": [0.0, 0.0, 1.0], "width_m": 0.08, "height_m": 0.004},
+  "detector": {"center_m": [0.0, 1.0, 0.0], "normal": [0.0, -1.0, 0.0], "up": [0.0, 0.0, 1.0], "width_m": 0.9, "height_m": 0.04},
+  "switch_ms": 0.1
+}

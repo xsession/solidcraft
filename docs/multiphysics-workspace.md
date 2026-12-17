@@ -912,6 +912,36 @@ neighbours stand for the whole array. Set it up under Input data → *Sources*.
 Not modelled: scatter from the patient (the object only attenuates), afterglow, the electrons'
 range in the crystal, and electronic noise of the readout.
 
+## Steering an X-ray tube's beam with an electromagnet (cfd-solvers-rs 0.19.0)
+
+An electromagnet beside the tube bends the electron beam inside it. *Project > New X-ray Tube
+Steering Study* sets this up (`multiphysics.xray_tube.create`, solver `xray_tube_steering`).
+
+- **What the magnet can do**: X-rays have no charge, so no magnet turns them. The magnet moves
+  the focal spot on the anode, and the X-rays that get through the fixed opening (the tube's
+  window or a collimator) then run in another direction. Spot and beam move opposite ways. For a
+  spot moved by `d` and an opening at distance `a`, the beam turns by `atan(d / a)`.
+- **Tube**: voltage, cathode, target, the direction out of the anode, the electron beam's width
+  and length. *Accelerating length* is the part of the way the voltage falls over; the electrons
+  coast the rest, where the magnet bends them alike. Empty: the voltage falls all the way.
+- **Electromagnets**: up to 8 round coils with their turns and an optional straight core with
+  permeability and saturation. A coil moves the beam at right angles to both its own axis and the
+  electron beam, so a coil opposite the window sweeps the spot sideways, and one at the side
+  moves it along the anode's slope.
+- **Currents to try**: one run follows the beam at every current of the range. *Point Parameters*
+  then has a slider for the current with the beam's turn, its shift on the detector, the focal
+  spot's shift and size, and the strongest field. *Set this current* keeps that current for the
+  coil (`multiphysics.xray_tube.current`) and leaves the range out of the next run.
+- **Driving the coil**: with the wire's diameter each coil gets its resistance, heat and current
+  density, and with the time to change over the voltage its inductance needs.
+
+Left out, all said in the run's notes where they matter: the focusing cup, the electrons'
+repulsion, a yoke that closes the magnet's circuit (it would strengthen the field), magnetic
+parts of the tube, and eddy currents in its metal, which weaken and delay a quickly changing
+field. Coordinates are the study's own; it does not use the design's bodies.
+
+The places and sizes in the commands are in metres, in the form in millimetres.
+
 ## Vibration: resonances of a casing (cfd-solvers-rs 0.19.0)
 
 A vibration study finds the frequencies at which the loaded model's bodies resonate
