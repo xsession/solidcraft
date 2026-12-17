@@ -24,6 +24,7 @@ pub mod dust;
 mod fan;
 pub mod goals;
 pub mod internal_fan;
+pub mod ion_wind;
 #[cfg(feature = "gpu")]
 mod lattice;
 mod obstacles;
@@ -593,6 +594,7 @@ impl Case {
                 "acoustic_fdtd3d_v1".into(),
                 "optics_raytrace3d_v1".into(),
                 "structural_modal3d_v1".into(),
+                "ionic_wind_v1".into(),
                 #[cfg(feature = "gpu")]
                 "gpu_lattice_flow_v1".into(),
                 #[cfg(feature = "gpu")]

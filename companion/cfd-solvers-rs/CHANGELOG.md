@@ -2,6 +2,20 @@
 
 ## Unreleased
 
+- `ionic_wind_v1`: ionic wind in a `collocated_flow3d` case (`ion_wind`). Thin high-voltage
+  wires (emitters, lumped bodies with a given wire diameter) give off ions that drift to the
+  collectors (bodies at a fixed voltage) and push the air. The field is solved with the ions'
+  space charge (Poisson, multigrid-preconditioned conjugate gradients); the charge is carried
+  along the field upwind in one sweep from high to low potential; the corona current of each
+  wire cell follows Peek's onset field and Kaptsov's condition, with the near-wire region
+  solved exactly below the grid's scale, so wires much thinner than a cell are fine. The push
+  ρE goes into the flow as a body force; the wires do not block the air, which would make them
+  as thick as a cell. The run writes `ion_wind.json` (current, power, thrust,
+  thrust per watt, each emitter's and collector's current, where the ions went) and the field,
+  charge and push as VTK image data (`ion_wind.vti`). A wire in a square pipe starts its corona
+  at Peek's onset voltage and carries the coaxial corona current within 15%, and a wire above a
+  plate pushes the air with current × gap ÷ mobility within 10% (`tests/ion_wind.rs`).
+  Processor only; the graphics card refuses it.
 - A run's manifest now repeats the empty lists and tables of an acoustic, optical or vibration
   case. They were left out, so SolidCraft took the case for a changed one and refused the results.
 - `modes.vti` starts with the mode shapes and ends with the body numbers, so a plot opens on mode 1.

@@ -319,6 +319,9 @@ pub struct CollocatedFlowCase {
     /// build with the `gpu` feature.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub gpu: Option<GpuLattice>,
+    /// Corona emitters and collectors whose ions push the air (`ionic_wind_v1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ion_wind: Option<super::ion_wind::IonWind>,
 }
 
 /// Values for each background-grid face of one exterior patch, taken from another run
@@ -431,6 +434,7 @@ impl Default for CollocatedFlowCase {
             transferred: vec![],
             rotating_regions: vec![],
             internal_fans: vec![],
+            ion_wind: None,
             dust: None,
             results_only: false,
             skip_initial_frame: false,
@@ -701,13 +705,24 @@ impl CollocatedFlowCase {
         }
         // Parts that turn through the grid are not solids of the mesh: run the case without
         // them, and move them step by step.
-        match super::turning::TurningParts::split(self)? {
-            Some((still, parts)) => still.run_flow(out, m, parts),
-            None => self.run_flow(out, m, vec![]),
+        // The ions' push on the air, from the corona's settled field. Its wires are far thinner
+        // than a cell, so the air is then solved without them as solids.
+        let ions = match &self.ion_wind {
+            Some(wind) => Some(wind.solve(self)?),
+            None => None,
+        };
+        let air = match &self.ion_wind {
+            Some(wind) => Some(wind.without_wires(self)?),
+            None => None,
+        };
+        let case = air.as_ref().unwrap_or(self);
+        match super::turning::TurningParts::split(case)? {
+            Some((still, parts)) => still.run_flow(out, m, parts, ions),
+            None => case.run_flow(out, m, vec![], ions),
         }
     }
 
-    fn run_flow(&self, out: &Path, m: &mut RunManifest, parts: Vec<super::turning::Parts>) -> Result<()> {
+    fn run_flow(&self, out: &Path, m: &mut RunManifest, parts: Vec<super::turning::Parts>, ion_wind: Option<super::ion_wind::Solution>) -> Result<()> {
         // The heat solve runs on the background grid, where a body face is between a fluid cell
         // and a solid one: flow through it would carry heat out of the solid. Closed conditions
         // (walls, slip) on body faces are fine; openings there are not yet.
@@ -826,7 +841,19 @@ impl CollocatedFlowCase {
         if !frames.is_empty() {
             s.set_convective_flux_offset(frame_flux)?;
         }
-        let mut base_acceleration = vec![self.acceleration; mesh.cell_count()];
+        let ion_acceleration = match &ion_wind {
+            Some(solution) => Some(solution.acceleration(self, mesh.cells().iter().map(|cell| cell.center))?),
+            None => None,
+        };
+        let with_ions = |mut a: Vec<Vec3>| {
+            if let Some(ions) = &ion_acceleration {
+                for (slot, push) in a.iter_mut().zip(ions) {
+                    *slot += *push;
+                }
+            }
+            a
+        };
+        let mut base_acceleration = with_ions(vec![self.acceleration; mesh.cell_count()]);
         s.set_body_acceleration(&base_acceleration)?;
         let mut internal_fans = super::internal_fan::InternalFans::new(self, &mesh)?;
         let mut fan = match &self.fan {
@@ -920,7 +947,7 @@ impl CollocatedFlowCase {
                         if let Some(b) = &heat.buoyancy {
                             state.step(&s.convective_flux(), heat.inflow_temperature_k, self.config.dt)?;
                             base_acceleration =
-                                state.buoyancy(b, self.acceleration, heat.inflow_temperature_k);
+                                with_ions(state.buoyancy(b, self.acceleration, heat.inflow_temperature_k));
                             s.set_body_acceleration(&base_acceleration)?;
                         }
                     }
@@ -1057,6 +1084,9 @@ impl CollocatedFlowCase {
         }
         if let Some(fans) = &internal_fans {
             fans.write_report(out, m)?;
+        }
+        if let Some(solution) = &ion_wind {
+            solution.write(out, m)?;
         }
         if let Some(goals) = &monitor {
             goals.write(out, m)?;

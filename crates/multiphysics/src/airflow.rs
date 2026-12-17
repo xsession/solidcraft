@@ -119,6 +119,8 @@ pub const PARTIAL_CELLS: Requirement = Requirement { capability: "partial_cells_
 pub const SCALED_MOMENTUM: Requirement = Requirement { capability: "scaled_momentum_v1", versions: &["0.18.0", "0.19.0"] };
 /// Dust followed through the settled flow to where it deposits (0.19.0).
 pub const DUST: Requirement = Requirement { capability: "dust_deposition_v1", versions: &["0.19.0"] };
+/// Ionic wind: corona wires push the air through their ions (`ion_wind`).
+pub const IONIC_WIND: Requirement = Requirement { capability: "ionic_wind_v1", versions: &["0.19.0"] };
 /// Runs that write their results alone, no field files (0.19.0).
 pub const RESULTS_ONLY: Requirement = Requirement { capability: "results_only_v1", versions: &["0.19.0"] };
 /// Internal fans given their speed turn the air they move, by Euler's turbomachine relation (0.19.0).
@@ -371,6 +373,9 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     }
     if case.get("dust").is_some_and(|dust| !dust.is_null()) {
         out.push(DUST);
+    }
+    if case.get("ion_wind").is_some_and(|ions| !ions.is_null()) {
+        out.push(IONIC_WIND);
     }
     if case.get("results_only").and_then(Value::as_bool) == Some(true) {
         out.push(RESULTS_ONLY);

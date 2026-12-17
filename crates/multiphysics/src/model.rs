@@ -501,6 +501,10 @@ pub struct ModelLink {
     /// Dust in the air, followed to where it settles (companion 0.19.0, `dust_deposition_v1`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub dust: Option<crate::environment::ModelDust>,
+    /// High-voltage wires and the collectors their ions land on: the ions push the air (an
+    /// ionic thruster or levitator; companion `ionic_wind_v1`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub ion_wind: Option<crate::ion_wind::ModelIonWind>,
     /// The year of conditions the study works through.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub climate: Option<crate::environment::ModelClimate>,
@@ -654,6 +658,9 @@ impl ModelFlow {
 
 /// The goal a run that should stop once it settles watches when the study has none.
 pub const SETTLE_GOAL: &str = "settle_mean_speed";
+
+/// The air's speed an ionic-wind study's time step is fitted to when nothing in it is faster, m/s.
+const ION_WIND_M_PER_S: f64 = 2.0;
 
 /// Puts `flow` into the built `case`: viscosity, density, a stable time step, the steps that
 /// reach the end time and, with a tolerance, the goals' early stop.
@@ -852,6 +859,15 @@ impl ModelLink {
         }
         if let Some(dust) = &self.dust {
             dust.validate()?;
+        }
+        if let Some(ions) = &self.ion_wind {
+            ions.validate()?;
+            if self.gpu_refine.is_some() {
+                return Err(Error::Invalid("ionic wind runs on the processor: turn the graphics card off for this study".into()));
+            }
+            if self.cut_cells {
+                return Err(Error::Invalid("ionic wind does not work with cut cells yet; turn cut cells off".into()));
+            }
         }
         if let Some(climate) = &self.climate {
             climate.validate()?;
@@ -1484,6 +1500,7 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
         object.remove("internal_fans");
         object.remove("rotating_regions");
         object.remove("dust");
+        object.remove("ion_wind");
         for key in ["velocity_boundaries", "pressure_boundaries"] {
             if let Some(rows) = object.get_mut(key).and_then(Value::as_array_mut) {
                 rows.retain(|row| row["patch"].as_str().is_some_and(|patch| PATCHES.contains(&patch)));
@@ -1567,6 +1584,27 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
         let thermal = thermal_block(&case, heat, &mut notes)?;
         if let Some(object) = case.as_object_mut() {
             object.insert("thermal".into(), thermal);
+        }
+    }
+    // Ionic wind: the emitters are wires with no cell of their own (lumped); every electrode
+    // must be a body of the study.
+    if let Some(ions) = &link.ion_wind {
+        let names: Vec<String> =
+            case.get("bodies").and_then(Value::as_array).into_iter().flatten().filter_map(|b| b["name"].as_str().map(str::to_owned)).collect();
+        for body in ions.bodies() {
+            if !names.contains(&case_scene::part_name(body)) {
+                return Err(bad(format!("{body} is an electrode of the ionic wind but not a body of the study")));
+            }
+        }
+        if let Some(bodies) = case.get_mut("bodies").and_then(Value::as_array_mut) {
+            for body in bodies {
+                if ions.emitters.iter().any(|e| body["name"].as_str() == Some(case_scene::part_name(&e.body).as_str())) {
+                    body["lumped"] = Value::Bool(true);
+                }
+            }
+        }
+        if let Some(object) = case.as_object_mut() {
+            object.insert("ion_wind".into(), ions.case_block());
         }
     }
     let grid_nodes = case_scene::nodes(&case)?;
@@ -2796,6 +2834,12 @@ mod tests {
     /// The duct with a box `name` from `lo` to `hi` (mm) in its channel, as a second body.
     fn duct_with_box(name: &str, lo: [f64; 3], hi: [f64; 3]) -> ModelInput {
         let mut input = duct();
+        add_box(&mut input, name, lo, hi);
+        input
+    }
+
+    /// A box body `name` added to `input`'s bodies.
+    fn add_box(input: &mut ModelInput, name: &str, lo: [f64; 3], hi: [f64; 3]) {
         let offset = input.obj.lines().filter(|l| l.starts_with("v ")).count();
         let mut obj = Obj::default();
         for axis in 0..3 {
@@ -2823,7 +2867,65 @@ mod tests {
             text.push_str(&format!("f {}\n", ids.join(" ")));
         }
         input.obj.push_str(&text);
-        input
+    }
+
+    /// Ionic wind: the emitter is a lumped wire, the collector a body, the case carries both in
+    /// volts and metres and asks for `ionic_wind_v1`; it refuses the graphics card, cut cells and
+    /// an electrode that is not in the study.
+    #[test]
+    fn ionic_wind_goes_into_the_case_with_its_wires_lumped() {
+        use crate::ion_wind::{ModelCollector, ModelEmitter, ModelIonWind};
+        let inlet = OpeningRole::Inlet { speed_m_per_s: 0.01 };
+        let outlet = OpeningRole::Outlet { pressure_m2_per_s2: 0.0 };
+        let mut study = link(&[("in", inlet), ("out", outlet)]);
+        // The duct's ends are closed: the ions alone drive the air.
+        study.openings.clear();
+        let ions = ModelIonWind {
+            emitters: vec![ModelEmitter { body: "Wire".into(), voltage_kv: 15.0, wire_diameter_mm: 0.1 }],
+            collectors: vec![ModelCollector { body: "Plate".into(), voltage_kv: 0.0 }],
+            relative_air_density: None,
+            surface_factor: Some(0.9),
+            grounded_sides: vec!["bottom".into()],
+        };
+        study.ion_wind = Some(ions.clone());
+        study.validate().expect("a valid ionic wind");
+        let mut input = duct_with_box("Wire", [40.0, 19.0, 19.0], [60.0, 21.0, 21.0]);
+        add_box(&mut input, "Plate", [40.0, 4.0, 4.0], [60.0, 8.0, 36.0]);
+        let built = build(&channel(), &study, &input).expect("an ionic wind study");
+        let block = &built.case["ion_wind"];
+        assert_eq!(block["emitters"][0]["body"], "Wire", "{block}");
+        assert_eq!(block["emitters"][0]["voltage_v"], serde_json::json!(15000.0));
+        assert!((block["emitters"][0]["wire_diameter_m"].as_f64().unwrap_or(0.0) - 1e-4).abs() < 1e-12);
+        assert_eq!(block["collectors"][0]["body"], "Plate");
+        assert_eq!(block["surface_factor"], serde_json::json!(0.9));
+        assert_eq!(block["grounded_sides"], serde_json::json!(["bottom"]));
+        let wire = built.case["bodies"].as_array().into_iter().flatten().find(|b| b["name"] == "Wire").expect("the wire is a body");
+        assert_eq!(wire["lumped"], true, "the wire has no cell of its own");
+        assert!(crate::airflow::requirements(&built.case).iter().any(|r| r.capability == "ionic_wind_v1"));
+        // The time step suits the ions' jet, though no opening gives a speed.
+        let step = |ion_wind: Option<ModelIonWind>| {
+            let study = ModelLink { flow: Some(ModelFlow::AIR), ion_wind, ..study.clone() };
+            build(&channel(), &study, &input).expect("a flow study").case["config"]["dt"].as_f64().unwrap_or(0.0)
+        };
+        assert!(step(Some(ions.clone())) < 0.1 * step(None));
+        // Without the plate in the design the study cannot build.
+        let alone = duct_with_box("Wire", [40.0, 19.0, 19.0], [60.0, 21.0, 21.0]);
+        assert!(build(&channel(), &study, &alone).is_err());
+        for refused in [
+            ModelLink { gpu_refine: Some(2), ..study.clone() },
+            ModelLink { cut_cells: true, ..study.clone() },
+            ModelLink { ion_wind: Some(ModelIonWind { collectors: Vec::new(), ..ions.clone() }), ..study.clone() },
+            ModelLink {
+                ion_wind: Some(ModelIonWind {
+                    emitters: vec![ModelEmitter { body: "Wire".into(), voltage_kv: 15.0, wire_diameter_mm: 0.0 }],
+                    ..ions.clone()
+                }),
+                ..study.clone()
+            },
+            ModelLink { ion_wind: Some(ModelIonWind { grounded_sides: vec!["up".into()], ..ions.clone() }), ..study.clone() },
+        ] {
+            assert!(refused.validate().is_err(), "{:?}", refused.ion_wind);
+        }
     }
 
     /// A fan body inside the channel becomes an internal fan over the cells it covers, and its

@@ -1192,6 +1192,37 @@ fn a_body_made_porous_is_a_block_of_cells_not_a_wall() {
     assert!(s.execute("multiphysics.model.set", &json!({"id":id,"expected_revision":revision(&s),"porous":unknown})).is_err());
 }
 
+/// A wire above a plate in the duct, by commands: the case carries both electrodes in volts and
+/// metres with the wire lumped; bodies the design lacks, electrodes on the same side and stray
+/// parameters are refused; removing them takes the block out of the case.
+#[test]
+fn ionic_wind_electrodes_go_into_the_case_and_come_out_again() {
+    let mut s = duct_session();
+    s.execute("solid.box", &json!({"length":1,"width":32,"height":1,"corner":[50,4,28],"operation":"new","body_name":"Wire"})).unwrap();
+    s.execute("solid.box", &json!({"length":12,"width":32,"height":4,"corner":[44,4,8],"operation":"new","body_name":"Plate"})).unwrap();
+    let id = s.execute("multiphysics.model.create", &json!({"name":"Thruster","cell_mm":4.0})).unwrap()["study"]["id"].as_str().unwrap().to_string();
+    let revision = |s: &Session| s.doc.multiphysics.study(&id).unwrap().revision;
+    let wire = json!([{"body":"Wire","voltage_kv":12.0,"wire_diameter_mm":0.1}]);
+    let plate = json!([{"body":"Plate"}]);
+    let reply =
+        s.execute("multiphysics.model.ion_wind", &json!({"id":id,"expected_revision":revision(&s),"emitters":wire,"collectors":plate})).unwrap();
+    let ions = &reply["study"]["case"]["ion_wind"];
+    assert_eq!(ions["emitters"][0]["body"], "Wire", "{ions}");
+    assert!((ions["emitters"][0]["voltage_v"].as_f64().unwrap() - 12000.0).abs() < 1e-6, "{ions}");
+    assert!((ions["emitters"][0]["wire_diameter_m"].as_f64().unwrap() - 1e-4).abs() < 1e-12, "{ions}");
+    assert_eq!(ions["collectors"][0]["body"], "Plate", "{ions}");
+    for bad in [
+        json!({"id":id,"expected_revision":revision(&s),"emitters":[{"body":"Nothing","voltage_kv":12.0,"wire_diameter_mm":0.1}]}),
+        json!({"id":id,"expected_revision":revision(&s),"collectors":[{"body":"Plate","voltage_kv":12.0}]}),
+        json!({"id":id,"expected_revision":revision(&s),"grounded_sides":["below"]}),
+        json!({"id":id,"expected_revision":revision(&s),"volts":3}),
+    ] {
+        assert!(s.execute("multiphysics.model.ion_wind", &bad).is_err(), "{bad}");
+    }
+    let reply = s.execute("multiphysics.model.ion_wind", &json!({"id":id,"expected_revision":revision(&s),"remove":true})).unwrap();
+    assert!(reply["study"]["case"].get("ion_wind").is_none() && reply["study"]["model"].get("ion_wind").is_none(), "{reply}");
+}
+
 /// The environment of a study of the model, end to end by commands: the air around the duct,
 /// dust counted inside it, a year of two seasons, one study per condition, and the year added up
 /// from run folders on disk.

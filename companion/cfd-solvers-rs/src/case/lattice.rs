@@ -157,6 +157,7 @@ pub(super) fn run(case: &CollocatedFlowCase, settings: &GpuLattice, out: &Path, 
         (case.cut_cells && !case.rotating_regions.is_empty(), "cut cells with rotating regions"),
         (case.cut_cells && !case.face_conditions.is_empty(), "conditions on body faces with cut cells"),
         (!case.transferred.is_empty(), "transferred boundary conditions"),
+        (case.ion_wind.is_some(), "ionic wind (run it on the processor)"),
         (case.mesh.xy_shear != 0.0, "sheared grids"),
         (
             case.turbulence.is_some_and(|t| !matches!(t.model, TurbulenceModel::Smagorinsky | TurbulenceModel::Laminar)),

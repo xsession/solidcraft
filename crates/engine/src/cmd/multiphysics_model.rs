@@ -1000,6 +1000,50 @@ pub(super) fn dust(session: &mut Session, params: &Value) -> Result<Value> {
     commit(session, &input.id, input.expected_revision, link)
 }
 
+pub(super) fn ion_wind(session: &mut Session, params: &Value) -> Result<Value> {
+    use solidcraft_multiphysics::ion_wind::ModelIonWind;
+    let input: ModelIonWindInput = parse(params)?;
+    let (_, mut link) = linked(session, &input.id)?;
+    if input.remove {
+        link.ion_wind = None;
+        return commit(session, &input.id, input.expected_revision, link);
+    }
+    if link.acoustics.is_some() || link.optics.is_some() || link.vibration.is_some() {
+        return Err(bad("id", "ionic wind is for an airflow study"));
+    }
+    let mut ions = link.ion_wind.clone().unwrap_or(ModelIonWind {
+        emitters: Vec::new(),
+        collectors: Vec::new(),
+        relative_air_density: None,
+        surface_factor: None,
+        grounded_sides: Vec::new(),
+    });
+    if let Some(emitters) = input.emitters {
+        ions.emitters = emitters;
+    }
+    if let Some(collectors) = input.collectors {
+        ions.collectors = collectors;
+    }
+    if let Some(d) = input.relative_air_density {
+        ions.relative_air_density = Some(d);
+    }
+    if let Some(m) = input.surface_factor {
+        ions.surface_factor = Some(m);
+    }
+    if let Some(sides) = input.grounded_sides {
+        ions.grounded_sides = sides;
+    }
+    ions.validate().map_err(|e| bad("emitters", e.to_string()))?;
+    let state = session.world_state()?;
+    for body in ions.bodies() {
+        if !state.bodies.iter().any(|b| b.name == body) {
+            return Err(bad("emitters", format!("the design has no body called {body}")));
+        }
+    }
+    link.ion_wind = Some(ions);
+    commit(session, &input.id, input.expected_revision, link)
+}
+
 pub(super) fn climate(session: &mut Session, params: &Value) -> Result<Value> {
     use solidcraft_multiphysics::environment::{ModelClimate, four_seasons};
     let input: ModelClimateInput = parse(params)?;

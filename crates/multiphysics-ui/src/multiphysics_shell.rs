@@ -786,6 +786,8 @@ pub(super) fn result_file_label(name: &str) -> String {
         "modal_report.json" => "multiphysics.result_file_modal_report",
         "modes.vti" => "multiphysics.result_file_mode_shapes",
         "frf.json" => "multiphysics.result_file_vibration_response",
+        "ion_wind.json" => "multiphysics.result_file_ion_report",
+        "ion_wind.vti" => "multiphysics.result_file_ion_field",
         _ => {
             if let Some(step) = name.strip_prefix("flow_").and_then(|rest| rest.strip_suffix(".vtu")).and_then(|step| step.parse::<u64>().ok()) {
                 return solidcraft_ui_text::format("multiphysics.result_file_flow_step", &[("step", &step.to_string())]);

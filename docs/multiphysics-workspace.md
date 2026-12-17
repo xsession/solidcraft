@@ -898,6 +898,30 @@ The study is linear: materials are isotropic, contacts do not rattle or slip, an
 screws is not modelled. Damping is the same fraction of critical for every mode (2 % unless
 set); measure it on the real part when peak heights matter.
 
+## Ionic wind: thrusters and levitators (cfd-solvers-rs 0.19.0)
+
+An airflow study of the model can carry ionic wind (`ionic_wind_v1`): thin wires at high
+voltage give off ions, the ions drift to grounded rings or plates, and on the way they push the
+air. A levitator or an ionic thruster is a stack of such wires above collector rings. Set it up
+under Input data → *Environment* → *Ionic wind*, or with `multiphysics.model.ion_wind`.
+
+- **Emitters**: pick the wire bodies and add them with their voltage (kV) and the real wire's
+  diameter (mm). The drawn wire can be thicker than the real one: its path through the cells is
+  what counts, and the diameter sets where the corona starts (Peek's law). Emitter bodies take
+  no cell of their own.
+- **Collectors**: pick the rings or plates the ions land on, with their voltage (0 kV is
+  grounded). Other bodies insulate and take the ions that reach them. Sides of the domain
+  insulate unless named grounded (`left`, `right`, `bottom`, `top`, `front`, `back` are −X, +X, −Y,
+  +Y, −Z, +Z).
+- **Results**: `ion_wind.json` gives the current (mA), the power (W), the thrust on the device
+  (N, the reaction to the push on the air), the thrust per watt and each wire's current;
+  `ion_wind.vti` holds the field, the charge density and the push, for cut plots; the airflow
+  results show the wind itself.
+
+The ions' drift ignores the air's own motion (it is much faster), and the wires' corona is
+steady. Use cells of a few millimetres near the wires; the wire may be much thinner. It runs on
+the processor.
+
 ## Several graphics cards and servers
 
 `companion/cfd-grid` runs studies on several graphics cards and machines. Start its server on

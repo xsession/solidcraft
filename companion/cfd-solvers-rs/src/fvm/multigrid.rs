@@ -253,6 +253,13 @@ impl PressureMultigrid {
             }
             offsets.push(columns.len());
         }
+        Self::from_rows(offsets, columns, weights, extra)
+    }
+
+    /// The hierarchy of a symmetric operator given by rows: row `i` couples to
+    /// `columns[offsets[i]..offsets[i + 1]]` with those `weights` (the matrix entry is minus the
+    /// weight; each coupling listed both ways), and `extra` adds to the diagonal.
+    pub fn from_rows(offsets: Vec<usize>, columns: Vec<usize>, weights: Vec<f64>, extra: Vec<f64>) -> Result<Self> {
         let mut levels = vec![Level::new(Graph { offsets, columns, weights, extra })?];
         while levels.len() < MAX_LEVELS {
             let Some(last) = levels.last_mut() else {

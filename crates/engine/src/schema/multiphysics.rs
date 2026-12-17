@@ -685,6 +685,27 @@ pub struct ModelDustInput {
     pub remove: bool,
 }
 
+/// `multiphysics.model.ion_wind`: the corona wires and collectors of an ionic wind study, or
+/// remove them.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelIonWindInput {
+    pub id: String,
+    pub expected_revision: u64,
+    #[serde(default)]
+    pub emitters: Option<Vec<solidcraft_multiphysics::ion_wind::ModelEmitter>>,
+    #[serde(default)]
+    pub collectors: Option<Vec<solidcraft_multiphysics::ion_wind::ModelCollector>>,
+    #[serde(default)]
+    pub relative_air_density: Option<f64>,
+    #[serde(default)]
+    pub surface_factor: Option<f64>,
+    #[serde(default)]
+    pub grounded_sides: Option<Vec<String>>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
 /// A season for `multiphysics.model.climate seasons`.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

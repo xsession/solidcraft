@@ -74,6 +74,18 @@ pub(super) struct ModelUi {
     breeze: String,
     dust_mg: String,
     dust_inset: String,
+    /// Ionic wind: the voltage (kV) and wire diameter (mm) given to emitters added next, and
+    /// the voltage (kV) given to collectors.
+    ion_kv: String,
+    ion_wire_mm: String,
+    ion_collector_kv: String,
+    /// Emitters picked before any collector (or the reverse), for the study: the command takes
+    /// both at once.
+    ion_pending: Option<(
+        String,
+        Vec<solidcraft_engine::multiphysics::ion_wind::ModelEmitter>,
+        Vec<solidcraft_engine::multiphysics::ion_wind::ModelCollector>,
+    )>,
     seasons: Vec<[String; 4]>,
     climate_folder: String,
     climate: Option<(String, Value)>,
@@ -1151,13 +1163,19 @@ fn environment_section(
     crate::ui_kit::section(ui, ("multiphysics_env_dust", &study.id), tr("multiphysics.model_dust_section"), true, |ui| {
         dust_section(app, state, study, link, ui)
     });
+    // Few studies have it: folded until this one does, so the year below stays within reach.
+    let ions = link.ion_wind.is_some();
+    crate::ui_kit::section(ui, ("multiphysics_env_ion_wind", &study.id), tr("multiphysics.model_ion_wind"), ions, |ui| {
+        ion_wind_section(app, state, study, link, ui)
+    });
     let set = crate::ui_kit::section(ui, ("multiphysics_env_climate", &study.id), tr("multiphysics.model_climate"), true, |ui| {
         climate_section(app, state, study, link, ui)
     });
     if set == Some(true) {
-        // With the year set, the air and the dust are done: fold them too.
+        // With the year set, the air, the dust and the ions are done: fold them too.
         crate::ui_kit::set_section_open(ui, ("multiphysics_env_air", &study.id), false);
         crate::ui_kit::set_section_open(ui, ("multiphysics_env_dust", &study.id), false);
+        crate::ui_kit::set_section_open(ui, ("multiphysics_env_ion_wind", &study.id), false);
     }
 }
 
@@ -1248,6 +1266,112 @@ fn dust_section(app: &mut SolveApp, state: &mut State, study: &Study, link: &sol
             model_command(app, state, study, "multiphysics.model.dust", params);
         }
     }
+}
+
+/// Ionic wind: picked bodies become emitter wires (a voltage and the real wire's diameter) or
+/// the collectors their ions land on; each row can be taken out again.
+fn ion_wind_section(
+    app: &mut SolveApp,
+    state: &mut State,
+    study: &Study,
+    link: &solidcraft_engine::multiphysics::model::ModelLink,
+    ui: &mut egui::Ui,
+) {
+    use solidcraft_engine::multiphysics::ion_wind::{ModelCollector, ModelEmitter};
+    let t = Tokens::get();
+    let base = || json!({"id":study.id,"expected_revision":study.revision});
+    for (value, default) in
+        [(&mut state.model_ui.ion_kv, "20"), (&mut state.model_ui.ion_wire_mm, "0.1"), (&mut state.model_ui.ion_collector_kv, "0")]
+    {
+        if value.is_empty() {
+            *value = default.into();
+        }
+    }
+    ui.label(RichText::new(tr("multiphysics.model_ion_hint")).small().color(t.text_dim));
+    let (mut emitters, mut collectors): (Vec<ModelEmitter>, Vec<ModelCollector>) = match &state.model_ui.ion_pending {
+        Some((id, e, c)) if *id == study.id => (e.clone(), c.clone()),
+        _ => link.ion_wind.as_ref().map(|i| (i.emitters.clone(), i.collectors.clone())).unwrap_or_default(),
+    };
+    let mut changed = false;
+    let mut drop_emitter = None;
+    for (i, e) in emitters.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(solidcraft_ui_text::format(
+                "multiphysics.model_ion_emitter",
+                &[("body", &e.body), ("kv", &format!("{}", e.voltage_kv)), ("mm", &format!("{}", e.wire_diameter_mm))],
+            ));
+            if remove_button(ui).clicked() {
+                drop_emitter = Some(i);
+            }
+        });
+    }
+    let mut drop_collector = None;
+    for (i, c) in collectors.iter().enumerate() {
+        ui.horizontal(|ui| {
+            ui.label(solidcraft_ui_text::format("multiphysics.model_ion_collector", &[("body", &c.body), ("kv", &format!("{}", c.voltage_kv))]));
+            if remove_button(ui).clicked() {
+                drop_collector = Some(i);
+            }
+        });
+    }
+    if let Some(i) = drop_emitter {
+        emitters.remove(i);
+        changed = true;
+    }
+    if let Some(i) = drop_collector {
+        collectors.remove(i);
+        changed = true;
+    }
+    crate::ui_kit::row(ui, tr("multiphysics.model_ion_kv"), |ui| field(ui, &mut state.model_ui.ion_kv, "20", "multiphysics:model_ion_kv"));
+    crate::ui_kit::row(ui, tr("multiphysics.model_ion_wire"), |ui| field(ui, &mut state.model_ui.ion_wire_mm, "0.1", "multiphysics:model_ion_wire"));
+    crate::ui_kit::row(ui, tr("multiphysics.model_ion_collector_kv"), |ui| {
+        field(ui, &mut state.model_ui.ion_collector_kv, "0", "multiphysics:model_ion_collector_kv")
+    });
+    let picked = selected_bodies(app);
+    let known = |body: &String, emitters: &[ModelEmitter], collectors: &[ModelCollector]| {
+        emitters.iter().any(|e| &e.body == body) || collectors.iter().any(|c| &c.body == body)
+    };
+    if button(ui, "multiphysics.model_ion_add_emitters", "multiphysics:model_ion_add_emitters", !picked.is_empty()).clicked()
+        && let (Ok(kv), Ok(mm)) = (state.model_ui.ion_kv.trim().parse::<f64>(), state.model_ui.ion_wire_mm.trim().parse::<f64>())
+    {
+        for body in &picked {
+            if !known(body, &emitters, &collectors) {
+                emitters.push(ModelEmitter { body: body.clone(), voltage_kv: kv, wire_diameter_mm: mm });
+                changed = true;
+            }
+        }
+    }
+    if button(ui, "multiphysics.model_ion_add_collectors", "multiphysics:model_ion_add_collectors", !picked.is_empty()).clicked()
+        && let Ok(kv) = state.model_ui.ion_collector_kv.trim().parse::<f64>()
+    {
+        for body in &picked {
+            if !known(body, &emitters, &collectors) {
+                collectors.push(ModelCollector { body: body.clone(), voltage_kv: kv });
+                changed = true;
+            }
+        }
+    }
+    if !changed {
+        return;
+    }
+    let mut params = base();
+    if emitters.is_empty() || collectors.is_empty() {
+        if emitters.is_empty() && collectors.is_empty() {
+            state.model_ui.ion_pending = None;
+            if link.ion_wind.is_some() {
+                params["remove"] = json!(true);
+                model_command(app, state, study, "multiphysics.model.ion_wind", params);
+            }
+        } else {
+            // Half a pair waits here for the other half.
+            state.model_ui.ion_pending = Some((study.id.clone(), emitters, collectors));
+        }
+        return;
+    }
+    state.model_ui.ion_pending = None;
+    params["emitters"] = json!(emitters);
+    params["collectors"] = json!(collectors);
+    model_command(app, state, study, "multiphysics.model.ion_wind", params);
 }
 
 /// The year: four seasons, each a night, morning, afternoon and evening; one study per

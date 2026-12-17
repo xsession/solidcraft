@@ -28,6 +28,7 @@ pub mod find;
 pub mod flowpost;
 pub mod fluid_volume;
 pub mod grouping;
+pub mod ion_wind;
 pub mod mesh_diagnostics;
 pub mod model;
 pub mod modules;
