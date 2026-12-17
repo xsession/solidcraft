@@ -5,10 +5,10 @@
 use egui::RichText;
 use serde_json::{Value, json};
 use solidcraft_engine::multiphysics::Study;
-use solidcraft_engine::multiphysics::tube_steering::{Coil, Setup, SteeringResult, Window, is_tube_steering};
+use solidcraft_engine::multiphysics::tube_steering::{Coil, Setup, SteeringResult, is_tube_steering};
 use solidcraft_theme::Tokens;
 
-use super::form::{Field, Form, Kind, Places, field, put, under};
+use super::form::{Field, Form, Kind, Places, field, put, results, under};
 use super::{State, command, tr};
 use crate::SolveApp;
 
@@ -279,15 +279,6 @@ pub(super) fn results_panel(app: &mut SolveApp, state: &mut State, study: &Study
     }
     let current = own.current;
     let p = r.at(if low < high { current } else { low });
-    let table = |ui: &mut egui::Ui, id: &str, rows: &[(&str, String)]| {
-        egui::Grid::new(id).striped(true).show(ui, |ui| {
-            for (key, value) in rows {
-                ui.label(tr(key));
-                ui.label(value);
-                ui.end_row();
-            }
-        });
-    };
     let mut rows = Vec::new();
     if let Some([x, y]) = p.beam_turn_deg {
         rows.push(("multiphysics.tube_turn", format!("{x:.3}° · {y:.3}°")));
@@ -306,7 +297,7 @@ pub(super) fn results_panel(app: &mut SolveApp, state: &mut State, study: &Study
     if p.missed_fraction > 0.0 {
         rows.push(("multiphysics.tube_missed", format!("{:.1} %", 100.0 * p.missed_fraction)));
     }
-    table(ui, "multiphysics:tube_point", &rows);
+    results(ui, "multiphysics:tube_point", &rows);
     ui.label(RichText::new(tr("multiphysics.tube_result_hint")).small().color(t.text_dim));
     if low < high {
         let line = |pick: &dyn Fn(&solidcraft_engine::multiphysics::tube_steering::SteeringPoint) -> Option<f64>| {
@@ -339,7 +330,7 @@ pub(super) fn results_panel(app: &mut SolveApp, state: &mut State, study: &Study
                 rows.push((key, format!("{v:.2} {unit}")));
             }
         }
-        table(ui, &format!("multiphysics:tube_coil:{}", c.name), &rows);
+        results(ui, &format!("multiphysics:tube_coil:{}", c.name), &rows);
     }
     for note in &r.notes {
         ui.label(RichText::new(note).small().color(t.text_dim));
@@ -355,6 +346,7 @@ pub(super) fn results_panel(app: &mut SolveApp, state: &mut State, study: &Study
 #[cfg(test)]
 mod tests {
     use super::*;
+    use solidcraft_engine::multiphysics::tube_steering::Window;
 
     fn setup() -> Setup {
         let templates = solidcraft_engine::multiphysics::templates().unwrap();

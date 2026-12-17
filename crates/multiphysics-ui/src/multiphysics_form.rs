@@ -4,6 +4,19 @@ use serde_json::{Value, json};
 
 use super::tr;
 
+/// Results as a label and its value in each row, none broken over lines: a table's columns start
+/// narrow, and its labels would otherwise wrap to that.
+pub(super) fn results(ui: &mut egui::Ui, id: &str, rows: &[(&str, String)]) {
+    egui::Grid::new(id).striped(true).show(ui, |ui| {
+        ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
+        for (key, value) in rows {
+            ui.label(tr(key));
+            ui.label(value);
+            ui.end_row();
+        }
+    });
+}
+
 /// What a field holds.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {

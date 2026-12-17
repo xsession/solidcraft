@@ -335,11 +335,11 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
     }
     ui.separator();
 
-    // What is placed now.
+    // What is placed now. Rows wrap, so a long name moves its button down instead of breaking it.
     ui.strong(tr("multiphysics.light_sources"));
     let mut remove: Option<(&str, String)> = None;
     for s in &light.sources {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(format!("{} · {} W · ±{}° · {} rays", s.name, s.power_w, s.half_angle_deg, s.rays));
             if crate::ui_kit::button(ui, tr("multiphysics.sound_remove"), crate::ui_kit::Button::Small).clicked() {
                 remove = Some(("multiphysics.optics.source", s.name.clone()));
@@ -348,7 +348,7 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
     }
     ui.strong(tr("multiphysics.light_receivers"));
     for r in &light.receivers {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let pair = r.paired_source.as_deref().map_or_else(String::new, |p| format!(" ← {p}"));
             ui.label(format!("{} · ⌀{} mm{pair}", r.name, 2.0 * r.radius_mm));
             if crate::ui_kit::button(ui, tr("multiphysics.sound_remove"), crate::ui_kit::Button::Small).clicked() {
@@ -358,28 +358,34 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
     }
     ui.strong(tr("multiphysics.light_detectors"));
     for d in &light.detectors {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             ui.label(format!("{} · {} × {} mm · {} × {}", d.name, d.width_mm, d.height_mm, d.cells[0], d.cells[1]));
             if crate::ui_kit::button(ui, tr("multiphysics.sound_remove"), crate::ui_kit::Button::Small).clicked() {
                 remove = Some(("multiphysics.optics.detector", d.name.clone()));
             }
         });
     }
+    if !light.spectrometers.is_empty() {
+        ui.strong(tr("multiphysics.light_kind_spectrometer"));
+    }
     for s in &light.spectrometers {
-        ui.horizontal(|ui| {
+        ui.horizontal_wrapped(|ui| {
             let size = match s.size_mm {
                 Some([w, h]) => format!("{w} × {h} mm"),
                 None => format!("⌀{} mm", 2.0 * s.radius_mm.unwrap_or_default()),
             };
-            ui.label(format!("{} · {} · {size}", s.name, tr("multiphysics.light_kind_spectrometer")));
+            ui.label(format!("{} · {size}", s.name));
             if crate::ui_kit::button(ui, tr("multiphysics.sound_remove"), crate::ui_kit::Button::Small).clicked() {
                 remove = Some(("multiphysics.optics.spectrometer", s.name.clone()));
             }
         });
     }
+    if !light.cameras.is_empty() {
+        ui.strong(tr("multiphysics.light_kind_camera"));
+    }
     for c in &light.cameras {
-        ui.horizontal(|ui| {
-            ui.label(format!("{} · {} · {} × {}", c.name, tr("multiphysics.light_kind_camera"), c.pixels[0], c.pixels[1]));
+        ui.horizontal_wrapped(|ui| {
+            ui.label(format!("{} · {} × {}", c.name, c.pixels[0], c.pixels[1]));
             if crate::ui_kit::button(ui, tr("multiphysics.sound_remove"), crate::ui_kit::Button::Small).clicked() {
                 remove = Some(("multiphysics.optics.camera", c.name.clone()));
             }
@@ -388,7 +394,7 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
     if let Some(room) = &light.room_light {
         ui.strong(tr("multiphysics.light_openings"));
         for o in &room.openings {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 ui.label(format!("{} · {} × {} mm", o.name, o.width_mm, o.height_mm));
                 if crate::ui_kit::button(ui, tr("multiphysics.sound_remove"), crate::ui_kit::Button::Small).clicked() {
                     remove = Some(("multiphysics.optics.opening", o.name.clone()));

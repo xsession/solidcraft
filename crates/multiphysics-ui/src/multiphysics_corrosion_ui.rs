@@ -8,7 +8,7 @@ use solidcraft_engine::multiphysics::Study;
 use solidcraft_engine::multiphysics::contact_corrosion::{Air, Contact, CorrosionResult, Layer, Metal, Period, Setup, Surface, is_corrosion};
 use solidcraft_theme::Tokens;
 
-use super::form::{Field, Form, Kind, Places, field, text_of, under};
+use super::form::{Field, Form, Kind, Places, field, results, text_of, under};
 use super::{State, command, tr};
 use crate::SolveApp;
 
@@ -356,15 +356,6 @@ pub(super) fn results_panel(app: &mut SolveApp, state: &mut State, study: &Study
         }
         None => return,
     };
-    let table = |ui: &mut egui::Ui, id: &str, rows: &[(&str, String)]| {
-        egui::Grid::new(id).striped(true).show(ui, |ui| {
-            for (key, value) in rows {
-                ui.label(tr(key));
-                ui.label(value);
-                ui.end_row();
-            }
-        });
-    };
     let caption = |ui: &mut egui::Ui, key: &str| ui.label(RichText::new(tr(key)).small().color(t.text_dim));
     let line = |values: &[f64], unit: f64| r.days.iter().zip(values).map(|(d, v)| Some((*d, v * unit))).collect::<Vec<_>>();
     if let Some(c) = &r.contact {
@@ -380,7 +371,7 @@ pub(super) fn results_panel(app: &mut SolveApp, state: &mut State, study: &Study
         if let Some(d) = c.limit_reached_after_days {
             rows.push(("multiphysics.corrosion_failed", after(d)));
         }
-        table(ui, "multiphysics:corrosion_contact", &rows);
+        results(ui, "multiphysics:corrosion_contact", &rows);
         if c.galvanic_risk {
             ui.colored_label(t.warning, tr("multiphysics.corrosion_galvanic_risk"));
         }
@@ -408,7 +399,7 @@ pub(super) fn results_panel(app: &mut SolveApp, state: &mut State, study: &Study
         for d in &s.layers_gone_after_days {
             rows.push(("multiphysics.corrosion_layer_gone", after(*d)));
         }
-        table(ui, "multiphysics:corrosion_surface", &rows);
+        results(ui, "multiphysics:corrosion_surface", &rows);
         super::plot_series(ui, &[(t.accent, line(&s.film_m, NM))]);
         caption(ui, "multiphysics.corrosion_film_axes");
     }
@@ -426,7 +417,11 @@ pub(super) fn results_panel(app: &mut SolveApp, state: &mut State, study: &Study
         }
         ui.end_row();
         for p in &r.periods {
-            ui.label(&p.name);
+            // Names are the user's own: long ones wrap, but not to a column's least width.
+            ui.vertical(|ui| {
+                ui.set_width(110.0);
+                ui.label(&p.name);
+            });
             ui.label(&p.severity);
             let dew = if p.dew { format!(" · {}", tr("multiphysics.corrosion_dew")) } else { String::new() };
             ui.label(format!("{:.0} %{dew}", p.surface_humidity_pct));

@@ -104,13 +104,7 @@ pub(super) fn spectra(meters: &[SpectrumResult], ui: &mut egui::Ui) {
         if s.without_wavelength_w_per_m2 > 0.0 {
             rows.push(("multiphysics.light_spectrum_uncoloured", format!("{:.4} W/m²", s.without_wavelength_w_per_m2)));
         }
-        egui::Grid::new(format!("multiphysics:light_spectrum:{}", s.name)).striped(true).show(ui, |ui| {
-            for (key, value) in rows {
-                ui.label(tr(key));
-                ui.label(value);
-                ui.end_row();
-            }
-        });
+        super::form::results(ui, &format!("multiphysics:light_spectrum:{}", s.name), &rows);
     }
     ui.separator();
 }
