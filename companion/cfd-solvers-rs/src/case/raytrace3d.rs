@@ -29,7 +29,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::{collections::BTreeMap, f64::consts::PI, path::Path};
 
+mod grating;
+mod render;
 mod room_light;
+mod spectrum;
+pub use grating::{Grating, Grooves};
+pub use render::{Camera, MAX_CAMERAS};
+pub use spectrum::{Spectrometer, MAX_SPECTROMETERS};
 pub use room_light::{Opening, RoomLight, Spinning, MAX_OPENINGS, MAX_ROOM_RAYS, MAX_SPINNING};
 
 /// The most rays all sources emit together, per trace.
@@ -125,6 +131,8 @@ pub enum OpticalSurface {
         #[serde(default)]
         anisotropy: f64,
     },
+    /// Fine grooves that send each colour its own way: a DVD, a CD, a ruled grating.
+    Grating(Grating),
 }
 
 impl OpticalSurface {
@@ -132,6 +140,7 @@ impl OpticalSurface {
         let fraction = |r: f64| r.is_finite() && (0.0..=1.0).contains(&r);
         match self {
             Self::Absorb => Ok(()),
+            Self::Grating(g) => g.check(body),
             Self::Mirror { reflectance } | Self::Diffuse { reflectance } => {
                 require(fraction(*reflectance), format!("{body}: reflectance is from 0 to 1"))
             }
@@ -189,8 +198,8 @@ pub struct LightSource {
     /// a white LED's spectrum gives about 300). Absent: radiometric results only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub luminous_efficacy_lm_per_w: Option<f64>,
-    /// Infrared curtains use 850 or 940 nm. It sets how clear bodies with an Abbe number bend the
-    /// light, nothing else.
+    /// Infrared curtains use 850 or 940 nm. It sets how clear bodies with an Abbe number and
+    /// gratings bend the light, what a spectrum meter counts and the colour in a picture.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub wavelength_nm: Option<f64>,
     /// Light of several colours: `[nm, power]` pairs, each ray one of them drawn by its power
@@ -200,6 +209,10 @@ pub struct LightSource {
 }
 
 impl LightSource {
+    fn has_colour(&self) -> bool {
+        self.wavelength_nm.is_some() || !self.spectrum.is_empty()
+    }
+
     /// One ray's wavelength, nm.
     fn wavelength(&self, random: &mut Random) -> f64 {
         let total: f64 = self.spectrum.iter().map(|p| p[1]).sum();
@@ -287,6 +300,12 @@ pub struct OpticsRaytrace3dCase {
     pub receivers: Vec<Receiver>,
     #[serde(default)]
     pub detectors: Vec<Detector>,
+    /// Points or areas that tell the arriving light's wavelengths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spectrometers: Vec<Spectrometer>,
+    /// Pictures of the scene.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cameras: Vec<Camera>,
     /// The far field is binned about this direction (default: the first source's).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub far_field_axis: Option<V>,
@@ -574,6 +593,7 @@ struct Tally {
     lumens: Vec<f64>,
     /// W × nm, for the mean wavelength.
     colour: Vec<f64>,
+    spectra: Vec<spectrum::Counted>,
     /// Far-field bins, W and lm.
     far: Vec<f64>,
     far_lm: Vec<f64>,
@@ -595,12 +615,13 @@ pub struct Path3 {
 }
 
 impl Tally {
-    fn new(receivers: usize, sources: usize, cells: usize, bodies: usize) -> Self {
+    fn new(receivers: usize, sources: usize, cells: usize, bodies: usize, meters: &[Spectrometer]) -> Self {
         Tally {
             received: vec![0.0; receivers * sources],
             watts: vec![0.0; cells],
             lumens: vec![0.0; cells],
             colour: vec![0.0; cells],
+            spectra: meters.iter().map(|s| spectrum::Counted::new(s.bins)).collect(),
             far: vec![0.0; POLAR_BINS * AZIMUTH_BINS],
             far_lm: vec![0.0; POLAR_BINS * AZIMUTH_BINS],
             absorbed: vec![0.0; bodies],
@@ -615,6 +636,7 @@ impl Tally {
         sum(&mut self.watts, &o.watts);
         sum(&mut self.lumens, &o.lumens);
         sum(&mut self.colour, &o.colour);
+        self.spectra.iter_mut().zip(&o.spectra).for_each(|(a, b)| a.merge(b));
         sum(&mut self.far, &o.far);
         sum(&mut self.far_lm, &o.far_lm);
         sum(&mut self.absorbed, &o.absorbed);
@@ -651,6 +673,7 @@ struct Setup<'a> {
     surfaces: &'a [OpticalSurface],
     planes: &'a [Plane],
     discs: &'a [Disc],
+    meters: &'a [spectrum::Meter],
     axis: V,
     far_basis: (V, V),
     cells: usize,
@@ -687,6 +710,10 @@ impl Setup<'_> {
         if !self.count_planes {
             return;
         }
+        let coloured = self.case.sources[source].has_colour();
+        for (meter, counted) in self.meters.iter().zip(&mut tally.spectra) {
+            meter.count(counted, (origin, dir, limit), [w, lm, if coloured { nm } else { 0.0 }]);
+        }
         for plane in self.planes {
             if !plane.two_sided && dot(dir, plane.normal) >= 0.0 {
                 continue;
@@ -719,7 +746,7 @@ impl Setup<'_> {
     fn chunk(&self, source: usize, first: usize, count: usize, record: usize) -> Tally {
         let case = self.case;
         let s = &case.sources[source];
-        let mut tally = Tally::new(self.discs.len(), case.sources.len(), self.cells, self.surfaces.len());
+        let mut tally = Tally::new(self.discs.len(), case.sources.len(), self.cells, self.surfaces.len(), &case.spectrometers);
         let mut random = Random::new(case.seed, source as u64, (first / CHUNK) as u64);
         let axis = unit(s.direction).unwrap_or([0.0, 0.0, 1.0]);
         let (da, db) = basis(axis);
@@ -819,6 +846,21 @@ impl Setup<'_> {
                     OpticalSurface::Foam { .. } => {
                         origin = add(at, mul(facing, -offset));
                         medium = if entering { Some(body) } else { None };
+                    }
+                    // Light passes a grating film's back face as it came.
+                    OpticalSurface::Grating(g) if g.transmits && !entering => origin = add(at, mul(facing, -offset)),
+                    OpticalSurface::Grating(g) => {
+                        tally.absorbed[body] += w * (1.0 - g.reflectance);
+                        w *= g.reflectance;
+                        match g.turn(dir, facing, at, nm, &mut random) {
+                            Some(out) => dir = out,
+                            None => {
+                                tally.absorbed[body] += w;
+                                end = ("absorbed", Some(body));
+                                w = 0.0;
+                            }
+                        }
+                        origin = add(at, mul(facing, if g.transmits { -offset } else { offset }));
                     }
                     surface @ OpticalSurface::Refract { .. } => {
                         let index = refractive(surface, nm);
@@ -1033,6 +1075,18 @@ impl OpticsRaytrace3dCase {
             require(d.cells[0] >= 1 && d.cells[1] >= 1, format!("{}: at least one cell each way", d.name))?;
             cells = cells.saturating_add(d.cells[0].saturating_mul(d.cells[1]));
         }
+        require(
+            self.spectrometers.len() <= MAX_SPECTROMETERS && self.cameras.len() <= MAX_CAMERAS,
+            format!("at most {MAX_SPECTROMETERS} spectrum meters and {MAX_CAMERAS} cameras"),
+        )?;
+        let mut names = std::collections::BTreeSet::new();
+        for s in &self.spectrometers {
+            require(names.insert(s.name.as_str()), format!("two spectrum meters are named {}", s.name))?;
+            s.check()?;
+        }
+        for c in &self.cameras {
+            c.check()?;
+        }
         require(cells <= MAX_DETECTOR_CELLS, format!("{cells} detector cells; at most {MAX_DETECTOR_CELLS}"))?;
         if let Some(room) = &self.room_light {
             room.check(&self.bodies, self.detectors.len())?;
@@ -1054,12 +1108,14 @@ impl OpticsRaytrace3dCase {
         full: bool,
     ) -> Tally {
         let cells = setup_planes.iter().map(|p| p.cells[0] * p.cells[1]).sum();
+        let meters: Vec<spectrum::Meter> = self.spectrometers.iter().map(Spectrometer::meter).collect();
         let setup = Setup {
             case: self,
             scene,
             surfaces,
             planes: setup_planes,
             discs,
+            meters: &meters,
             axis,
             far_basis: basis(axis),
             cells: if full { cells } else { 0 },
@@ -1073,7 +1129,7 @@ impl OpticsRaytrace3dCase {
             .enumerate()
             .flat_map(|(s, source)| (0..source.rays.div_ceil(CHUNK)).map(move |c| (s, c * CHUNK, CHUNK.min(source.rays - c * CHUNK))))
             .collect();
-        let mut total = Tally::new(discs.len(), self.sources.len(), setup.cells, surfaces.len());
+        let mut total = Tally::new(discs.len(), self.sources.len(), setup.cells, surfaces.len(), &self.spectrometers);
         // Batches keep at most a few dozen tallies alive; they are added up in a fixed order.
         for batch in jobs.chunks(32) {
             #[cfg(feature = "parallel")]
@@ -1195,7 +1251,11 @@ impl OpticsRaytrace3dCase {
             }
         }
         // Colours are told where every source has one.
-        let coloured = !self.sources.is_empty() && self.sources.iter().all(|s| s.wavelength_nm.is_some() || !s.spectrum.is_empty());
+        let coloured = !self.sources.is_empty() && self.sources.iter().all(LightSource::has_colour);
+        let splits = surfaces.iter().any(|s| matches!(s, OpticalSurface::Grating(_)));
+        if !coloured && !self.sources.is_empty() && (splits || !self.spectrometers.is_empty()) {
+            notes.push("a source without a wavelength counts as yellow light of 588 nm at a grating and has no place in a spectrum".into());
+        }
         let photometric = self.sources.iter().any(|s| s.luminous_efficacy_lm_per_w.is_some());
         let mut detectors = Vec::new();
         let mut maps = Vec::new();
@@ -1268,6 +1328,25 @@ impl OpticsRaytrace3dCase {
             }
             None => None,
         };
+        let spectra: Vec<serde_json::Value> = self.spectrometers.iter().zip(&tally.spectra).map(|(s, c)| s.report(c, photometric)).collect();
+        if self.room_light.is_some() && !spectra.is_empty() {
+            notes.push("spectrum meters count the sources' light, not the room's".into());
+        }
+        let pictures = if self.cameras.is_empty() {
+            Vec::new()
+        } else {
+            let start = |p: V| {
+                self.bodies
+                    .iter()
+                    .enumerate()
+                    .filter(|(b, _)| matches!(surfaces[*b], OpticalSurface::Refract { .. } | OpticalSurface::Foam { .. }))
+                    .find(|(_, body)| inside(body, p))
+                    .map(|(b, _)| b)
+            };
+            let (pictures, more) = render::run(self, &scene, &surfaces, &starts, start, out)?;
+            notes.extend(more);
+            pictures
+        };
         let blocked: Vec<&str> = receivers.iter().filter(|r| r.blocked == Some(true)).map(|r| r.name.as_str()).collect();
         let mut report = json!({
             "emitted_w": emitted,
@@ -1279,6 +1358,7 @@ impl OpticsRaytrace3dCase {
             "blocked": blocked,
             "switch_fraction": self.switch_fraction,
             "detectors": detectors,
+            "spectrometers": spectra,
             "far_field": far,
             "notes": notes,
         });
@@ -1293,6 +1373,9 @@ impl OpticsRaytrace3dCase {
         super::domains::json(out, m, "optics_report.json", &report)?;
         if !maps.is_empty() {
             super::domains::json(out, m, "detectors.json", &maps)?;
+        }
+        if !pictures.is_empty() {
+            super::domains::json(out, m, "optics_render.json", &pictures)?;
         }
         if !tally.paths.is_empty() {
             super::domains::json(out, m, "ray_paths.json", &tally.paths)?;

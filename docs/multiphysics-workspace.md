@@ -878,12 +878,29 @@ come from a fixed seed, so a study gives the same numbers on every run and machi
   opening and, as a warning, how much comes straight in.
 
 The counts are Monte Carlo: a count of N rays varies by about 1/√N, so a small receiver needs
-many rays. Interference and diffraction are not modelled.
+many rays. Interference and polarisation are not modelled, and diffraction only at a grating
+surface.
 
 - **Colours** (`optics_dispersion_v1`): give a clear body its Abbe number and its index changes
   with the wavelength, as in a prism. A source has one wavelength, or several through
   `multiphysics.optics.source` (`spectrum`). The detector grids then hold each cell's mean
   wavelength.
+- **Gratings** (`optics_colour_v1`): a DVD, a CD or a ruled grating sends each colour its own way.
+  Give the body the *Grating* surface with the distance between its grooves (DVD 740 nm, CD
+  1600 nm, Blu-ray 320 nm), which run around an axis or all one way. The directions follow the
+  grating equation for any angle of the light. How the light shares itself over the orders comes
+  from the grooves' depth and width by a simple rule, which is a fair guide only for grooves as
+  fine as a DVD's.
+- **Spectrum meters**: place one at a point or over an area. It tells the light that arrives there
+  by wavelength in W/(m² nm), with the noise of the count, the peak and mean wavelength, lux, the
+  CIE colour and the colour temperature (`multiphysics.optics.spectrometer`). The sources need a
+  wavelength or a spectrum.
+- **Pictures**: a camera draws the lit design as it would look from there, with what mirrors,
+  lenses, prisms and gratings do to the light (`multiphysics.optics.camera`). *Camera from this
+  view* takes the view of the moment. The results show the picture. Without visible light it is
+  grey, like an infrared camera's. Each place's light is gathered from around it, about a
+  hundredth of the design, so sharp edges of shadows are a little soft. The run folder also has
+  each picture as a PNG file.
 - **Heat of the light**: in a flow study of the same design with heat on, *Take the heat* under
   *Solid Materials* adds what each body absorbed to its own power. Give an LED itself only the
   power it does not send out as light.
@@ -941,6 +958,32 @@ parts of the tube, and eddy currents in its metal, which weaken and delay a quic
 field. Coordinates are the study's own; it does not use the design's bodies.
 
 The places and sizes in the commands are in metres, in the form in millimetres.
+
+## Corrosion of connectors, slip rings and coated metal (cfd-solvers-rs 0.19.0)
+
+How fast a contact tarnishes or corrodes, and what that does to its resistance. *Project > New
+Contact Corrosion Study* sets this up (`multiphysics.corrosion.create`, solver
+`contact_corrosion`).
+
+- **Air**: periods that repeat in turn until the years are over, each with its days, temperature,
+  relative humidity and gases (H₂S, NO₂, SO₂, HCl and ozone, ppb). What counts is the humidity at
+  the surface: warmer than the air it is drier, colder it can gather dew. *Outdoors* uses the
+  rates of metal in the open, with settling salt. Something else in the air takes rates of your
+  own (`other_vapours` of `multiphysics.corrosion.set`).
+- **Surfaces**: layers from the outside in, typed as `gold 0.4 300; nickel 2 60; copper`: the
+  metal, its thickness in µm and its pores per cm². Where pores go through to a metal that
+  corrodes, its products creep out over the gold. Sliding wears a coating off, then the next
+  layer is outside.
+- **Contact** between two of the surfaces: its force, the current of the period and how often a
+  place is slid over. Films raise the resistance; force, sliding and enough voltage break them.
+- **Results** (*Point Parameters*): the film and the metal lost over the days, when a coating was
+  gone, the contact's resistance with its worst day and the day it passed the limit, the galvanic
+  voltage between the two metals, and each period's ISA-71.04 class (G1 mild to GX severe).
+
+Silver and copper films indoors follow published measurements of the rates over humidity,
+temperature and gases, and outdoor rates ISO 9223. The film's resistivity, breakdown, wiping and
+creep from pores are assumptions: set them from your own measurements before trusting a resistance
+in ohms. Not modelled: fretting, whiskers, organic films and the arcs of a switching contact.
 
 ## Vibration: resonances of a casing (cfd-solvers-rs 0.19.0)
 

@@ -36,6 +36,14 @@ pub const MAX_OPENINGS: usize = 64;
 /// Wavelengths of a source's spectrum.
 pub const MAX_SPECTRUM: usize = 1_000;
 pub const MAX_SPINNING: usize = 16;
+pub const MAX_SPECTROMETERS: usize = 32;
+/// Steps of a spectrum meter's range.
+pub const MAX_SPECTRUM_BINS: usize = 2_000;
+pub const MAX_CAMERAS: usize = 4;
+/// Pixels of all pictures together: a run keeps them, so a design's file stays small.
+pub const MAX_PIXELS: usize = 1_500_000;
+pub const MAX_CAMERA_SAMPLES: usize = 1_024;
+pub const MAX_LIGHT_RAYS: usize = 4_000_000;
 
 fn lambertian() -> f64 {
     60.0
@@ -55,11 +63,48 @@ fn paths() -> usize {
 fn half() -> f64 {
     0.5
 }
+fn groove_half() -> f64 {
+    0.5
+}
+fn upright() -> [f64; 3] {
+    [0.0, 0.0, 1.0]
+}
+fn visible() -> [f64; 2] {
+    [380.0, 780.0]
+}
+fn spectrum_bins() -> usize {
+    80
+}
+fn view_angle() -> f64 {
+    40.0
+}
+fn picture() -> [usize; 2] {
+    [640, 480]
+}
+fn pixel_samples() -> usize {
+    16
+}
+fn light_rays() -> usize {
+    400_000
+}
+fn fill_light() -> f64 {
+    0.08
+}
 fn is_zero(v: &f64) -> bool {
     *v == 0.0
 }
 fn is_false(v: &bool) -> bool {
     !*v
+}
+
+/// Which way a grating's grooves run.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "shape", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Grooves {
+    /// All one way.
+    Straight { along: [f64; 3] },
+    /// Around an axis, like a disc's tracks.
+    Circular { center_mm: [f64; 3], axis: [f64; 3] },
 }
 
 /// What a body's surface does with light.
@@ -93,6 +138,24 @@ pub enum OpticalSurface {
         #[serde(default, skip_serializing_if = "is_zero")]
         anisotropy: f64,
     },
+    /// Fine grooves that send each colour its own way: a DVD, a CD, a ruled grating.
+    Grating {
+        /// From one groove to the next: DVD 740 nm, CD 1600 nm, Blu-ray 320 nm.
+        period_nm: f64,
+        grooves: Grooves,
+        /// The part of the light that leaves again, 0 to 1.
+        reflectance: f64,
+        /// The grooves' depth times the index of what fills them (a DVD: 190 nm). It shares the
+        /// light over the orders; their directions do not depend on it.
+        depth_nm: f64,
+        /// The groove's width over the period.
+        #[serde(default = "groove_half")]
+        groove_part: f64,
+        /// Light passes it instead of being reflected (a grating film); `depth_nm` is then the
+        /// depth times (index - 1).
+        #[serde(default, skip_serializing_if = "is_false")]
+        transmits: bool,
+    },
 }
 
 impl OpticalSurface {
@@ -120,8 +183,35 @@ impl OpticalSurface {
             Self::Foam { anisotropy, .. } if !(anisotropy.is_finite() && anisotropy.abs() <= 0.99) => {
                 Err(bad(format!("{body}: the mean cosine of a foam's scattering is -0.99 to 0.99")))
             }
+            Self::Grating { period_nm, grooves, reflectance, depth_nm, groove_part, .. } => {
+                if !(period_nm.is_finite() && (50.0..=1e6).contains(period_nm)) {
+                    return Err(bad(format!("{body}: the grooves are 50 nm to 1 mm apart")));
+                }
+                if !fraction(*reflectance) || !(depth_nm.is_finite() && (0.0..=1e6).contains(depth_nm)) {
+                    return Err(bad(format!("{body}: reflectance is 0 to 1 and the grooves are 0 to 1e6 nm deep")));
+                }
+                if !(groove_part.is_finite() && *groove_part > 0.0 && *groove_part < 1.0) {
+                    return Err(bad(format!("{body}: a groove's width over the period is between 0 and 1")));
+                }
+                let placed = match grooves {
+                    Grooves::Straight { along } => direction_ok(along),
+                    Grooves::Circular { center_mm, axis } => point_ok(center_mm) && direction_ok(axis),
+                };
+                if placed { Ok(()) } else { Err(bad(format!("{body}: the grooves need a direction, or a centre and an axis"))) }
+            }
             _ => Ok(()),
         }
+    }
+
+    /// As the companion takes it, in metres.
+    fn case(&self) -> Value {
+        let mut v = json!(self);
+        if let Self::Grating { grooves: Grooves::Circular { center_mm, axis }, .. } = self
+            && let Some(object) = v.as_object_mut()
+        {
+            object.insert("grooves".into(), json!({"shape": "circular", "center_m": m(center_mm), "axis": axis}));
+        }
+        v
     }
 }
 
@@ -215,6 +305,181 @@ pub struct ModelSpinning {
     pub axis: [f64; 3],
 }
 
+/// A spectrum meter: which wavelengths arrive at a point or over an area, and the colour they
+/// make. It blocks nothing.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelSpectrometer {
+    pub name: String,
+    pub center_mm: [f64; 3],
+    /// The way it faces (light arrives against it).
+    pub normal: [f64; 3],
+    /// A point's small round opening. Not with `size_mm`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub radius_mm: Option<f64>,
+    /// An area's width and height.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub size_mm: Option<[f64; 2]>,
+    /// An area's height direction; its width runs along `up × normal`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub up: Option<[f64; 3]>,
+    /// It counts light within this angle of its normal, degrees.
+    #[serde(default = "ninety")]
+    pub half_fov_deg: f64,
+    #[serde(default = "visible")]
+    pub range_nm: [f64; 2],
+    /// Steps of the range.
+    #[serde(default = "spectrum_bins")]
+    pub bins: usize,
+}
+
+impl ModelSpectrometer {
+    /// A point meter 2 mm wide over the visible light.
+    pub fn new(name: String, center_mm: [f64; 3], normal: [f64; 3]) -> Self {
+        Self {
+            name,
+            center_mm,
+            normal,
+            radius_mm: Some(1.0),
+            size_mm: None,
+            up: None,
+            half_fov_deg: ninety(),
+            range_nm: visible(),
+            bins: spectrum_bins(),
+        }
+    }
+
+    /// An area's height direction.
+    pub fn upward(&self) -> [f64; 3] {
+        self.up.unwrap_or_else(|| default_up(self.normal))
+    }
+
+    fn validate(&self) -> Result<()> {
+        let n = &self.name;
+        match (self.radius_mm, self.size_mm) {
+            (Some(r), None) if point_ok(&self.center_mm) && direction_ok(&self.normal) && positive(r, 1e6) => {}
+            (None, Some([w, h])) => plane_ok(n, &self.center_mm, &self.normal, &self.upward(), w.min(1e7), h.min(1e7))?,
+            (Some(_), None) => return Err(bad(format!("{n}: a finite point, a facing direction and a radius above 0 mm"))),
+            _ => return Err(bad(format!("{n}: a point's radius or an area's size, one of them"))),
+        }
+        if !positive(self.half_fov_deg, 90.0) {
+            return Err(bad(format!("{n}: the field of view is 0 to 90 degrees")));
+        }
+        let [low, high] = self.range_nm;
+        let within = |v: f64| v.is_finite() && (200.0..=20_000.0).contains(&v);
+        if !(within(low) && within(high) && low < high) || !(1..=MAX_SPECTRUM_BINS).contains(&self.bins) {
+            return Err(bad(format!("{n}: a range within 200 to 20000 nm in 1 to {MAX_SPECTRUM_BINS} steps")));
+        }
+        Ok(())
+    }
+
+    fn case(&self) -> Value {
+        let mut v = json!({
+            "name": self.name, "center_m": m(&self.center_mm), "normal": self.normal, "up": self.upward(),
+            "half_fov_deg": self.half_fov_deg, "range_nm": self.range_nm, "bins": self.bins,
+        });
+        if let Some(object) = v.as_object_mut() {
+            if let Some(r) = self.radius_mm {
+                object.insert("radius_m".into(), json!(r / 1000.0));
+            }
+            if let Some(size) = self.size_mm {
+                object.insert("area_m".into(), json!(size.map(|s| s / 1000.0)));
+            }
+        }
+        v
+    }
+}
+
+/// A camera: a picture of the lit design, with the light that lenses, prisms and gratings send.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelCamera {
+    pub name: String,
+    pub eye_mm: [f64; 3],
+    /// What it looks at.
+    pub target_mm: [f64; 3],
+    #[serde(default = "upright")]
+    pub up: [f64; 3],
+    /// The picture's full angle from bottom to top, degrees.
+    #[serde(default = "view_angle")]
+    pub angle_deg: f64,
+    /// Width and height.
+    #[serde(default = "picture")]
+    pub pixels: [usize; 2],
+    /// Rays for each pixel: more is less grainy and slower.
+    #[serde(default = "pixel_samples")]
+    pub samples: usize,
+    /// Rays sent from the light sources to light the scene.
+    #[serde(default = "light_rays")]
+    pub light_rays: usize,
+    /// How far around a place its light is gathered: larger is smoother and blurs shadows.
+    /// Absent: a hundredth of the design.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub gather_mm: Option<f64>,
+    /// The luminance shown white, cd/m². Absent: the picture's own bright parts.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub white_level: Option<f64>,
+    /// Light added to show the shapes of dark bodies, over white (0: none).
+    #[serde(default = "fill_light")]
+    pub fill_light: f64,
+}
+
+impl ModelCamera {
+    pub fn new(name: String, eye_mm: [f64; 3], target_mm: [f64; 3]) -> Self {
+        Self {
+            name,
+            eye_mm,
+            target_mm,
+            up: upright(),
+            angle_deg: view_angle(),
+            pixels: picture(),
+            samples: pixel_samples(),
+            light_rays: light_rays(),
+            gather_mm: None,
+            white_level: None,
+            fill_light: fill_light(),
+        }
+    }
+
+    fn validate(&self) -> Result<()> {
+        let n = &self.name;
+        let look = [0, 1, 2].map(|k| self.target_mm[k] - self.eye_mm[k]);
+        if !point_ok(&self.eye_mm) || !point_ok(&self.target_mm) || !direction_ok(&look) {
+            return Err(bad(format!("{n}: a camera needs its place and a point to look at")));
+        }
+        plane_ok(n, &self.eye_mm, &look, &self.up, 1.0, 1.0).map_err(|_| bad(format!("{n}: up must not be along the view")))?;
+        if !(self.angle_deg.is_finite() && (0.1..=170.0).contains(&self.angle_deg)) {
+            return Err(bad(format!("{n}: the picture's angle is 0.1 to 170 degrees")));
+        }
+        if self.pixels.contains(&0) || !(1..=MAX_CAMERA_SAMPLES).contains(&self.samples) || !(1..=MAX_LIGHT_RAYS).contains(&self.light_rays) {
+            return Err(bad(format!("{n}: at least one pixel, 1 to {MAX_CAMERA_SAMPLES} rays for each and 1 to {MAX_LIGHT_RAYS} light rays")));
+        }
+        if self.gather_mm.is_some_and(|v| !positive(v, 1e9)) || self.white_level.is_some_and(|v| !positive(v, 1e30)) {
+            return Err(bad(format!("{n}: the gathering distance and the white level are above 0")));
+        }
+        if !(self.fill_light.is_finite() && (0.0..=1.0).contains(&self.fill_light)) {
+            return Err(bad(format!("{n}: the fill light is 0 to 1")));
+        }
+        Ok(())
+    }
+
+    fn case(&self) -> Value {
+        let mut v = json!({
+            "name": self.name, "eye_m": m(&self.eye_mm), "target_m": m(&self.target_mm), "up": self.up, "angle_deg": self.angle_deg,
+            "pixels": self.pixels, "samples": self.samples, "light_rays": self.light_rays, "fill_light": self.fill_light,
+        });
+        if let Some(object) = v.as_object_mut() {
+            if let Some(g) = self.gather_mm {
+                object.insert("gather_m".into(), json!(g / 1000.0));
+            }
+            if let Some(w) = self.white_level {
+                object.insert("white_level".into(), json!(w));
+            }
+        }
+        v
+    }
+}
+
 fn room_rays() -> usize {
     1_000_000
 }
@@ -302,6 +567,12 @@ pub struct ModelOptics {
     pub receivers: Vec<ModelReceiver>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub detectors: Vec<ModelDetector>,
+    /// Points or areas that tell the arriving light's wavelengths.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spectrometers: Vec<ModelSpectrometer>,
+    /// Pictures of the lit design.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub cameras: Vec<ModelCamera>,
     /// The room's light, followed to the detector planes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub room_light: Option<ModelRoomLight>,
@@ -326,6 +597,8 @@ impl Default for ModelOptics {
             sources: Vec::new(),
             receivers: Vec::new(),
             detectors: Vec::new(),
+            spectrometers: Vec::new(),
+            cameras: Vec::new(),
             room_light: None,
             max_bounces: bounces(),
             path_rays: paths(),
@@ -485,6 +758,28 @@ impl ModelOptics {
         if cells > MAX_DETECTOR_CELLS {
             return Err(bad(format!("{cells} detector cells; at most {MAX_DETECTOR_CELLS}")));
         }
+        if self.spectrometers.len() > MAX_SPECTROMETERS || self.cameras.len() > MAX_CAMERAS {
+            return Err(bad(format!("at most {MAX_SPECTROMETERS} spectrum meters and {MAX_CAMERAS} cameras")));
+        }
+        let mut names = BTreeSet::new();
+        for s in &self.spectrometers {
+            if !name_ok(&s.name) || !names.insert(s.name.as_str()) {
+                return Err(bad("spectrum meters need different names of 1 to 80 characters"));
+            }
+            s.validate()?;
+        }
+        let mut names = BTreeSet::new();
+        let mut pixels = 0usize;
+        for c in &self.cameras {
+            if !name_ok(&c.name) || !names.insert(c.name.as_str()) {
+                return Err(bad("cameras need different names of 1 to 80 characters"));
+            }
+            c.validate()?;
+            pixels = pixels.saturating_add(c.pixels[0].saturating_mul(c.pixels[1]));
+        }
+        if pixels > MAX_PIXELS {
+            return Err(bad(format!("{pixels} pixels in all pictures; at most {MAX_PIXELS}")));
+        }
         if let Some(room) = &self.room_light {
             room.validate(self.detectors.len())?;
         }
@@ -512,6 +807,15 @@ pub fn needs_dispersion(case: &Value) -> bool {
     sources.is_some_and(|s| s.iter().any(|s| s.get("spectrum").and_then(Value::as_array).is_some_and(|l| !l.is_empty())))
         || case.get("default_surface").is_some_and(coloured)
         || case.get("surfaces").and_then(Value::as_object).is_some_and(|s| s.values().any(coloured))
+}
+
+/// Whether an optical case needs the companion's gratings, spectrum meters or cameras
+/// (`optics_colour_v1`).
+pub fn needs_colour(case: &Value) -> bool {
+    let grating = |s: &Value| s.get("kind").and_then(Value::as_str) == Some("grating");
+    ["spectrometers", "cameras"].iter().any(|k| case.get(*k).and_then(Value::as_array).is_some_and(|l| !l.is_empty()))
+        || case.get("default_surface").is_some_and(grating)
+        || case.get("surfaces").and_then(Value::as_object).is_some_and(|s| s.values().any(grating))
 }
 
 /// Whether a study's case is an optical one.
@@ -551,7 +855,7 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
             issues.push(format!("{body} has its own surface but is not one of the study's bodies"));
             continue;
         }
-        surfaces.insert(name, json!(surface));
+        surfaces.insert(name, surface.case());
     }
     let mut test_objects = Vec::new();
     for body in &optics.test_objects {
@@ -647,6 +951,10 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
     if !test_objects.is_empty() && optics.receivers.iter().all(|r| r.paired_source.is_none()) {
         notes.push("test objects only tell which beams they break when receivers are paired with sources".into());
     }
+    let splits = optics.surfaces.values().chain([&optics.default_surface]).any(|s| matches!(s, OpticalSurface::Grating { .. }));
+    if (splits || !optics.spectrometers.is_empty()) && optics.sources.iter().any(|s| s.wavelength_nm.is_none() && s.spectrum.is_empty()) {
+        notes.push("give every light source a wavelength or a spectrum: gratings and spectrum meters go by colour".into());
+    }
     let rays = optics.rays();
     if rays > 0 {
         notes.push(format!(
@@ -660,7 +968,7 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
         object.retain(|k, _| k == "solver");
         object.insert("solver".into(), json!(SOLVER));
         object.insert("bodies".into(), Value::Array(bodies));
-        object.insert("default_surface".into(), json!(optics.default_surface));
+        object.insert("default_surface".into(), optics.default_surface.case());
         object.insert("surfaces".into(), Value::Object(surfaces));
         object.insert("test_objects".into(), json!(test_objects));
         object.insert("sources".into(), Value::Array(sources));
@@ -668,6 +976,13 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
         object.insert("detectors".into(), Value::Array(detectors));
         if let Some(room) = room_light {
             object.insert("room_light".into(), room);
+        }
+        // Left out when empty: an older companion does not know them.
+        if !optics.spectrometers.is_empty() {
+            object.insert("spectrometers".into(), optics.spectrometers.iter().map(ModelSpectrometer::case).collect());
+        }
+        if !optics.cameras.is_empty() {
+            object.insert("cameras".into(), optics.cameras.iter().map(ModelCamera::case).collect());
         }
         object.insert("max_bounces".into(), json!(optics.max_bounces));
         object.insert("path_rays".into(), json!(optics.path_rays));
@@ -747,6 +1062,87 @@ pub struct FarFieldResult {
     pub power_w: f64,
 }
 
+/// What a spectrum meter counted: at each wavelength the light per mm of it, and its colour.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct SpectrumResult {
+    pub name: String,
+    pub area_m2: f64,
+    /// The middle of each step.
+    pub wavelength_nm: Vec<f64>,
+    pub irradiance_w_per_m2_nm: Vec<f64>,
+    /// One standard deviation of each value, from the number of rays.
+    #[serde(default)]
+    pub noise_w_per_m2_nm: Vec<f64>,
+    /// All the light, also outside the range.
+    pub irradiance_w_per_m2: f64,
+    #[serde(default)]
+    pub outside_range_w_per_m2: f64,
+    /// From sources with no wavelength.
+    #[serde(default)]
+    pub without_wavelength_w_per_m2: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub peak_nm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub mean_nm: Option<f64>,
+    /// As the eye weighs the light in the range.
+    pub eye_lux: f64,
+    /// By the sources' own lm per W.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub source_lux: Option<f64>,
+    /// The CIE 1931 colour.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cie_xy: Option<[f64; 2]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub colour_temperature_k: Option<f64>,
+    /// That colour on a screen, 0 to 255.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub srgb: Option<[u8; 3]>,
+}
+
+/// A picture a camera took.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Picture {
+    pub name: String,
+    pub width: usize,
+    pub height: usize,
+    /// The luminance shown white, in `white_unit`.
+    pub white_level: f64,
+    pub white_unit: String,
+    /// Rows from the top, 8-bit red, green and blue, as base64.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub rgb_base64: String,
+}
+
+impl Picture {
+    /// Its pixels' red, green and blue from the top row on.
+    pub fn rgb(&self) -> Option<Vec<u8>> {
+        let digit = |c: u8| match c {
+            b'A'..=b'Z' => Some(c - b'A'),
+            b'a'..=b'z' => Some(c - b'a' + 26),
+            b'0'..=b'9' => Some(c - b'0' + 52),
+            b'+' => Some(62),
+            b'/' => Some(63),
+            _ => None,
+        };
+        let mut out = Vec::with_capacity(self.rgb_base64.len() / 4 * 3);
+        for group in self.rgb_base64.trim_end_matches('=').as_bytes().chunks(4) {
+            let bits = group.iter().try_fold(0u32, |n, c| Some(n << 6 | u32::from(digit(*c)?)))? << (6 * (4 - group.len()));
+            let [_, bytes @ ..] = bits.to_be_bytes();
+            out.extend(bytes.iter().take(group.len().saturating_sub(1)));
+        }
+        (Some(out.len()) == self.width.checked_mul(self.height).and_then(|n| n.checked_mul(3))).then_some(out)
+    }
+}
+
+/// Read a run's `optics_render.json`.
+pub fn read_pictures(text: &str) -> Result<Vec<Picture>> {
+    let pictures: Vec<Picture> = serde_json::from_str(text).map_err(|e| bad(format!("the run's pictures: {e}")))?;
+    if pictures.iter().any(|p| p.width.saturating_mul(p.height) > MAX_PIXELS || p.rgb().is_none()) {
+        return Err(bad("a picture's pixels do not fill it"));
+    }
+    Ok(pictures)
+}
+
 /// The room's light at one detector plane.
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct RoomLightDetector {
@@ -796,6 +1192,9 @@ pub struct OpticsResult {
     /// Receivers whose beam a test object breaks.
     pub blocked: Vec<String>,
     pub detectors: Vec<DetectorResult>,
+    /// What each spectrum meter counted.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub spectrometers: Vec<SpectrumResult>,
     pub far_field: FarFieldResult,
     /// The room's light that leaked to the detector planes.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -871,6 +1270,10 @@ pub fn read_report(text: &str) -> Result<OpticsResult> {
     }
     let absorbed_w: BTreeMap<String, f64> = serde_json::from_value(report.get("absorbed_w").cloned().unwrap_or(json!({})))
         .map_err(|e| bad(format!("the optical report's absorbed power: {e}")))?;
+    let spectrometers: Vec<SpectrumResult> = rows(&report, "spectrometers")?;
+    if spectrometers.iter().any(|s| s.wavelength_nm.len() != s.irradiance_w_per_m2_nm.len()) {
+        return Err(bad("the optical report's spectra have wavelengths and values of different lengths"));
+    }
     let strings = |key: &str| -> Vec<String> {
         report.get(key).and_then(Value::as_array).into_iter().flatten().filter_map(Value::as_str).map(str::to_owned).collect()
     };
@@ -882,6 +1285,7 @@ pub fn read_report(text: &str) -> Result<OpticsResult> {
         receivers,
         blocked: strings("blocked"),
         detectors,
+        spectrometers,
         far_field,
         room_light: serde_json::from_value(report.get("room_light").cloned().unwrap_or(Value::Null))
             .map_err(|e| bad(format!("the optical report's room light: {e}")))?,
@@ -1169,5 +1573,65 @@ mod tests {
         let paths = read_paths(&paths.to_string()).unwrap();
         assert_eq!(paths.len(), 1);
         assert_eq!(paths[0].points_mm[1], [1000.0, 0.0, 0.0]);
+    }
+
+    #[test]
+    fn a_disc_its_meters_and_a_camera_reach_the_companion_in_metres() {
+        let mut o = light();
+        assert!(!needs_colour(&build(&base(), &link(o.clone()), &cube()).unwrap().case));
+        o.default_surface = OpticalSurface::Grating {
+            period_nm: 740.0,
+            grooves: Grooves::Circular { center_mm: [50.0, 50.0, 100.0], axis: [0.0, 0.0, 1.0] },
+            reflectance: 0.8,
+            depth_nm: 190.0,
+            groove_part: 0.4,
+            transmits: false,
+        };
+        o.spectrometers.push(ModelSpectrometer::new("point".into(), [0.0, 0.0, 300.0], [0.0, 0.0, -1.0]));
+        let area =
+            ModelSpectrometer { radius_mm: None, size_mm: Some([20.0, 10.0]), ..ModelSpectrometer::new("area".into(), [0.0; 3], [1.0, 0.0, 0.0]) };
+        o.spectrometers.push(area);
+        o.cameras.push(ModelCamera::new("eye".into(), [300.0, 0.0, 200.0], [50.0, 50.0, 50.0]));
+        let case = build(&base(), &link(o.clone()), &cube()).unwrap().case;
+        assert_eq!(case["default_surface"]["grooves"], json!({"shape": "circular", "center_m": [0.05, 0.05, 0.1], "axis": [0.0, 0.0, 1.0]}));
+        assert_eq!((&case["spectrometers"][0]["radius_m"], &case["spectrometers"][1]["area_m"]), (&json!(0.001), &json!([0.02, 0.01])));
+        assert_eq!(case["cameras"][0]["eye_m"], json!([0.3, 0.0, 0.2]));
+        assert!(needs_colour(&case) && crate::airflow::requirements(&case).contains(&crate::airflow::OPTICS_COLOUR));
+        for edit in [
+            (|o: &mut ModelOptics| o.spectrometers[0].size_mm = Some([1.0, 1.0])) as fn(&mut ModelOptics),
+            |o| o.spectrometers[0].radius_mm = None,
+            |o| o.spectrometers[1].name = "point".into(),
+            |o| o.spectrometers[0].range_nm = [700.0, 400.0],
+            |o| o.cameras[0].target_mm = o.cameras[0].eye_mm,
+            |o| o.cameras[0].up = [-250.0, 50.0, -150.0],
+            |o| o.cameras[0].pixels = [usize::MAX, 2],
+            |o| {
+                o.default_surface = OpticalSurface::Grating {
+                    period_nm: 1.0,
+                    grooves: Grooves::Straight { along: [1.0, 0.0, 0.0] },
+                    reflectance: 1.0,
+                    depth_nm: 0.0,
+                    groove_part: 0.5,
+                    transmits: false,
+                }
+            },
+        ] {
+            let mut o = o.clone();
+            edit(&mut o);
+            assert!(o.validate().is_err());
+        }
+    }
+
+    #[test]
+    fn a_picture_reads_back_as_its_pixels() {
+        let picture = |rgb: &str| {
+            json!([{"name": "eye", "file": "render_1.png", "width": 2, "height": 1, "white_level": 5.0, "white_unit": "cd/m2", "photons": 9, "rgb_base64": rgb}]).to_string()
+        };
+        // 1, 2, 3, 253, 254, 255.
+        assert_eq!(read_pictures(&picture("AQID/f7/")).unwrap()[0].rgb().unwrap(), [1, 2, 3, 253, 254, 255]);
+        for wrong in ["AQID", "AQID/f7/AQ==", "AQID/f7!", ""] {
+            assert!(read_pictures(&picture(wrong)).is_err(), "{wrong}");
+        }
+        assert_eq!(Picture { width: 1, height: 1, rgb_base64: "AQID".into(), ..Default::default() }.rgb().unwrap(), [1, 2, 3]);
     }
 }

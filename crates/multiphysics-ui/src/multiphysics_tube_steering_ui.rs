@@ -8,35 +8,13 @@ use solidcraft_engine::multiphysics::Study;
 use solidcraft_engine::multiphysics::tube_steering::{Coil, Setup, SteeringResult, Window, is_tube_steering};
 use solidcraft_theme::Tokens;
 
+use super::form::{Field, Form, Kind, Places, field, put, under};
 use super::{State, command, tr};
 use crate::SolveApp;
 
-/// What a field holds.
-#[derive(Clone, Copy, PartialEq)]
-enum Kind {
-    Number,
-    /// May be left empty.
-    Optional,
-    /// Numbers separated by commas.
-    List,
-}
-
-/// A field of the form: its label, its place in the setup's JSON and how many of its units make
-/// one of the setup's.
-struct Field {
-    label: &'static str,
-    at: &'static str,
-    unit: f64,
-    kind: Kind,
-}
-
-const fn field(label: &'static str, at: &'static str, unit: f64, kind: Kind) -> Field {
-    Field { label, at, unit, kind }
-}
-
 const MM: f64 = 1000.0;
 
-const TUBE: [Field; 7] = [
+const TUBE: &[Field] = &[
     field("multiphysics.xray_kvp", "/tube/tube_kvp", 1.0, Kind::Number),
     field("multiphysics.tube_ma", "/tube/tube_ma", 1.0, Kind::Optional),
     field("multiphysics.tube_cathode", "/tube/cathode_m", MM, Kind::List),
@@ -46,7 +24,7 @@ const TUBE: [Field; 7] = [
     field("multiphysics.tube_spot", "/tube/focal_spot_m", MM, Kind::List),
 ];
 /// Within one coil.
-const COIL: [Field; 12] = [
+const COIL: &[Field] = &[
     field("multiphysics.tube_coil_center", "/center_m", MM, Kind::List),
     field("multiphysics.tube_coil_axis", "/axis", 1.0, Kind::List),
     field("multiphysics.tube_turns", "/turns", 1.0, Kind::Number),
@@ -60,13 +38,13 @@ const COIL: [Field; 12] = [
     field("multiphysics.tube_core_permeability", "/core/relative_permeability", 1.0, Kind::Optional),
     field("multiphysics.tube_core_saturation", "/core/saturation_t", 1.0, Kind::Optional),
 ];
-const SWEEP: [Field; 4] = [
+const SWEEP: &[Field] = &[
     field("multiphysics.tube_sweep_from", "/sweep/from", 1.0, Kind::Optional),
     field("multiphysics.tube_sweep_to", "/sweep/to", 1.0, Kind::Optional),
-    field("multiphysics.tube_sweep_steps", "/sweep/steps", 1.0, Kind::Optional),
+    field("multiphysics.tube_sweep_steps", "/sweep/steps", 1.0, Kind::Count),
     field("multiphysics.tube_switch", "/switch_ms", 1.0, Kind::Optional),
 ];
-const XRAYS: [Field; 6] = [
+const XRAYS: &[Field] = &[
     field("multiphysics.tube_opening_center", "/aperture/center_m", MM, Kind::List),
     field("multiphysics.tube_opening_width", "/aperture/width_m", MM, Kind::Optional),
     field("multiphysics.tube_opening_height", "/aperture/height_m", MM, Kind::Optional),
@@ -74,12 +52,6 @@ const XRAYS: [Field; 6] = [
     field("multiphysics.tube_detector_width", "/detector/width_m", MM, Kind::Optional),
     field("multiphysics.tube_detector_height", "/detector/height_m", MM, Kind::Optional),
 ];
-
-/// The setup as typed: each field's place in the JSON and its text.
-#[derive(Clone, Default, PartialEq)]
-struct Form {
-    texts: Vec<(String, String)>,
-}
 
 #[derive(Default)]
 pub(super) struct TubeSteeringUi {
@@ -97,74 +69,22 @@ pub(super) fn is_tube(study: &Study) -> bool {
     is_tube_steering(&study.case)
 }
 
-/// A number as a person writes it, without the last digits a unit's change leaves.
-fn text_of(v: f64) -> String {
-    ((v * 1e6).round() / 1e6).to_string()
+fn places(coils: usize) -> Places {
+    let mut out: Places = [TUBE, SWEEP, XRAYS].into_iter().flat_map(|fields| under("", fields)).collect();
+    out.extend((0..coils).flat_map(|i| under(&format!("/coils/{i}"), COIL)));
+    out
 }
 
-fn all_fields(coils: usize) -> impl Iterator<Item = (String, &'static Field)> {
-    let shared = TUBE.iter().chain(&SWEEP).chain(&XRAYS).map(|f| (f.at.to_string(), f));
-    shared.chain((0..coils).flat_map(|i| COIL.iter().map(move |f| (format!("/coils/{i}{}", f.at), f))))
+fn form_of(setup: &Setup) -> Form {
+    Form::of(&serde_json::to_value(setup).unwrap_or_default(), &places(setup.coils.len()))
 }
 
-/// Puts a value at a path of object keys and list numbers, making the objects on the way.
-fn put(root: &mut Value, at: &str, value: Value) {
-    let mut here = root;
-    for key in at.split('/').skip(1) {
-        if here.is_null() {
-            *here = json!({});
-        }
-        here = match here {
-            Value::Array(list) => match key.parse::<usize>().ok().and_then(|i| list.get_mut(i)) {
-                Some(next) => next,
-                None => return,
-            },
-            Value::Object(object) => object.entry(key).or_insert(Value::Null),
-            _ => return,
-        };
-    }
-    *here = value;
-}
-
-impl Form {
-    fn of(setup: &Setup) -> Self {
-        let json = serde_json::to_value(setup).unwrap_or_default();
-        let texts = all_fields(setup.coils.len())
-            .map(|(at, f)| {
-                let text = match json.pointer(&at) {
-                    Some(Value::Array(list)) => list.iter().filter_map(Value::as_f64).map(|v| text_of(v * f.unit)).collect::<Vec<_>>().join(", "),
-                    Some(v) => v.as_f64().map_or_else(String::new, |v| text_of(v * f.unit)),
-                    None => String::new(),
-                };
-                (at, text)
-            })
-            .collect();
-        Self { texts }
-    }
-
-    /// The study's setup with what was changed in the form; parts the form does not show stay.
-    fn onto(&self, setup: &Setup) -> Result<Setup, String> {
-        let before = Form::of(setup);
-        let mut json = serde_json::to_value(setup).map_err(|e| e.to_string())?;
-        for ((at, f), ((_, text), (_, old))) in all_fields(setup.coils.len()).zip(self.texts.iter().zip(&before.texts)) {
-            let text = text.trim();
-            if text == old.trim() {
-                continue;
-            }
-            let wrong = || solidcraft_ui_text::format("multiphysics.xray_bad_number", &[("field", tr(f.label)), ("value", text)]);
-            let number = |t: &str| t.trim().parse::<f64>().ok().filter(|v| v.is_finite()).map(|v| v / f.unit).ok_or_else(wrong);
-            let value = match f.kind {
-                Kind::Number => json!(number(text)?),
-                _ if text.is_empty() => Value::Null,
-                Kind::Optional if at.ends_with("/steps") => json!(text.parse::<usize>().map_err(|_| wrong())?),
-                Kind::Optional => json!(number(text)?),
-                Kind::List => json!(text.split(',').map(number).collect::<Result<Vec<_>, _>>()?),
-            };
-            put(&mut json, &at, value);
-        }
-        complete(&mut json, setup);
-        serde_json::from_value(json).map_err(|e| e.to_string())
-    }
+/// The study's setup with what was changed in the form.
+fn typed(setup: &Setup, form: &Form) -> Result<Setup, String> {
+    let mut json = serde_json::to_value(setup).map_err(|e| e.to_string())?;
+    form.onto(&mut json, &places(setup.coils.len()))?;
+    complete(&mut json, setup);
+    serde_json::from_value(json).map_err(|e| e.to_string())
 }
 
 /// Leaves out the parts whose first field was emptied, and gives new ones what the form does not ask.
@@ -247,24 +167,14 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
     };
     let own = &mut state.tube_steering_ui;
     if !matches!(&own.form, Some((id, revision, _)) if *id == study.id && *revision == study.revision) {
-        own.form = Some((study.id.clone(), study.revision, Form::of(&setup)));
+        own.form = Some((study.id.clone(), study.revision, form_of(&setup)));
     }
     own.coil = own.coil.min(setup.coils.len().saturating_sub(1));
     let shown_coil = own.coil;
     let Some((_, _, form)) = &mut own.form else { return };
-    let show = |ui: &mut egui::Ui, form: &mut Form, prefix: &str, fields: &[Field]| {
-        for f in fields {
-            let at = format!("{prefix}{}", f.at);
-            let Some((_, text)) = form.texts.iter_mut().find(|(place, _)| *place == at) else { continue };
-            crate::ui_kit::row(ui, tr(f.label), |ui| {
-                let width = if f.kind == Kind::List { 140.0 } else { 64.0 };
-                let response = ui.add(egui::TextEdit::singleline(text).desired_width(width));
-                crate::scenario::publish_target(&format!("multiphysics:tube_field:{at}"), response.rect);
-            });
-        }
-    };
+    let show = |ui: &mut egui::Ui, form: &mut Form, prefix: &str, fields: &'static [Field]| form.show(ui, "tube_field", &under(prefix, fields));
     ui.strong(tr("multiphysics.tube_tube"));
-    show(ui, form, "", &TUBE);
+    show(ui, form, "", TUBE);
     ui.separator();
     ui.strong(tr("multiphysics.tube_coils"));
     let (mut pick, mut add, mut remove) = (shown_coil, false, false);
@@ -279,21 +189,21 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
         }
         add = super::button(ui, "multiphysics.tube_add_coil", "multiphysics:tube_add_coil", true).clicked();
     });
-    show(ui, form, &format!("/coils/{shown_coil}"), &COIL);
+    show(ui, form, &format!("/coils/{shown_coil}"), COIL);
     ui.label(RichText::new(tr("multiphysics.tube_coil_hint")).small().color(t.text_dim));
     ui.separator();
     ui.strong(tr("multiphysics.tube_sweep"));
-    show(ui, form, "", &SWEEP);
+    show(ui, form, "", SWEEP);
     ui.label(RichText::new(tr("multiphysics.tube_sweep_hint")).small().color(t.text_dim));
     ui.separator();
     ui.strong(tr("multiphysics.tube_xrays"));
-    show(ui, form, "", &XRAYS);
+    show(ui, form, "", XRAYS);
     ui.label(RichText::new(tr("multiphysics.tube_xrays_hint")).small().color(t.text_dim));
     let form = form.clone();
     state.tube_steering_ui.coil = pick;
-    let changed = form != Form::of(&setup);
+    let changed = form != form_of(&setup);
     if super::button(ui, "multiphysics.model_apply", "multiphysics:tube_apply", changed).clicked() {
-        match form.onto(&setup) {
+        match typed(&setup, &form) {
             Ok(new) => {
                 let mut params = base(study);
                 params["setup"] = json!(new);
@@ -451,38 +361,38 @@ mod tests {
         Setup::of(&templates.into_iter().find(|t| t.id == "xray-tube-steering").unwrap().case).unwrap()
     }
 
-    fn typed(form: &mut Form, at: &str, text: &str) {
-        form.texts.iter_mut().find(|(place, _)| place == at).unwrap().1 = text.into();
+    fn write(form: &mut Form, at: &str, text: &str) {
+        *form.text_mut(at).unwrap() = text.into();
     }
 
     #[test]
     fn the_form_changes_what_was_typed_and_keeps_the_rest() {
         let before = setup();
-        let mut form = Form::of(&before);
-        assert_eq!(form.onto(&before).unwrap(), before);
-        typed(&mut form, "/tube/tube_kvp", "140");
-        typed(&mut form, "/coils/0/center_m", "0, -70, 30");
-        typed(&mut form, "/coils/0/core/radius_m", "");
-        typed(&mut form, "/detector/center_m", "");
-        typed(&mut form, "/sweep/steps", "5");
-        let after = form.onto(&before).unwrap();
+        let mut form = form_of(&before);
+        assert_eq!(typed(&before, &form).unwrap(), before);
+        write(&mut form, "/tube/tube_kvp", "140");
+        write(&mut form, "/coils/0/center_m", "0, -70, 30");
+        write(&mut form, "/coils/0/core/radius_m", "");
+        write(&mut form, "/detector/center_m", "");
+        write(&mut form, "/sweep/steps", "5");
+        let after = typed(&before, &form).unwrap();
         assert_eq!((after.tube.tube_kvp, after.coils[0].center_m), (140.0, [0.0, -0.07, 0.03]));
         assert!(after.coils[0].core.is_none() && after.detector.is_none() && after.case().is_ok());
         assert_eq!((after.sweep.unwrap().steps, &after.aperture), (5, &before.aperture));
-        typed(&mut form, "/coils/0/turns", "many");
-        assert!(form.onto(&before).is_err());
+        write(&mut form, "/coils/0/turns", "many");
+        assert!(typed(&before, &form).is_err());
     }
 
     #[test]
     fn parts_the_study_did_not_have_are_filled_in() {
         let mut before = setup();
         (before.detector, before.sweep, before.coils[0].core) = (None, None, None);
-        let mut form = Form::of(&before);
-        typed(&mut form, "/detector/center_m", "0, 500, 0");
-        typed(&mut form, "/sweep/from", "-1");
-        typed(&mut form, "/sweep/to", "1");
-        typed(&mut form, "/coils/0/core/radius_m", "5");
-        let after = form.onto(&before).unwrap();
+        let mut form = form_of(&before);
+        write(&mut form, "/detector/center_m", "0, 500, 0");
+        write(&mut form, "/sweep/from", "-1");
+        write(&mut form, "/sweep/to", "1");
+        write(&mut form, "/coils/0/core/radius_m", "5");
+        let after = typed(&before, &form).unwrap();
         assert!(after.case().is_ok(), "{after:?}");
         let Window { normal, width_m, .. } = after.detector.unwrap();
         assert!(normal[1] < 0.0 && width_m > 0.0);

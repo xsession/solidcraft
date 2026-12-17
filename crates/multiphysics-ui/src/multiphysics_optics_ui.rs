@@ -9,24 +9,35 @@
 use egui::{Color32, RichText, Stroke};
 use serde_json::{Value, json};
 use solidcraft_engine::multiphysics::Study;
-use solidcraft_engine::multiphysics::optics::{DetectorMap, ModelOptics, ModelSpinning, OpticalSurface, OpticsResult, RayPath, room_light_map};
+use solidcraft_engine::multiphysics::optics::{
+    DetectorMap, Grooves, ModelOptics, ModelSpinning, OpticalSurface, OpticsResult, Picture, RayPath, room_light_map,
+};
 use solidcraft_engine::multiphysics::results::ColorMap;
 use solidcraft_theme::Tokens;
 
-use super::{State, command, tr};
+use super::{State, command, optics_colour_ui, tr};
 use crate::SolveApp;
 
 /// What a new item is.
-const KINDS: [&str; 4] =
-    ["multiphysics.light_kind_source", "multiphysics.light_kind_receiver", "multiphysics.light_kind_detector", "multiphysics.light_kind_opening"];
-const KIND_OPENING: usize = 3;
+const KINDS: [&str; 6] = [
+    "multiphysics.light_kind_source",
+    "multiphysics.light_kind_receiver",
+    "multiphysics.light_kind_detector",
+    "multiphysics.light_kind_spectrometer",
+    "multiphysics.light_kind_camera",
+    "multiphysics.light_kind_opening",
+];
+const KIND_SPECTROMETER: usize = 3;
+const KIND_CAMERA: usize = 4;
+const KIND_OPENING: usize = 5;
 /// Surface kinds, as `OpticalSurface` names them.
-const SURFACES: [(&str, &str); 5] = [
+const SURFACES: [(&str, &str); 6] = [
     ("absorb", "multiphysics.light_surface_absorb"),
     ("mirror", "multiphysics.light_surface_mirror"),
     ("diffuse", "multiphysics.light_surface_diffuse"),
     ("refract", "multiphysics.light_surface_refract"),
     ("foam", "multiphysics.light_surface_foam"),
+    ("grating", "multiphysics.light_surface_grating"),
 ];
 
 /// What the optical panels remember between frames.
@@ -54,6 +65,14 @@ pub(super) struct OpticsUi {
     surface_value: String,
     /// Beside `surface_value`: a foam's absorption per metre, or a clear body's Abbe number.
     surface_second: String,
+    /// A grating's grooves run around an axis, like a disc's tracks.
+    round: bool,
+    /// A spectrum meter's range, nm, and a camera's picture: its angle and size.
+    range: String,
+    angle: String,
+    pixels: String,
+    /// The pictures on the graphics card, for the run they came from.
+    pub(super) textures: Option<(String, Vec<(String, egui::TextureHandle)>)>,
     /// A source's wavelength, nm.
     wavelength: String,
     /// The room's illuminance as typed, for the study it was typed for.
@@ -91,6 +110,11 @@ impl Default for OpticsUi {
             surface: 0,
             surface_value: String::new(),
             surface_second: String::new(),
+            round: true,
+            range: String::new(),
+            angle: String::new(),
+            pixels: String::new(),
+            textures: None,
             wavelength: String::new(),
             room_lux: None,
             tests: None,
@@ -103,11 +127,13 @@ impl Default for OpticsUi {
     }
 }
 
+/// Shared, so a frame does not copy the maps and the pictures.
 #[derive(Clone)]
 struct Read {
-    result: OpticsResult,
-    maps: Vec<DetectorMap>,
-    rays: Vec<RayPath>,
+    result: std::rc::Rc<OpticsResult>,
+    maps: std::rc::Rc<Vec<DetectorMap>>,
+    rays: std::rc::Rc<Vec<RayPath>>,
+    pictures: std::rc::Rc<Vec<Picture>>,
 }
 
 /// The study's light setup, when it is an optical study of the model.
@@ -115,7 +141,7 @@ pub(super) fn optics(study: &Study) -> Option<&ModelOptics> {
     study.model.as_ref().and_then(|link| link.optics.as_ref())
 }
 
-fn base(study: &Study) -> Value {
+pub(super) fn base(study: &Study) -> Value {
     json!({"id": study.id, "expected_revision": study.revision})
 }
 
@@ -126,6 +152,15 @@ fn number(text: &str) -> Option<f64> {
 fn triple(text: &[String; 3]) -> Option<[f64; 3]> {
     match text.iter().map(|v| number(v)).collect::<Option<Vec<_>>>().as_deref() {
         Some([x, y, z]) => Some([*x, *y, *z]),
+        _ => None,
+    }
+}
+
+/// Two numbers with a comma, a space or a × between.
+fn pair(text: &str) -> Option<[f64; 2]> {
+    let mut numbers = text.split([',', ' ', '×', 'x']).filter(|v| !v.trim().is_empty()).map(number);
+    match (numbers.next(), numbers.next(), numbers.next()) {
+        (Some(Some(a)), Some(Some(b)), None) => Some([a, b]),
         _ => None,
     }
 }
@@ -150,16 +185,37 @@ fn surface_label(surface: &OpticalSurface) -> String {
         OpticalSurface::Foam { scattering_per_m, absorption_per_m, .. } => {
             format!("{} {scattering_per_m} / {absorption_per_m} 1/m", tr("multiphysics.light_surface_foam"))
         }
+        OpticalSurface::Grating { period_nm, grooves, .. } => {
+            let shape = match grooves {
+                Grooves::Circular { .. } => "○",
+                Grooves::Straight { .. } => "∥",
+            };
+            format!("{} {shape} {period_nm} nm", tr("multiphysics.light_surface_grating"))
+        }
     }
 }
 
-/// The surface the kind and value fields describe.
-fn typed_surface(kind: usize, value: &str, second: &str) -> Value {
+/// Which way a grating's grooves run, as typed: around a point and direction, or along the direction.
+fn typed_grooves(round: bool, point: Option<[f64; 3]>, direction: Option<[f64; 3]>) -> Option<Value> {
+    let direction = direction?;
+    if round {
+        Some(json!({"shape": "circular", "center_mm": point?, "axis": direction}))
+    } else {
+        Some(json!({"shape": "straight", "along": direction}))
+    }
+}
+
+/// The surface the kind and value fields describe; a grating without its grooves' place is refused
+/// by the command.
+fn typed_surface(kind: usize, value: &str, second: &str, grooves: Option<Value>) -> Value {
     match SURFACES[kind.min(SURFACES.len() - 1)].0 {
         "mirror" => json!({"kind": "mirror", "reflectance": number(value).unwrap_or(0.9)}),
         "diffuse" => json!({"kind": "diffuse", "reflectance": number(value).unwrap_or(0.8)}),
         "refract" => json!({"kind": "refract", "index": number(value).unwrap_or(1.49), "abbe_number": number(second)}),
         "foam" => json!({"kind": "foam", "scattering_per_m": number(value).unwrap_or(800.0), "absorption_per_m": number(second).unwrap_or(50.0)}),
+        // A DVD's tracks, 190 nm deep to the light.
+        "grating" => json!({"kind": "grating", "period_nm": number(value).unwrap_or(740.0), "depth_nm": number(second).unwrap_or(190.0),
+                            "reflectance": 0.8, "grooves": grooves}),
         _ => json!({"kind": "absorb"}),
     }
 }
@@ -209,6 +265,7 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
             "mirror" => "0.9",
             "diffuse" => "0.8",
             "foam" => "800",
+            "grating" => "740",
             _ => "",
         };
         if !hint.is_empty() {
@@ -222,23 +279,34 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
                 ui.label(tr("multiphysics.light_abbe"));
                 ui.add(egui::TextEdit::singleline(&mut ui_state.surface_second).desired_width(56.0));
             }
+            "grating" => {
+                ui.label(tr("multiphysics.light_groove_depth"));
+                ui.add(egui::TextEdit::singleline(&mut ui_state.surface_second).hint_text("190").desired_width(56.0));
+            }
             _ => {}
         }
     });
     if SURFACES[ui_state.surface.min(SURFACES.len() - 1)].0 == "foam" {
         ui.label(RichText::new(tr("multiphysics.light_foam_hint")).small().color(t.text_dim));
     }
+    let grating = SURFACES[ui_state.surface.min(SURFACES.len() - 1)].0 == "grating";
+    let grooves = typed_grooves(ui_state.round, triple(&ui_state.xyz), triple(&ui_state.direction));
+    if grating {
+        crate::ui_kit::checkbox(ui, tr("multiphysics.light_grooves_round"), &mut ui_state.round);
+        ui.label(RichText::new(tr("multiphysics.light_grating_hint")).small().color(t.text_dim));
+    }
+    let placed = !grating || grooves.is_some();
     ui.label(RichText::new(tr("multiphysics.light_surface_hint")).small().color(t.text_dim));
     ui.horizontal(|ui| {
         let body = ui_state.body.trim().to_string();
-        let surface = typed_surface(ui_state.surface, &ui_state.surface_value, &ui_state.surface_second);
-        if super::button(ui, "multiphysics.light_set_surface", "multiphysics:light_set_surface", !body.is_empty()).clicked() {
+        let surface = typed_surface(ui_state.surface, &ui_state.surface_value, &ui_state.surface_second, grooves);
+        if super::button(ui, "multiphysics.light_set_surface", "multiphysics:light_set_surface", !body.is_empty() && placed).clicked() {
             let mut params = base(study);
             params["body"] = json!(body);
             params["surface"] = surface.clone();
             action = Some(("multiphysics.optics.surface", params));
         }
-        if super::button(ui, "multiphysics.light_set_default", "multiphysics:light_set_default", true).clicked() {
+        if super::button(ui, "multiphysics.light_set_default", "multiphysics:light_set_default", placed).clicked() {
             let mut params = base(study);
             params["default_surface"] = surface;
             action = Some(("multiphysics.optics.set", params));
@@ -297,6 +365,26 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
             }
         });
     }
+    for s in &light.spectrometers {
+        ui.horizontal(|ui| {
+            let size = match s.size_mm {
+                Some([w, h]) => format!("{w} × {h} mm"),
+                None => format!("⌀{} mm", 2.0 * s.radius_mm.unwrap_or_default()),
+            };
+            ui.label(format!("{} · {} · {size}", s.name, tr("multiphysics.light_kind_spectrometer")));
+            if crate::ui_kit::button(ui, tr("multiphysics.sound_remove"), crate::ui_kit::Button::Small).clicked() {
+                remove = Some(("multiphysics.optics.spectrometer", s.name.clone()));
+            }
+        });
+    }
+    for c in &light.cameras {
+        ui.horizontal(|ui| {
+            ui.label(format!("{} · {} · {} × {}", c.name, tr("multiphysics.light_kind_camera"), c.pixels[0], c.pixels[1]));
+            if crate::ui_kit::button(ui, tr("multiphysics.sound_remove"), crate::ui_kit::Button::Small).clicked() {
+                remove = Some(("multiphysics.optics.camera", c.name.clone()));
+            }
+        });
+    }
     if let Some(room) = &light.room_light {
         ui.strong(tr("multiphysics.light_openings"));
         for o in &room.openings {
@@ -313,6 +401,9 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
         params["name"] = json!(name);
         params["remove"] = json!(true);
         action = Some((id, params));
+    }
+    if super::button(ui, "multiphysics.light_camera_here", "multiphysics:light_camera_here", true).clicked() {
+        action = Some(("multiphysics.optics.camera", optics_colour_ui::camera_of_view(app, study, &light)));
     }
     if let Some((id, params)) = action {
         command(app, state, id, params);
@@ -374,6 +465,25 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
             });
             crate::ui_kit::row(ui, tr("multiphysics.light_paired"), |ui| small(ui, &mut ui_state.paired, ""));
         }
+        KIND_CAMERA => {
+            crate::ui_kit::row(ui, tr("multiphysics.light_camera_angle"), |ui| small(ui, &mut ui_state.angle, "40"));
+            crate::ui_kit::row(ui, tr("multiphysics.light_camera_pixels"), |ui| {
+                ui.add(egui::TextEdit::singleline(&mut ui_state.pixels).hint_text("640, 480").desired_width(80.0));
+            });
+        }
+        KIND_SPECTROMETER => {
+            crate::ui_kit::row(ui, tr("multiphysics.light_radius"), |ui| small(ui, &mut ui_state.radius, "1"));
+            crate::ui_kit::row(ui, tr("multiphysics.light_size"), |ui| {
+                small(ui, &mut ui_state.width, "");
+                ui.label("×");
+                small(ui, &mut ui_state.height, "");
+                ui.label("mm");
+            });
+            crate::ui_kit::row(ui, tr("multiphysics.light_range"), |ui| {
+                ui.add(egui::TextEdit::singleline(&mut ui_state.range).hint_text("380, 780").desired_width(80.0));
+            });
+            ui.label(RichText::new(tr("multiphysics.light_spectrometer_hint")).small().color(t.text_dim));
+        }
         _ => {
             crate::ui_kit::row(ui, tr("multiphysics.light_size"), |ui| {
                 small(ui, &mut ui_state.width, "100");
@@ -423,6 +533,30 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
                 params["paired_source"] = json!(ui_state.paired.trim());
             }
             "multiphysics.optics.receiver"
+        }
+        KIND_SPECTROMETER => {
+            params["center_mm"] = json!(point);
+            params["normal"] = json!(direction);
+            match (number(&ui_state.width), number(&ui_state.height)) {
+                (Some(w), Some(h)) => params["size_mm"] = json!([w, h]),
+                _ => set(&mut params, "radius_mm", &ui_state.radius),
+            }
+            if let Some(range) = pair(&ui_state.range) {
+                params["range_nm"] = json!(range);
+            }
+            "multiphysics.optics.spectrometer"
+        }
+        KIND_CAMERA => {
+            params["eye_mm"] = json!(point);
+            let look = unit(direction);
+            params["target_mm"] = json!([0, 1, 2].map(|k| point[k] + 100.0 * look[k]));
+            // Looking straight up or down, the picture's top is the design's y.
+            params["up"] = json!(solidcraft_engine::multiphysics::optics::default_up(look));
+            set(&mut params, "angle_deg", &ui_state.angle);
+            if let Some([w, h]) = pair(&ui_state.pixels).filter(|p| p.iter().all(|v| *v >= 1.0)) {
+                params["pixels"] = json!([w.round() as u64, h.round() as u64]);
+            }
+            "multiphysics.optics.camera"
         }
         _ => {
             params["center_mm"] = json!(point);
@@ -510,14 +644,17 @@ fn result<'a>(app: &mut SolveApp, state: &'a mut State, study: &Study) -> Option
     let run = study.runs.last()?.id.clone();
     let fresh = !matches!(&state.optics_ui.result, Some((id, r, _)) if *id == study.id && *r == run);
     if fresh {
-        let reply = app.run("multiphysics.optics.result", json!({"id": study.id, "run_id": run, "maps": true, "rays": true})).and_then(|reply| {
-            let parse = |key: &str| reply.get(key).cloned().unwrap_or(Value::Array(vec![]));
-            Ok(Read {
-                result: serde_json::from_value(reply["result"].clone()).map_err(|e| e.to_string())?,
-                maps: serde_json::from_value(parse("maps")).map_err(|e| e.to_string())?,
-                rays: serde_json::from_value(parse("rays")).map_err(|e| e.to_string())?,
-            })
-        });
+        let reply = app
+            .run("multiphysics.optics.result", json!({"id": study.id, "run_id": run, "maps": true, "rays": true, "pixels": true}))
+            .and_then(|reply| {
+                let parse = |key: &str| reply.get(key).cloned().unwrap_or(Value::Array(vec![]));
+                Ok(Read {
+                    result: serde_json::from_value::<OpticsResult>(reply["result"].clone()).map_err(|e| e.to_string())?.into(),
+                    maps: serde_json::from_value::<Vec<_>>(parse("maps")).map_err(|e| e.to_string())?.into(),
+                    rays: serde_json::from_value::<Vec<_>>(parse("rays")).map_err(|e| e.to_string())?.into(),
+                    pictures: serde_json::from_value::<Vec<_>>(parse("pictures")).map_err(|e| e.to_string())?.into(),
+                })
+            });
         state.optics_ui.result = Some((study.id.clone(), run, reply));
     }
     state.optics_ui.result.as_ref().map(|(_, _, reply)| reply)
@@ -628,6 +765,10 @@ pub(super) fn results_panel(app: &mut SolveApp, state: &mut State, study: &Study
             ui.checkbox(&mut state.optics_ui.room_maps, tr("multiphysics.light_room_maps"));
         }
     });
+    if let Some(run) = study.runs.last() {
+        optics_colour_ui::pictures(&mut state.optics_ui.textures, &run.id, &read.pictures, ui);
+    }
+    optics_colour_ui::spectra(&r.spectrometers, ui);
     room_light_results(&read, ui);
 
     // The light curtain.
@@ -797,7 +938,7 @@ pub(super) fn overlay(app: &mut SolveApp, state: &mut State, study: &Study, ui: 
     if let Some(read) = read
         && state.optics_ui.show_rays
     {
-        for path in &read.rays {
+        for path in read.rays.iter() {
             let colour = if path.end == "escaped" { t.accent.gamma_multiply(0.45) } else { t.warning.gamma_multiply(0.45) };
             for pair in path.points_mm.windows(2) {
                 if let (Some(a), Some(b)) = (to_screen(pair[0]), to_screen(pair[1])) {
@@ -843,6 +984,24 @@ pub(super) fn overlay(app: &mut SolveApp, state: &mut State, study: &Study, ui: 
         }
         outline(&painter, rect, &to_screen, (d.center_mm, d.normal, d.up, d.width_mm, d.height_mm), &d.name, t.text_dim);
     }
+    for s in &light.spectrometers {
+        match s.size_mm {
+            Some([w, h]) => outline(&painter, rect, &to_screen, (s.center_mm, s.normal, s.upward(), w, h), &s.name, t.accent),
+            None => {
+                if let Some(at) = to_screen(s.center_mm) {
+                    painter.circle_stroke(at, 4.0, Stroke::new(1.5, t.accent));
+                    super::model_ui::tag(&painter, rect, at + egui::vec2(8.0, -8.0), &s.name, t.accent);
+                }
+            }
+        }
+    }
+    for c in &light.cameras {
+        if let (Some(at), Some(target)) = (to_screen(c.eye_mm), to_screen(c.target_mm)) {
+            painter.rect_stroke(egui::Rect::from_center_size(at, egui::vec2(12.0, 9.0)), 1.0, Stroke::new(1.5, t.text_dim), egui::StrokeKind::Inside);
+            painter.arrow(at, (target - at).normalized() * 24.0, Stroke::new(1.5, t.text_dim));
+            super::model_ui::tag(&painter, rect, at + egui::vec2(10.0, -8.0), &c.name, t.text_dim);
+        }
+    }
     // Sources with their beam's axis, receivers ringed in their state's colour.
     for s in &light.sources {
         if let Some(at) = to_screen(s.point_mm) {
@@ -868,5 +1027,26 @@ pub(super) fn overlay(app: &mut SolveApp, state: &mut State, study: &Study, ui: 
             super::model_ui::tag(&painter, rect, at + egui::vec2(8.0, 8.0), &r.name, colour);
         }
     }
-    crate::scenario::publish_count("multiphysics:light_marks", (light.sources.len() + light.receivers.len() + light.detectors.len()) as f64);
+    crate::scenario::publish_count(
+        "multiphysics:light_marks",
+        (light.sources.len() + light.receivers.len() + light.detectors.len() + light.spectrometers.len() + light.cameras.len()) as f64,
+    );
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_disc_is_typed_as_period_depth_and_where_its_tracks_turn() {
+        let grating = SURFACES.iter().position(|s| s.0 == "grating").unwrap();
+        let round = typed_grooves(true, Some([1.0, 2.0, 3.0]), Some([0.0, 0.0, 1.0]));
+        let surface: OpticalSurface = serde_json::from_value(typed_surface(grating, "1600", "", round)).unwrap();
+        assert!(surface_label(&surface).contains("1600 nm"));
+        let OpticalSurface::Grating { depth_nm, grooves, .. } = surface else { panic!("not a grating") };
+        assert_eq!((depth_nm, grooves), (190.0, Grooves::Circular { center_mm: [1.0, 2.0, 3.0], axis: [0.0, 0.0, 1.0] }));
+        // Round tracks need their middle, straight grooves only their direction.
+        assert!(typed_grooves(true, None, Some([1.0, 0.0, 0.0])).is_none() && typed_grooves(false, None, Some([1.0, 0.0, 0.0])).is_some());
+        assert_eq!((pair("400, 700"), pair("640 × 480"), pair("640"), pair("a, b")), (Some([400.0, 700.0]), Some([640.0, 480.0]), None, None));
+    }
 }

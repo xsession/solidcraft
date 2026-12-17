@@ -47,6 +47,23 @@
   the X-ray beam through a fixed aperture, where it lands on a detector, and each coil's
   inductance, resistance, heat and voltage (`steering_report.json`, `steering_paths.json`).
   Example: `xray-tube-steering`.
+- `optics_colour_v1`: three additions to an `optics_raytrace3d` case. A `grating` surface (a DVD, a
+  CD, a ruled grating) sends each colour its own way by the grating equation in three dimensions,
+  its grooves straight or around an axis, and shares the light over the orders by the grooves'
+  depth and width (scalar diffraction). `spectrometers` count the light at a point or over an area
+  by wavelength: W/(m² nm) with its noise, peak and mean wavelength, lux, CIE xy, colour
+  temperature and sRGB. `cameras` draw pictures by photon mapping, so light bent by lenses and
+  spread by gratings and prisms is in them (`optics_render.json`, and
+  `render_1.png`, which the manifest does not list: what it lists is text). Example:
+  `disc-spectrum`.
+- `contact_corrosion_v1`: a `contact_corrosion` case, the corrosion of plated metal and of the
+  contact between two such surfaces (connectors, slip rings) over years of repeating periods of
+  air. Silver and copper indoors follow a published regression on H2S, NO2, SO2, HCl, O3, humidity
+  and temperature; steel, zinc, copper and aluminium outdoors ISO 9223's dose-response functions;
+  other vapours take rates of your own. A warm surface is drier than the air, a cold one gathers
+  dew. Coatings are used up by corrosion and sliding wear, films creep out of their pores, sliding
+  wipes films off, and Holm's spot gives the contact's resistance, its own heating and when it
+  passes a limit (`corrosion_report.json`). Example: `contact-corrosion`.
 - A run's manifest now repeats the empty lists and tables of an acoustic, optical or vibration
   case. They were left out, so SolidCraft took the case for a changed one and refused the results.
 - `modes.vti` starts with the mode shapes and ends with the body numbers, so a plot opens on mode 1.

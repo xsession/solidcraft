@@ -1584,6 +1584,81 @@ pub struct OpticsDetectorInput {
     pub remove: bool,
 }
 
+/// `multiphysics.optics.spectrometer`: add, change or remove a spectrum meter.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpticsSpectrometerInput {
+    pub id: String,
+    pub expected_revision: u64,
+    pub name: String,
+    #[serde(default)]
+    pub center_mm: Option<[f64; 3]>,
+    /// The way it faces (needed for a new meter).
+    #[serde(default)]
+    pub normal: Option<[f64; 3]>,
+    /// Measures at a point: its small round opening (default 1). Not with `size_mm`.
+    #[serde(default)]
+    pub radius_mm: Option<f64>,
+    /// Measures over an area: its width and height.
+    #[serde(default)]
+    pub size_mm: Option<[f64; 2]>,
+    /// An area's height direction (default the design's z, or y for one facing z).
+    #[serde(default)]
+    pub up: Option<[f64; 3]>,
+    /// Degrees (default 90).
+    #[serde(default)]
+    pub half_fov_deg: Option<f64>,
+    /// Default 380 to 780.
+    #[serde(default)]
+    pub range_nm: Option<[f64; 2]>,
+    /// Steps of the range (default 80).
+    #[serde(default)]
+    pub bins: Option<usize>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.optics.camera`: add, change or remove a camera that takes a picture.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct OpticsCameraInput {
+    pub id: String,
+    pub expected_revision: u64,
+    pub name: String,
+    /// Where it is (needed for a new camera).
+    #[serde(default)]
+    pub eye_mm: Option<[f64; 3]>,
+    /// What it looks at (needed for a new camera).
+    #[serde(default)]
+    pub target_mm: Option<[f64; 3]>,
+    /// Default the design's z.
+    #[serde(default)]
+    pub up: Option<[f64; 3]>,
+    /// The picture's full angle from bottom to top, degrees (default 40).
+    #[serde(default)]
+    pub angle_deg: Option<f64>,
+    /// Width and height (default 640 × 480; at most 1.5 million over all cameras).
+    #[serde(default)]
+    pub pixels: Option<[usize; 2]>,
+    /// Rays for each pixel (default 16): more is less grainy and slower.
+    #[serde(default)]
+    pub samples: Option<usize>,
+    /// Rays from the light sources that light the scene (default 400000).
+    #[serde(default)]
+    pub light_rays: Option<usize>,
+    /// How far around a place its light is gathered; 0: a hundredth of the design.
+    #[serde(default)]
+    pub gather_mm: Option<f64>,
+    /// The luminance shown white, cd/m²; 0: the picture's own bright parts.
+    #[serde(default)]
+    pub white_level: Option<f64>,
+    /// Light added to show dark bodies' shapes, over white (default 0.08).
+    #[serde(default)]
+    pub fill_light: Option<f64>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
 /// `multiphysics.optics.room_light`: the light of the room around the design.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -1647,6 +1722,9 @@ pub struct OpticsResultInput {
     /// Include the sample rays.
     #[serde(default)]
     pub rays: bool,
+    /// Include the cameras' pixels; without it `pictures` has their sizes only.
+    #[serde(default)]
+    pub pixels: bool,
 }
 
 #[derive(Serialize, JsonSchema)]
@@ -1658,6 +1736,8 @@ pub struct OpticsResultReply {
     pub maps: Vec<solidcraft_multiphysics::optics::DetectorMap>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub rays: Vec<solidcraft_multiphysics::optics::RayPath>,
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub pictures: Vec<solidcraft_multiphysics::optics::Picture>,
 }
 
 // ---------------------------------------------------------------- X-rays in a scintillator
@@ -1820,6 +1900,83 @@ pub struct TubeSteeringResultReply {
     pub id: String,
     pub run_id: String,
     pub result: solidcraft_multiphysics::tube_steering::SteeringResult,
+}
+
+// ---------------------------------------------------------------- corroding contacts
+
+/// `multiphysics.corrosion.create`: a study of films and corrosion on contacts and coatings.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CorrosionCreate {
+    pub name: String,
+    /// Absent: ten years of a slip ring, a plated connector pin and a copper terminal.
+    #[serde(default)]
+    pub setup: Option<solidcraft_multiphysics::contact_corrosion::Setup>,
+}
+
+/// `multiphysics.corrosion.set`: the study's settings; each given part replaces the old.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CorrosionSet {
+    pub id: String,
+    pub expected_revision: u64,
+    /// Everything at once; the other parts given change it further.
+    #[serde(default)]
+    pub setup: Option<solidcraft_multiphysics::contact_corrosion::Setup>,
+    #[serde(default)]
+    pub years: Option<f64>,
+    #[serde(default)]
+    pub contact: Option<solidcraft_multiphysics::contact_corrosion::Contact>,
+    #[serde(default)]
+    pub remove_contact: bool,
+    /// Something else in the air, with your own rates; an empty list clears them.
+    #[serde(default)]
+    pub other_vapours: Option<Vec<solidcraft_multiphysics::contact_corrosion::Vapour>>,
+}
+
+/// `multiphysics.corrosion.period`: add, replace or remove a period of air and use.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CorrosionPeriod {
+    pub id: String,
+    pub expected_revision: u64,
+    /// The period to replace or remove, or the new one's name.
+    pub name: String,
+    #[serde(default)]
+    pub period: Option<solidcraft_multiphysics::contact_corrosion::Period>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.corrosion.surface`: add, replace or remove a surface and its coatings.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CorrosionSurface {
+    pub id: String,
+    pub expected_revision: u64,
+    /// The surface to replace or remove, or the new one's name.
+    pub name: String,
+    #[serde(default)]
+    pub surface: Option<solidcraft_multiphysics::contact_corrosion::Surface>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.corrosion.result`: what a run found.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct CorrosionResultInput {
+    pub id: String,
+    /// A kept run of the study; absent: its latest.
+    #[serde(default)]
+    pub run_id: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct CorrosionResultReply {
+    pub id: String,
+    pub run_id: String,
+    pub result: solidcraft_multiphysics::contact_corrosion::CorrosionResult,
 }
 
 // ---------------------------------------------------------------- vibration of the loaded model

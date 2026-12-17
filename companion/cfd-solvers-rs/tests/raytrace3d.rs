@@ -506,3 +506,132 @@ fn a_prism_spreads_colours_by_its_abbe_number() {
     let colours: Vec<f64> = maps[0]["mean_wavelength_nm"].as_array().unwrap().iter().filter_map(|v| v.as_f64()).collect();
     assert!(colours.iter().any(|nm| *nm < 490.0) && colours.iter().any(|nm| *nm > 650.0), "{colours:?}");
 }
+
+/// A narrow beam of three colours straight down onto a plate with grooves along y.
+fn grooved(period_nm: f64, meters: Value) -> Value {
+    json!({
+        "solver": "optics_raytrace3d",
+        "bodies": [cuboid("plate", [-0.05, -0.05, -0.01], [0.05, 0.05, 0.0])],
+        "surfaces": {"plate": {"kind": "grating", "period_nm": period_nm, "grooves": {"shape": "straight", "along": [0, 1, 0]},
+                               "reflectance": 0.8, "depth_nm": 150.0}},
+        "sources": [{"name": "lamp", "position_m": [0, 0, 0.5], "direction": [0, 0, -1], "half_angle_deg": 0.5, "power_w": 1.0,
+                     "rays": 60_000, "spectrum": [[450.0, 1.0], [532.0, 1.0], [650.0, 2.0]]}],
+        "spectrometers": meters,
+    })
+}
+
+#[test]
+fn a_disc_sends_each_colour_to_its_own_place_and_the_meters_there_tell_which() {
+    // At 0.3 m from the plate, where the first order of each colour goes.
+    let meter = |name: &str, nm: f64| {
+        let s = nm / 740.0;
+        let c = (1.0f64 - s * s).sqrt();
+        json!({"name": name, "center_m": [0.3 * s, 0.0, 0.3 * c], "normal": [-s, 0.0, -c], "radius_m": 0.012, "range_nm": [400.0, 700.0], "bins": 30})
+    };
+    let all = json!({"name": "lamp", "center_m": [0, 0, 0.1], "normal": [0, 0, 1], "area_m": [0.1, 0.1], "range_nm": [400.0, 700.0], "bins": 30});
+    let (dir, report) = run(grooved(740.0, json!([meter("blue", 450.0), meter("green", 532.0), meter("red", 650.0), all])), "dvd");
+    let s = report["spectrometers"].as_array().unwrap();
+    for (meter, nm) in s.iter().zip([450.0, 532.0, 650.0]) {
+        // A step is 10 nm wide; nothing of the other colours comes here.
+        assert!((num(&meter["peak_nm"]) - nm).abs() <= 5.0 + 1e-9 && (num(&meter["mean_nm"]) - nm).abs() <= 5.0 + 1e-9, "{meter}");
+        assert!(num(&meter["irradiance_w_per_m2"]) > 1.0, "{meter}");
+    }
+    // The lamp's own light: a quarter, a quarter and half of the watt, over 0.01 m².
+    let lamp = &s[3];
+    let bins: Vec<f64> = lamp["irradiance_w_per_m2_nm"].as_array().unwrap().iter().map(num).collect();
+    assert!((num(&lamp["irradiance_w_per_m2"]) - 100.0).abs() < 0.5, "{lamp}");
+    for (bin, part) in [(5, 0.25), (13, 0.25), (25, 0.5)] {
+        assert!((bins[bin] * 10.0 / 100.0 - part).abs() < 0.01, "{bins:?}");
+    }
+    assert_eq!(bins.iter().filter(|b| **b > 0.0).count(), 3);
+    // By the CIE tables X, Y, Z are as 0.27, 0.28, 0.45: a bluish white.
+    let (r, g, b) = (lamp["srgb"][0].as_u64(), lamp["srgb"][1].as_u64(), lamp["srgb"][2].as_u64());
+    assert!(b > g && g > r, "{}", lamp["srgb"]);
+    assert!((num(&lamp["eye_lux"]) / (683.0 * 100.0 * (0.25 * 0.038 + 0.25 * 0.885 + 0.5 * 0.107)) - 1.0).abs() < 0.05, "{}", lamp["eye_lux"]);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A white sheet lit from straight above at 1 m by a Lambertian lamp of π watts: 1 W/m² under it.
+fn sheet(nm: Option<f64>, white: f64) -> Value {
+    let mut case = json!({
+        "solver": "optics_raytrace3d",
+        "bodies": [cuboid("sheet", [-0.2, -0.2, -0.01], [0.2, 0.2, 0.0])],
+        "surfaces": {"sheet": {"kind": "diffuse", "reflectance": 0.5}},
+        "sources": [{"name": "lamp", "position_m": [0, 0, 1], "direction": [0, 0, -1], "half_angle_deg": 60.0, "power_w": std::f64::consts::PI, "rays": 1000}],
+        "cameras": [{"name": "eye", "eye_m": [0.3, 0.0, 0.5], "target_m": [0, 0, 0], "angle_deg": 30.0, "pixels": [24, 16], "samples": 4,
+                     "light_rays": 2_000_000, "gather_m": 0.03, "white_level": white, "fill_light": 0.0}],
+    });
+    if let Some(nm) = nm {
+        case["sources"][0]["wavelength_nm"] = json!(nm);
+    }
+    case
+}
+
+#[test]
+fn a_picture_shows_a_lit_sheet_as_bright_as_lamberts_law_says() {
+    // E = 1 W/m² of white light, 250 lm/W: L = 0.5 * 250 / π = 39.8 cd/m², half of a white of
+    // 79.6, which sRGB writes as 188.
+    let (dir, _) = run(sheet(None, 250.0 / std::f64::consts::PI), "picture");
+    let pictures: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("optics_render.json")).unwrap()).unwrap();
+    let data = pictures[0]["rgb_base64"].as_str().unwrap();
+    let digit = |c: u8| b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/".iter().position(|d| *d == c).unwrap() as u32;
+    let rgb: Vec<u8> = data
+        .as_bytes()
+        .chunks(4)
+        .flat_map(|q| {
+            let n = q.iter().fold(0, |n, c| n << 6 | if *c == b'=' { 0 } else { digit(*c) });
+            [(n >> 16) as u8, (n >> 8) as u8, n as u8]
+        })
+        .collect();
+    assert!(rgb.len() >= 24 * 16 * 3);
+    let middle = 3 * (8 * 24 + 12);
+    for c in &rgb[middle..middle + 3] {
+        assert!((i32::from(*c) - 188).abs() <= 8, "{:?}", &rgb[middle..middle + 3]);
+    }
+    // Stored, not compressed: the file's size follows from the picture's.
+    let png = std::fs::read(dir.join("render_1.png")).unwrap();
+    assert!(png.starts_with(b"\x89PNG\r\n\x1a\n") && png.ends_with(b"IEND\xae\x42\x60\x82"));
+    assert_eq!(png.len(), 8 + 25 + 12 + 2 + 5 + 16 * 73 + 4 + 12);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn a_picture_has_the_lights_colour_and_infrared_is_grey() {
+    let meant = |nm: f64, tag: &str| {
+        let mut case = sheet(Some(nm), 1.0);
+        case["cameras"][0]["white_level"] = Value::Null;
+        let (dir, report) = run(case, tag);
+        let pictures: Value = serde_json::from_str(&std::fs::read_to_string(dir.join("optics_render.json")).unwrap()).unwrap();
+        let _ = std::fs::remove_dir_all(dir);
+        (pictures[0]["white_unit"].as_str().unwrap().to_string(), report["notes"].to_string())
+    };
+    assert_eq!(meant(630.0, "red").0, "cd/m2");
+    let (unit, notes) = meant(940.0, "infrared");
+    assert!(unit == "W/(m2 sr)" && notes.contains("infrared"), "{unit} {notes}");
+}
+
+#[test]
+fn gratings_meters_and_cameras_it_cannot_use_are_refused() {
+    let meter = |radius: Value, area: Value| json!([{"name": "m", "center_m": [0, 0, 1], "normal": [0, 0, 1], "radius_m": radius, "area_m": area}]);
+    assert!(refused(grooved(10.0, json!([]))).contains("grooves"));
+    assert!(refused(grooved(740.0, meter(json!(null), json!(null)))).contains("point's radius or an area"));
+    assert!(refused(grooved(740.0, meter(json!(0.01), json!([0.1, 0.1])))).contains("one of them"));
+    let mut blind = sheet(None, 1.0);
+    blind["cameras"][0]["target_m"] = blind["cameras"][0]["eye_m"].clone();
+    assert!(refused(blind).contains("look at"));
+    let mut huge = sheet(None, 1.0);
+    huge["cameras"][0]["pixels"] = json!([100_000, 100_000]);
+    assert!(refused(huge).contains("pixels"));
+}
+
+#[test]
+fn the_disc_example_runs() {
+    let mut case: Value = serde_json::from_str(include_str!("../examples/disc-spectrum.json")).unwrap();
+    case["cameras"][0]["pixels"] = json!([80, 60]);
+    case["cameras"][0]["samples"] = json!(4);
+    let (dir, report) = run(case, "disc");
+    assert!(dir.join("render_1.png").is_file());
+    let meters = report["spectrometers"].as_array().unwrap();
+    assert!(meters.len() == 2 && meters.iter().all(|m| num(&m["irradiance_w_per_m2"]) > 0.0), "{meters:?}");
+    let _ = std::fs::remove_dir_all(dir);
+}

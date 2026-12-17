@@ -1,0 +1,109 @@
+{
+  "solver": "contact_corrosion",
+  "years": 10.0,
+  "periods": [
+    {
+      "name": "Humid summer, in use",
+      "days": 120.0,
+      "temperature_c": 26.0,
+      "relative_humidity_pct": 75.0,
+      "air": {
+        "h2s_ppb": 1.0,
+        "no2_ppb": 15.0,
+        "so2_ppb": 2.0,
+        "hcl_ppb": 0.5,
+        "o3_ppb": 20.0
+      },
+      "surface_rise_k": 5.0,
+      "current_a": 2.0,
+      "passes_per_day": 500.0
+    },
+    {
+      "name": "Standstill",
+      "days": 30.0,
+      "temperature_c": 22.0,
+      "relative_humidity_pct": 65.0,
+      "air": {
+        "h2s_ppb": 1.0,
+        "no2_ppb": 15.0,
+        "so2_ppb": 2.0,
+        "hcl_ppb": 0.5,
+        "o3_ppb": 10.0
+      }
+    },
+    {
+      "name": "Dry winter, in use",
+      "days": 215.0,
+      "temperature_c": 20.0,
+      "relative_humidity_pct": 35.0,
+      "air": {
+        "h2s_ppb": 0.5,
+        "no2_ppb": 20.0,
+        "so2_ppb": 3.0,
+        "o3_ppb": 5.0
+      },
+      "surface_rise_k": 5.0,
+      "current_a": 2.0,
+      "passes_per_day": 500.0
+    }
+  ],
+  "surfaces": [
+    {
+      "name": "Slip ring",
+      "layers": [
+        {
+          "metal": "silver",
+          "thickness_m": 1.5e-05
+        },
+        {
+          "metal": "copper"
+        }
+      ],
+      "wear_m_per_pass": 3e-12
+    },
+    {
+      "name": "Brush",
+      "layers": [
+        {
+          "metal": "silver"
+        }
+      ],
+      "wear_m_per_pass": 3e-12
+    },
+    {
+      "name": "Connector pin",
+      "layers": [
+        {
+          "metal": "gold",
+          "thickness_m": 4e-07,
+          "pores_per_cm2": 300.0
+        },
+        {
+          "metal": "nickel",
+          "thickness_m": 2e-06,
+          "pores_per_cm2": 60.0
+        },
+        {
+          "metal": "copper"
+        }
+      ]
+    },
+    {
+      "name": "Copper terminal",
+      "layers": [
+        {
+          "metal": "copper"
+        }
+      ]
+    }
+  ],
+  "contact": {
+    "surfaces": [
+      "Slip ring",
+      "Brush"
+    ],
+    "force_n": 0.5,
+    "heating_k_per_w": 5.0,
+    "limit_ohm": 0.05
+  }
+}

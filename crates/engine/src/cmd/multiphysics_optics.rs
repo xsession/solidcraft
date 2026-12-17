@@ -11,7 +11,7 @@ use crate::{Result, Session, params::bad};
 use serde_json::Value;
 use solidcraft_multiphysics::model::ModelLink;
 use solidcraft_multiphysics::optics::{
-    self, ModelDetector, ModelLightSource, ModelOpening, ModelOptics, ModelReceiver, ModelRoomLight, OpticsResult,
+    self, ModelCamera, ModelDetector, ModelLightSource, ModelOpening, ModelOptics, ModelReceiver, ModelRoomLight, ModelSpectrometer, OpticsResult,
 };
 use solidcraft_multiphysics::{RunEvidence, Study};
 use std::sync::Arc;
@@ -280,6 +280,111 @@ pub(super) fn detector(session: &mut Session, params: &Value) -> Result<Value> {
     commit(session, &input.id, input.expected_revision, link)
 }
 
+pub(super) fn spectrometer(session: &mut Session, params: &Value) -> Result<Value> {
+    let input: OpticsSpectrometerInput = parse(params)?;
+    let (_, mut link) = linked(session, &input.id)?;
+    let o = optics_of(&mut link)?;
+    let found = o.spectrometers.iter().position(|s| s.name == input.name);
+    if input.remove {
+        let at = found.ok_or_else(|| bad("name", format!("the study has no spectrum meter called {}", input.name)))?;
+        o.spectrometers.remove(at);
+        return commit(session, &input.id, input.expected_revision, link);
+    }
+    if input.radius_mm.is_some() && input.size_mm.is_some() {
+        return Err(bad("size_mm", "a point's radius or an area's size, not both"));
+    }
+    let mut meter = match found {
+        Some(at) => o.spectrometers[at].clone(),
+        None => {
+            let center = input.center_mm.ok_or_else(|| bad("center_mm", "a new spectrum meter needs its place"))?;
+            let normal = input.normal.ok_or_else(|| bad("normal", "a new spectrum meter needs the way it faces"))?;
+            ModelSpectrometer::new(input.name.trim().to_string(), center, normal)
+        }
+    };
+    if let Some(v) = input.center_mm {
+        meter.center_mm = v;
+    }
+    if let Some(v) = input.normal {
+        meter.normal = v;
+    }
+    if let Some(v) = input.radius_mm {
+        (meter.radius_mm, meter.size_mm) = (Some(v), None);
+    }
+    if let Some(v) = input.size_mm {
+        (meter.radius_mm, meter.size_mm) = (None, Some(v));
+    }
+    meter.up = input.up.or(meter.up);
+    if let Some(v) = input.half_fov_deg {
+        meter.half_fov_deg = v;
+    }
+    if let Some(v) = input.range_nm {
+        meter.range_nm = v;
+    }
+    if let Some(v) = input.bins {
+        meter.bins = v;
+    }
+    match found {
+        Some(at) => o.spectrometers[at] = meter,
+        None => o.spectrometers.push(meter),
+    }
+    commit(session, &input.id, input.expected_revision, link)
+}
+
+pub(super) fn camera(session: &mut Session, params: &Value) -> Result<Value> {
+    let input: OpticsCameraInput = parse(params)?;
+    let (_, mut link) = linked(session, &input.id)?;
+    let o = optics_of(&mut link)?;
+    let found = o.cameras.iter().position(|c| c.name == input.name);
+    if input.remove {
+        let at = found.ok_or_else(|| bad("name", format!("the study has no camera called {}", input.name)))?;
+        o.cameras.remove(at);
+        return commit(session, &input.id, input.expected_revision, link);
+    }
+    let mut camera = match found {
+        Some(at) => o.cameras[at].clone(),
+        None => {
+            let eye = input.eye_mm.ok_or_else(|| bad("eye_mm", "a new camera needs its place"))?;
+            let target = input.target_mm.ok_or_else(|| bad("target_mm", "a new camera needs a point to look at"))?;
+            ModelCamera::new(input.name.trim().to_string(), eye, target)
+        }
+    };
+    if let Some(v) = input.eye_mm {
+        camera.eye_mm = v;
+    }
+    if let Some(v) = input.target_mm {
+        camera.target_mm = v;
+    }
+    if let Some(v) = input.up {
+        camera.up = v;
+    }
+    if let Some(v) = input.angle_deg {
+        camera.angle_deg = v;
+    }
+    if let Some(v) = input.pixels {
+        camera.pixels = v;
+    }
+    if let Some(v) = input.samples {
+        camera.samples = v;
+    }
+    if let Some(v) = input.light_rays {
+        camera.light_rays = v;
+    }
+    if let Some(v) = input.gather_mm {
+        camera.gather_mm = (v != 0.0).then_some(v);
+    }
+    if let Some(v) = input.white_level {
+        camera.white_level = (v != 0.0).then_some(v);
+    }
+    if let Some(v) = input.fill_light {
+        camera.fill_light = v;
+    }
+    match found {
+        Some(at) => o.cameras[at] = camera,
+        None => o.cameras.push(camera),
+    }
+    commit(session, &input.id, input.expected_revision, link)
+}
+
 pub(super) fn room_light(session: &mut Session, params: &Value) -> Result<Value> {
     let input: OpticsRoomLightInput = parse(params)?;
     let (_, mut link) = linked(session, &input.id)?;
@@ -387,5 +492,12 @@ pub(super) fn result(session: &mut Session, params: &Value) -> Result<Value> {
         (true, Some(text)) => optics::read_paths(text).map_err(|e| bad("run_id", e.to_string()))?,
         _ => Vec::new(),
     };
-    reply(OpticsResultReply { id: input.id, run_id: run.id.clone(), result, maps, rays })
+    let mut pictures = match artifact("optics_render.json") {
+        Some(text) => optics::read_pictures(text).map_err(|e| bad("run_id", e.to_string()))?,
+        None => Vec::new(),
+    };
+    if !input.pixels {
+        pictures.iter_mut().for_each(|p| p.rgb_base64.clear());
+    }
+    reply(OpticsResultReply { id: input.id, run_id: run.id.clone(), result, maps, rays, pictures })
 }

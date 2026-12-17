@@ -47,6 +47,8 @@ fn every_embedded_example_executes_and_exports() {
         "detector-light-leak",
         "ct-scintillator",
         "xray-tube-steering",
+        "contact-corrosion",
+        "disc-spectrum",
         "casing-modes",
         "poly-scalar",
         "flow-channel",

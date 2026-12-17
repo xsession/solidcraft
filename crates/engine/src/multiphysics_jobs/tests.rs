@@ -1463,6 +1463,44 @@ fn an_optical_study_places_emitters_receivers_and_detectors_around_the_model() {
 }
 
 #[test]
+fn an_optical_study_takes_a_discs_grooves_spectrum_meters_and_cameras() {
+    let mut s = duct_session();
+    let reply = s.execute("multiphysics.optics.create", &json!({"name":"Disc"})).unwrap();
+    let id = reply["study"]["id"].as_str().unwrap().to_string();
+    let run = |s: &mut Session, command: &str, mut params: serde_json::Value| {
+        params["id"] = json!(id);
+        params["expected_revision"] = json!(s.doc.multiphysics.study(&id).unwrap().revision);
+        s.execute(&format!("multiphysics.optics.{command}"), &params)
+    };
+    let disc = json!({"kind":"grating","period_nm":740.0,"grooves":{"shape":"circular","center_mm":[50,20,40],"axis":[0,0,1]},"reflectance":0.8,"depth_nm":190.0});
+    let reply = run(&mut s, "surface", json!({"body":"Duct","surface":disc})).unwrap();
+    assert_eq!(reply["study"]["case"]["surfaces"]["Duct"]["grooves"]["center_m"], json!([0.05, 0.02, 0.04]), "{reply}");
+    // A point, then the same meter over an area.
+    let reply = run(&mut s, "spectrometer", json!({"name":"wall","center_mm":[0,0,200],"normal":[0,0,-1]})).unwrap();
+    assert_eq!(reply["study"]["case"]["spectrometers"][0]["radius_m"], json!(0.001), "{reply}");
+    let reply = run(&mut s, "spectrometer", json!({"name":"wall","size_mm":[20,10],"range_nm":[400,700]})).unwrap();
+    let meter = &reply["study"]["case"]["spectrometers"][0];
+    assert_eq!((&meter["area_m"], meter.get("radius_m"), &meter["range_nm"]), (&json!([0.02, 0.01]), None, &json!([400.0, 700.0])), "{reply}");
+    run(&mut s, "camera", json!({"name":"eye","eye_mm":[300,0,200],"target_mm":[50,20,20],"white_level":9.0})).unwrap();
+    let reply = run(&mut s, "camera", json!({"name":"eye","pixels":[320,200],"white_level":0.0})).unwrap();
+    let camera = &reply["study"]["case"]["cameras"][0];
+    assert_eq!((&camera["pixels"], &camera["eye_m"], camera.get("white_level")), (&json!([320, 200]), &json!([0.3, 0.0, 0.2]), None), "{reply}");
+    for (command, params) in [
+        ("surface", json!({"body":"Duct","surface":{"kind":"grating","period_nm":1.0,"grooves":{"shape":"straight","along":[1,0,0]},"reflectance":1.0,"depth_nm":0.0}})),
+        ("spectrometer", json!({"name":"new","center_mm":[0,0,0]})),
+        ("spectrometer", json!({"name":"wall","size_mm":[20,10],"radius_mm":1.0})),
+        ("spectrometer", json!({"name":"ghost","remove":true})),
+        ("camera", json!({"name":"new","eye_mm":[0,0,0]})),
+        ("camera", json!({"name":"eye","pixels":[4000,4000]})),
+    ] {
+        assert!(run(&mut s, command, params.clone()).is_err(), "{command} {params}");
+    }
+    run(&mut s, "spectrometer", json!({"name":"wall","remove":true})).unwrap();
+    let reply = run(&mut s, "camera", json!({"name":"eye","remove":true})).unwrap();
+    assert!(reply["study"]["case"].get("cameras").is_none() && reply["study"]["case"].get("spectrometers").is_none(), "{reply}");
+}
+
+#[test]
 fn a_scintillator_study_is_set_up_and_takes_only_an_optical_runs_room_light() {
     let mut s = duct_session();
     let reply = s.execute("multiphysics.scintillator.create", &json!({"name":"GOS pixel"})).unwrap();
@@ -1537,6 +1575,47 @@ fn an_x_ray_tubes_magnets_and_currents_are_set() {
     assert!(s.execute("multiphysics.xray_tube.result", &json!({"id":id})).is_err());
     let r = revision(&s);
     assert!(s.execute("multiphysics.xray_tube.set", &json!({"id":id,"expected_revision":r + 5,"electrons":60})).is_err());
+}
+
+#[test]
+fn a_contacts_air_coatings_and_contact_are_set() {
+    let mut s = duct_session();
+    let reply = s.execute("multiphysics.corrosion.create", &json!({"name":"Rings"})).unwrap();
+    let id = reply["study"]["id"].as_str().unwrap().to_string();
+    assert_eq!(reply["study"]["case"]["solver"], "contact_corrosion", "{reply}");
+    let run = |s: &mut Session, command: &str, mut params: serde_json::Value| {
+        params["id"] = json!(id);
+        params["expected_revision"] = json!(s.doc.multiphysics.study(&id).unwrap().revision);
+        s.execute(command, &params)
+    };
+    let case = reply["study"]["case"].clone();
+    let sulphur = json!({"name":"Beside the pond","days":10.0,"temperature_c":25.0,"relative_humidity_pct":80.0,"air":{"h2s_ppb":50.0}});
+    let reply = run(&mut s, "multiphysics.corrosion.period", json!({"name":"Beside the pond","period":sulphur})).unwrap();
+    assert_eq!(reply["study"]["case"]["periods"].as_array().unwrap().len(), case["periods"].as_array().unwrap().len() + 1, "{reply}");
+    run(&mut s, "multiphysics.corrosion.period", json!({"name":"Beside the pond","remove":true})).unwrap();
+    // The contact follows a renamed surface, and goes with a removed one.
+    let mut ring = case["surfaces"][0].clone();
+    ring["name"] = json!("Gold ring");
+    ring["layers"] = json!([{"metal":"gold","thickness_m":1e-6},{"metal":"copper"}]);
+    let reply = run(&mut s, "multiphysics.corrosion.surface", json!({"name":"Slip ring","surface":ring})).unwrap();
+    assert_eq!(reply["study"]["case"]["contact"]["surfaces"], json!(["Gold ring", "Brush"]), "{reply}");
+    let reply = run(&mut s, "multiphysics.corrosion.surface", json!({"name":"Gold ring","remove":true})).unwrap();
+    assert!(reply["study"]["case"].get("contact").is_none(), "{reply}");
+    let contact = json!({"surfaces":["Brush","Copper terminal"],"force_n":2.0});
+    let reply = run(&mut s, "multiphysics.corrosion.set", json!({"years":3.0,"contact":contact})).unwrap();
+    let case = &reply["study"]["case"];
+    assert_eq!((&case["years"], &case["contact"]["force_n"]), (&json!(3.0), &json!(2.0)), "{reply}");
+    for (command, params) in [
+        ("multiphysics.corrosion.set", json!({"years":0.0})),
+        ("multiphysics.corrosion.set", json!({"contact":{"surfaces":["Brush","ghost"],"force_n":2.0}})),
+        ("multiphysics.corrosion.set", json!({"contact":contact,"remove_contact":true})),
+        ("multiphysics.corrosion.period", json!({"name":"ghost","remove":true})),
+        ("multiphysics.corrosion.surface", json!({"name":"Brush"})),
+        ("multiphysics.corrosion.surface", json!({"name":"Brush","surface":{"name":"Brush","layers":[{"metal":"gold","thickness_m":1e-6}]}})),
+    ] {
+        assert!(run(&mut s, command, params.clone()).is_err(), "{command} {params}");
+    }
+    assert!(s.execute("multiphysics.corrosion.result", &json!({"id":id})).is_err());
 }
 
 #[test]

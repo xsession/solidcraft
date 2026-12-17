@@ -36,6 +36,7 @@ pub mod raytrace3d;
 pub mod scintillator;
 pub mod modal3d;
 pub mod rotating;
+pub mod contact_corrosion;
 pub mod tube_steering;
 mod turning;
 pub mod verification;
@@ -377,6 +378,7 @@ pub enum Case {
     StructuralModal3d(modal3d::StructuralModal3dCase),
     XrayScintillator(scintillator::ScintillatorCase),
     XrayTubeSteering(tube_steering::TubeSteeringCase),
+    ContactCorrosion(contact_corrosion::ContactCorrosion),
     AcousticKspace2d {
         #[serde(default)]
         config: KSpace2DConfig,
@@ -546,6 +548,7 @@ impl Case {
             Self::StructuralModal3d(..) => "structural_modal3d",
             Self::XrayScintillator(..) => "xray_scintillator",
             Self::XrayTubeSteering(..) => "xray_tube_steering",
+            Self::ContactCorrosion(..) => "contact_corrosion",
         }
     }
     pub fn run(&self, out: &Path) -> Result<RunManifest> {
@@ -601,9 +604,11 @@ impl Case {
                 "optics_raytrace3d_v1".into(),
                 "optics_room_light_v1".into(),
                 "optics_dispersion_v1".into(),
+                "optics_colour_v1".into(),
                 "structural_modal3d_v1".into(),
                 "xray_scintillator_v1".into(),
                 "xray_tube_steering_v1".into(),
+                "contact_corrosion_v1".into(),
                 "ionic_wind_v1".into(),
                 #[cfg(feature = "gpu")]
                 "gpu_lattice_flow_v1".into(),
@@ -680,6 +685,7 @@ impl Case {
             Self::OpticsRaytrace3d(c) => c.run(out, &mut m)?,
             Self::XrayScintillator(c) => c.run(out, &mut m)?,
             Self::XrayTubeSteering(c) => c.run(out, &mut m)?,
+            Self::ContactCorrosion(c) => c.run(out, &mut m)?,
             Self::StructuralModal3d(c) => c.run(out, &mut m)?,
             Self::Poisson1d {
                 elements,
@@ -1213,7 +1219,7 @@ pub(crate) fn write_field(
     m.files.push(file.into());
     Ok(())
 }
-pub const SOLVERS: [&str; 50] = [
+pub const SOLVERS: [&str; 51] = [
     "poly_scalar_transport3d",
     "collocated_flow3d",
     "solid_heat3d",
@@ -1264,4 +1270,5 @@ pub const SOLVERS: [&str; 50] = [
     "structural_modal3d",
     "xray_scintillator",
     "xray_tube_steering",
+    "contact_corrosion",
 ];

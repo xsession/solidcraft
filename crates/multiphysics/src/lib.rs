@@ -20,6 +20,7 @@ pub mod authoring;
 pub mod bottleneck;
 pub mod case_scene;
 pub mod component_table;
+pub mod contact_corrosion;
 pub mod convergence;
 pub mod devices;
 pub mod environment;
@@ -616,7 +617,7 @@ pub fn profile_for_solver(solver: &str) -> Option<&'static str> {
         "maxwell3d" => "fdtd-em",
         "edge_cavity3d" => "rf-fem",
         "pdn_ir_drop" => "si-pi-emc",
-        "galvanic_corrosion" => "electrochem-corrosion",
+        "galvanic_corrosion" | "contact_corrosion" => "electrochem-corrosion",
         "elasticity2d" | "bar_modes1d" | "structural_modal3d" => "structural-fem",
         "j2_uniaxial" => "nonlinear-mechanics",
         "phase_field_fracture1d" => "peridynamics-fracture",

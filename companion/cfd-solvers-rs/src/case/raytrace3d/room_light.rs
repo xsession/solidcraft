@@ -381,6 +381,12 @@ impl Walk<'_> {
             }
             let entering = dot(dir, hit.normal) < 0.0;
             let facing = if entering { hit.normal } else { mul(hit.normal, -1.0) };
+            if matches!(&self.surfaces[hit.body], OpticalSurface::Grating(g) if g.transmits && !entering) {
+                // Light passes a grating film's back face as it came.
+                origin = add(at, mul(facing, -self.offset));
+                meetings += 1;
+                continue;
+            }
             let opaque = !matches!(self.surfaces[hit.body], OpticalSurface::Refract { .. } | OpticalSurface::Foam { .. });
             if opaque && !entering {
                 // Opaque bodies have no inside: the ray started in one, or slipped through an edge.
@@ -408,6 +414,13 @@ impl Walk<'_> {
                 OpticalSurface::Foam { .. } => {
                     origin = add(at, mul(facing, -self.offset));
                     medium = if entering { Some(hit.body) } else { None };
+                }
+                OpticalSurface::Grating(g) => {
+                    w *= g.reflectance;
+                    let Some(out) = g.turn(dir, facing, at, self.wavelength_nm, random) else { return false };
+                    bounces += 1;
+                    dir = out;
+                    origin = add(at, mul(facing, if g.transmits { -self.offset } else { self.offset }));
                 }
                 surface @ OpticalSurface::Refract { .. } => {
                     let index = refractive(surface, self.wavelength_nm);

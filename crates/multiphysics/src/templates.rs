@@ -12,9 +12,15 @@ const SOURCES: &[(&str, &str, &str)] = &[
     ("cahn-hilliard", "Microstructure · Cahn–Hilliard spinodal decomposition", include_str!("../data/templates/cahn-hilliard.json")),
     ("casing-modes", "Structures · 3D resonances of bodies (casing walls)", include_str!("../data/templates/casing-modes.json")),
     ("chemistry-batch", "Chemistry · isothermal batch", include_str!("../data/templates/chemistry-batch.json")),
+    (
+        "contact-corrosion",
+        "Electrochemistry · Corrosion of slip rings and plated connectors",
+        include_str!("../data/templates/contact-corrosion.json"),
+    ),
     ("cosserat-cantilever", "Rods · Cosserat cantilever under gravity", include_str!("../data/templates/cosserat-cantilever.json")),
     ("xray-tube-steering", "Radiation · Electromagnet steering an X-ray tube's beam", include_str!("../data/templates/xray-tube-steering.json")),
     ("ct-scintillator", "Radiation · X-rays in a CT detector's scintillator", include_str!("../data/templates/ct-scintillator.json")),
+    ("disc-spectrum", "Optics · colours a DVD throws, their spectrum and a picture", include_str!("../data/templates/disc-spectrum.json")),
     ("dem-settling", "Granular · DEM spheres settling in a box", include_str!("../data/templates/dem-settling.json")),
     (
         "detector-light-leak",
