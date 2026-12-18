@@ -1,5 +1,5 @@
 site_name: SolidCraft Multiphysics
-site_description: Flow and heat studies on the open design in SolidCraft — how they work, and how to use them.
+site_description: Flow, heat, sound, light, vibration and X-ray studies on the open design in SolidCraft — how they work, and how to use them.
 site_dir: ../../target/multiphysics-site
 docs_dir: docs
 repo_url: https://github.com/tangency-labs/solidcraft
@@ -66,6 +66,16 @@ nav:
       - 6. Scripting a study: tutorials/scripting.md
       - 7. Climate, humidity and dust: tutorials/climate-and-dust.md
       - 8. A turning rotor: tutorials/rotating-gantry.md
+      - 9. From nothing to results: tutorials/zero-to-hero.md
+  - Other studies:
+      - studies/index.md
+      - Acoustics: studies/acoustics.md
+      - Optics: studies/optics.md
+      - Vibration: studies/vibration.md
+      - X-ray tube and detector: studies/xray.md
+      - Corrosion of contacts: studies/corrosion.md
+      - Ionic wind: studies/ionic-wind.md
+      - Several graphics cards and servers: studies/servers.md
   - Theory of operation:
       - theory/index.md
       - Architecture: theory/architecture.md

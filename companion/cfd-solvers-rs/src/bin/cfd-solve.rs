@@ -25,6 +25,7 @@ fn example(name: &str) -> Option<&'static str> {
         "ct-scintillator" => include_str!("../../examples/ct-scintillator.json"),
         "xray-tube-steering" => include_str!("../../examples/xray-tube-steering.json"),
         "contact-corrosion" => include_str!("../../examples/contact-corrosion.json"),
+        "xray-anode-heat" => include_str!("../../examples/xray-anode-heat.json"),
         "disc-spectrum" => include_str!("../../examples/disc-spectrum.json"),
         "casing-modes" => include_str!("../../examples/casing-modes.json"),
         "poly-scalar" => include_str!("../../examples/poly-scalar.json"),

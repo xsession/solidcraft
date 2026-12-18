@@ -1902,6 +1902,84 @@ pub struct TubeSteeringResultReply {
     pub result: solidcraft_multiphysics::tube_steering::SteeringResult,
 }
 
+// ---------------------------------------------------------------- heat in an X-ray tube's anode
+
+/// `multiphysics.xray_anode.create`: a study of the heat in an X-ray tube's anode.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AnodeHeatCreate {
+    pub name: String,
+    /// Absent: a CT tube's turning anode with a scout and a helical scan, six times over.
+    #[serde(default)]
+    pub setup: Option<solidcraft_multiphysics::anode_heat::Setup>,
+}
+
+/// `multiphysics.xray_anode.set`: the study's settings; each given part replaces the old.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AnodeHeatSet {
+    pub id: String,
+    pub expected_revision: u64,
+    /// Everything at once; the other parts given change it further.
+    #[serde(default)]
+    pub setup: Option<solidcraft_multiphysics::anode_heat::Setup>,
+    #[serde(default)]
+    pub anode: Option<solidcraft_multiphysics::anode_heat::Anode>,
+    /// Width along the track and length as the beam shows it, metres.
+    #[serde(default)]
+    pub focal_spot_m: Option<[f64; 2]>,
+    #[serde(default)]
+    pub housing: Option<solidcraft_multiphysics::anode_heat::Housing>,
+    /// Without a housing the anode radiates to the room.
+    #[serde(default)]
+    pub remove_housing: bool,
+    #[serde(default)]
+    pub ambient_c: Option<f64>,
+    #[serde(default)]
+    pub limits: Option<solidcraft_multiphysics::anode_heat::Limits>,
+    /// How often the list of exposures is gone through.
+    #[serde(default)]
+    pub repeats: Option<usize>,
+    #[serde(default)]
+    pub cooldown_s: Option<f64>,
+    #[serde(default)]
+    pub backscatter_part: Option<f64>,
+    /// The rating chart's times; an empty list leaves the chart out.
+    #[serde(default)]
+    pub rating_s: Option<Vec<f64>>,
+}
+
+/// `multiphysics.xray_anode.exposure`: add, replace or remove an exposure.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AnodeHeatExposure {
+    pub id: String,
+    pub expected_revision: u64,
+    /// The exposure to replace or remove, or the new one's name.
+    pub name: String,
+    #[serde(default)]
+    pub exposure: Option<solidcraft_multiphysics::anode_heat::Exposure>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.xray_anode.result`: what a run found.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AnodeHeatResultInput {
+    pub id: String,
+    /// A kept run of the study; absent: its latest.
+    #[serde(default)]
+    pub run_id: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct AnodeHeatResultReply {
+    pub id: String,
+    pub run_id: String,
+    pub result: solidcraft_multiphysics::anode_heat::AnodeResult,
+}
+
 // ---------------------------------------------------------------- corroding contacts
 
 /// `multiphysics.corrosion.create`: a study of films and corrosion on contacts and coatings.

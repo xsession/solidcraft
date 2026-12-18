@@ -16,6 +16,7 @@ use sha2::{Digest, Sha256};
 pub mod acoustics;
 pub mod adapt;
 pub mod airflow;
+pub mod anode_heat;
 pub mod authoring;
 pub mod bottleneck;
 pub mod case_scene;
@@ -601,7 +602,7 @@ pub fn validate_record(evidence: &RunEvidence) -> Result<()> {
 pub fn profile_for_solver(solver: &str) -> Option<&'static str> {
     Some(match solver {
         "poly_scalar_transport3d" | "collocated_flow3d" | "rans_transport3d" | "diffusion2d" => "fvm-incompressible",
-        "solid_heat3d" | "thermal_transport3d" => "thermal-fvm",
+        "solid_heat3d" | "thermal_transport3d" | "xray_anode_heat" => "thermal-fvm",
         "poisson1d" | "poisson2d" | "poisson3d" | "scalar_diffusion2d" | "heat2d" => "fem-heat2d",
         "lbm_d2q9" => "lbm-fluid",
         "maxwell1d" => "fdtd-em",

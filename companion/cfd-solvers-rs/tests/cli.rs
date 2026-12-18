@@ -48,6 +48,7 @@ fn every_embedded_example_executes_and_exports() {
         "ct-scintillator",
         "xray-tube-steering",
         "contact-corrosion",
+        "xray-anode-heat",
         "disc-spectrum",
         "casing-modes",
         "poly-scalar",

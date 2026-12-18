@@ -277,15 +277,7 @@ pub(super) fn results_panel(app: &mut SolveApp, state: &mut State, study: &Study
         Some(Ok(r)) => r.clone(),
     };
     let percent = |v: f64| format!("{:.1} %", 100.0 * v);
-    let table = |ui: &mut egui::Ui, id: &str, rows: &[(&str, String)]| {
-        egui::Grid::new(id).striped(true).show(ui, |ui| {
-            for (key, value) in rows {
-                ui.label(tr(key));
-                ui.label(value);
-                ui.end_row();
-            }
-        });
-    };
+    let table = super::form::results;
     let curve = |points: &[[f64; 2]]| points.iter().map(|p| Some((p[0], p[1]))).collect::<Vec<_>>();
 
     // The room light against the X-rays comes first: it is what the two studies are for.

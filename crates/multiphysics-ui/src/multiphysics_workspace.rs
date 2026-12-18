@@ -28,6 +28,8 @@ mod parts_ui;
 mod scintillator_ui;
 #[path = "multiphysics_optics_colour_ui.rs"]
 mod optics_colour_ui;
+#[path = "multiphysics_anode_heat_ui.rs"]
+mod anode_heat_ui;
 #[path = "multiphysics_corrosion_ui.rs"]
 mod corrosion_ui;
 #[path = "multiphysics_form.rs"]
@@ -423,6 +425,7 @@ pub struct State {
     /// A study of magnets beside an X-ray tube: the form being typed, the last result, the slider.
     tube_steering_ui: tube_steering_ui::TubeSteeringUi,
     corrosion_ui: corrosion_ui::CorrosionUi,
+    anode_heat_ui: anode_heat_ui::AnodeHeatUi,
     /// A study of the model's Parts folder: its component table and the picked part selection.
     parts_ui: parts_ui::PartsUi,
 }

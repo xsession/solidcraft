@@ -1,0 +1,27 @@
+{
+  "solver": "xray_anode_heat",
+  "anode": {
+    "diameter_m": 0.2,
+    "bore_diameter_m": 0.03,
+    "track_diameter_m": 0.17,
+    "rotation_hz": 150.0,
+    "angle_deg": 7.0,
+    "layers": [
+      {"material": "tungsten", "thickness_m": 0.0015},
+      {"material": "molybdenum", "thickness_m": 0.012},
+      {"material": "graphite", "thickness_m": 0.03}
+    ],
+    "emissivity_top": 0.35,
+    "emissivity_bottom": 0.85,
+    "emissivity_rim": 0.7
+  },
+  "focal_spot_m": [0.001, 0.001],
+  "housing": {"heat_capacity_j_per_k": 40000.0, "cooling_w_per_k": 100.0, "bearing_w_per_k": 2.0},
+  "ambient_c": 25.0,
+  "exposures": [
+    {"name": "Scout", "kv": 120.0, "ma": 50.0, "seconds": 4.0, "pause_s": 20.0},
+    {"name": "Helical scan", "kv": 120.0, "ma": 400.0, "seconds": 12.0, "pause_s": 240.0}
+  ],
+  "repeats": 6,
+  "cooldown_s": 3600.0
+}

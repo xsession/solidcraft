@@ -1,0 +1,35 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:08.024
+The last study is of an X-ray tube. Only one hundredth of its power leaves as X-rays. The rest heats the anode.
+
+00:00:09.424 --> 00:00:21.077
+New X-ray Anode Heat Study starts from a CT tube: a disc of 200 millimetres, turning 150 times a second, with a focal spot one millimetre wide.
+
+00:00:21.277 --> 00:00:33.663
+The anode is typed as layers from the heated face: tungsten 1.5, molybdenum 12, graphite 30, in millimetres. Below are the housing with its oil and its cooler.
+
+00:00:33.863 --> 00:00:43.043
+Then come the limits and the exposures: a scout of 6 kilowatts and a helical scan of 48, for six patients in a row.
+
+00:00:43.243 --> 00:00:51.343
+We raise the helical scan's current from 400 to 450 milliamperes, to see what the tube says, and run.
+
+00:00:52.743 --> 00:01:02.239
+The results open with a warning: the focal spot passes its limit in the third helical scan, after ten minutes. Below it are the peaks beside their limits.
+
+00:01:02.439 --> 00:01:19.786
+The plot shows why. The top line is the focal spot, which flashes higher in every scan, to 2832 degrees in the last. The anode's mean, the bottom line, stays far below its limit and climbs slowly from scan to scan.
+
+00:01:19.986 --> 00:01:34.892
+The second plot is the heat the anode holds, and the table gives each exposure's power and peaks. A place of the track is under the spot for only twelve microseconds, and rises by 1400 kelvin in that time.
+
+00:01:35.092 --> 00:01:48.199
+The rating chart is the power the cold tube takes for each exposure time. For twelve seconds it is about 58 kilowatts, so 54 was close to it, and too much once the anode is warm.
+
+00:01:48.399 --> 00:01:57.915
+Last, the disc's cross-section at the hottest moment: the heated track is the bright spot at the top right, and the graphite below stores the heat.
+
+00:01:58.115 --> 00:02:11.791
+Back at 400 milliamperes no limit is passed: the focal spot stays at 2540 degrees. The limits and the metals' properties are defaults, so take your tube's own from its data sheet.
+

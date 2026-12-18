@@ -17,6 +17,38 @@ pub(super) fn results(ui: &mut egui::Ui, id: &str, rows: &[(&str, String)]) {
     });
 }
 
+/// A name nothing has yet.
+pub(super) fn free_name(what: &str, taken: impl Fn(&str) -> bool) -> String {
+    (1..).map(|n| format!("{what} {n}")).find(|n| !taken(n)).unwrap_or_default()
+}
+
+/// The picker of one of a list, with its buttons to add and remove: what was done.
+#[derive(Default)]
+pub(super) struct Picked {
+    pub at: usize,
+    pub add: bool,
+    pub remove: bool,
+}
+
+/// `study` and `id` name the picker and its buttons for scenarios: `multiphysics:{study}_add_{id}`.
+pub(super) fn picker<'a>(ui: &mut egui::Ui, study: &str, id: &str, at: usize, names: impl Iterator<Item = &'a str> + Clone) -> Picked {
+    let mut out = Picked { at, ..Default::default() };
+    ui.horizontal(|ui| {
+        egui::ComboBox::from_id_salt(format!("multiphysics:{study}_{id}")).selected_text(names.clone().nth(at).unwrap_or_default()).show_ui(
+            ui,
+            |ui| {
+                for (i, name) in names.clone().enumerate() {
+                    ui.selectable_value(&mut out.at, i, name);
+                }
+            },
+        );
+        let many = names.clone().count() > 1;
+        out.remove = super::button(ui, "multiphysics.corrosion_remove", &format!("multiphysics:{study}_remove_{id}"), many).clicked();
+        out.add = super::button(ui, "multiphysics.corrosion_add", &format!("multiphysics:{study}_add_{id}"), true).clicked();
+    });
+    out
+}
+
 /// What a field holds.
 #[derive(Clone, Copy, PartialEq)]
 pub(super) enum Kind {

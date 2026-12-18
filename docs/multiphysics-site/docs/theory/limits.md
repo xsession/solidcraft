@@ -1,6 +1,7 @@
 # What it does not do
 
-Know these before trusting a number.
+Know these before trusting a number. This page is about airflow and heat; each of the
+[other studies](../studies/index.md) lists its own limits on its page.
 
 ## Physics
 

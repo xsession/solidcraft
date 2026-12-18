@@ -64,6 +64,16 @@
   dew. Coatings are used up by corrosion and sliding wear, films creep out of their pores, sliding
   wipes films off, and Holm's spot gives the contact's resistance, its own heating and when it
   passes a limit (`corrosion_report.json`). Example: `contact-corrosion`.
+- `xray_anode_heat_v1`: an `xray_anode_heat` case, the heat in an X-ray tube's anode over a list
+  of exposures. A place of a turning anode's track rises while the focal spot passes it as a
+  surface under a steady flux does; the track's mean flux spreads through the disc's cross-section
+  (finite volumes over radius and depth, layers of tungsten, molybdenum, graphite or copper,
+  implicit steps) and leaves by radiation and the bearing to a housing of one temperature with its
+  cooler. A fixed anode is the same disc with the spot at its centre. Reported: the focal spot's,
+  the track's, the anode's and the housing's temperature and the heat held over time, where a
+  limit is passed, the anode's heat capacity in joules and heat units, the time it takes to lose
+  half its heat, a rating chart (power against exposure time) and the cross-section's temperatures
+  at the hottest moment (`anode_report.json`). Example: `xray-anode-heat`.
 - A run's manifest now repeats the empty lists and tables of an acoustic, optical or vibration
   case. They were left out, so SolidCraft took the case for a changed one and refused the results.
 - `modes.vti` starts with the mode shapes and ends with the body numbers, so a plot opens on mode 1.

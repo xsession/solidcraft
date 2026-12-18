@@ -76,6 +76,57 @@ is shown (not saved); *none* reads or writes files only.
 | `multiphysics.result.export` | A run's original files and case, for ParaView, into a new folder | none |
 | `multiphysics.case.export` | A study's case as a new JSON file | none |
 
+## Other studies
+
+Sound, light, vibration, X-rays, corrosion and ionic wind: see [Other studies](../studies/index.md).
+Every `result` command reads a kept run and undoes nothing; `acoustics.wav` writes a file.
+
+| Command | Does | Undo |
+|---|---|---|
+| `multiphysics.acoustics.create` | A new acoustic study of the model: the air around or inside its bodies | one step |
+| `multiphysics.acoustics.set` | Change the run's length, the walls' and bodies' absorption, the rigid sides, the map frequencies | one step |
+| `multiphysics.acoustics.source` | Add, change or remove a sound source: point, level, signal | one step |
+| `multiphysics.acoustics.microphone` | Add, change or remove a microphone | one step |
+| `multiphysics.acoustics.result` | Each microphone's levels, spectrum, bands and peaks; the loudest places | none |
+| `multiphysics.acoustics.wav` | A microphone's sound as a WAV file | none |
+| `multiphysics.optics.create` | A new optical study of the model | one step |
+| `multiphysics.optics.set` | Change the default surface, the test objects, the bounce limit, the fraction that counts as blocked | one step |
+| `multiphysics.optics.surface` | A body's surface: absorb, mirror, diffuse, clear, grating, foam | one step |
+| `multiphysics.optics.source` | Add, change or remove a light source | one step |
+| `multiphysics.optics.receiver` | Add, change or remove a receiver (a photodiode) | one step |
+| `multiphysics.optics.detector` | Add, change or remove a detector plane | one step |
+| `multiphysics.optics.spectrometer` | Add, change or remove a spectrum meter, at a point or over an area | one step |
+| `multiphysics.optics.camera` | Add, change or remove a camera that draws a picture | one step |
+| `multiphysics.optics.room_light` | The light around the design, for leaks into a dark box | one step |
+| `multiphysics.optics.opening` | An opening to the room: an intake, a fan, a gap | one step |
+| `multiphysics.optics.result` | Receivers, detector planes, spectra, pictures, far field, absorbed power | none |
+| `multiphysics.vibration.create` | A new vibration study of the model | one step |
+| `multiphysics.vibration.set` | Change the cell size, the number of resonances, the damping, the response's range | one step |
+| `multiphysics.vibration.material` | A body's Young's modulus, Poisson's ratio and density | one step |
+| `multiphysics.vibration.support` | Hold a body, or the material around a point | one step |
+| `multiphysics.vibration.force` | A force at a point, for the frequency response | one step |
+| `multiphysics.vibration.probe` | A measuring point | one step |
+| `multiphysics.vibration.result` | The resonances, their shapes' bodies and masses, the response's peaks | none |
+| `multiphysics.scintillator.create` | A new study of X-rays in a detector's scintillator | one step |
+| `multiphysics.scintillator.set` | Change the beam, the crystal pixels, the light in the crystal | one step |
+| `multiphysics.scintillator.room_light` | Take the leaked room light of an optical study's run as the detector's stray light | one step |
+| `multiphysics.scintillator.result` | Spectrum, absorbed energy, collected light, crosstalk, efficiency, signal and noise | none |
+| `multiphysics.xray_tube.create` | A new study of magnets steering an X-ray tube's beam | one step |
+| `multiphysics.xray_tube.set` | Change the tube, the opening, the detector, a background field, the time to change the current over | one step |
+| `multiphysics.xray_tube.coil` | Add, change or remove an electromagnet | one step |
+| `multiphysics.xray_tube.current` | Keep one current for a coil | one step |
+| `multiphysics.xray_tube.result` | For each current the focal spot's shift and size, the beam's turn, the fields, the coils' data | none |
+| `multiphysics.xray_anode.create` | A new study of the heat in an X-ray tube's anode | one step |
+| `multiphysics.xray_anode.set` | Change the anode, the focal spot, the housing, the room, the limits, the repeats | one step |
+| `multiphysics.xray_anode.exposure` | Add, change or remove an exposure: kV, mA, seconds, pause | one step |
+| `multiphysics.xray_anode.result` | Temperatures and heat held over time, limits passed, the rating chart, the cross-section | none |
+| `multiphysics.corrosion.create` | A new study of corroding contacts | one step |
+| `multiphysics.corrosion.set` | Change the years, the contact, other vapours | one step |
+| `multiphysics.corrosion.period` | Add, change or remove a period of air and use | one step |
+| `multiphysics.corrosion.surface` | Add, change or remove a surface and its coatings | one step |
+| `multiphysics.corrosion.result` | Films, metal lost, the contact's resistance, each period's class | none |
+| `multiphysics.model.ion_wind` | Ionic wind in an airflow study of the model: emitters, collectors, grounded sides | one step |
+
 ## Studies in general
 
 | Command | Does | Undo |

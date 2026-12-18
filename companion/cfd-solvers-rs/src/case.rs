@@ -36,6 +36,7 @@ pub mod raytrace3d;
 pub mod scintillator;
 pub mod modal3d;
 pub mod rotating;
+pub mod anode_heat;
 pub mod contact_corrosion;
 pub mod tube_steering;
 mod turning;
@@ -379,6 +380,7 @@ pub enum Case {
     XrayScintillator(scintillator::ScintillatorCase),
     XrayTubeSteering(tube_steering::TubeSteeringCase),
     ContactCorrosion(contact_corrosion::ContactCorrosion),
+    XrayAnodeHeat(anode_heat::AnodeHeat),
     AcousticKspace2d {
         #[serde(default)]
         config: KSpace2DConfig,
@@ -549,6 +551,7 @@ impl Case {
             Self::XrayScintillator(..) => "xray_scintillator",
             Self::XrayTubeSteering(..) => "xray_tube_steering",
             Self::ContactCorrosion(..) => "contact_corrosion",
+            Self::XrayAnodeHeat(..) => "xray_anode_heat",
         }
     }
     pub fn run(&self, out: &Path) -> Result<RunManifest> {
@@ -609,6 +612,7 @@ impl Case {
                 "xray_scintillator_v1".into(),
                 "xray_tube_steering_v1".into(),
                 "contact_corrosion_v1".into(),
+                "xray_anode_heat_v1".into(),
                 "ionic_wind_v1".into(),
                 #[cfg(feature = "gpu")]
                 "gpu_lattice_flow_v1".into(),
@@ -686,6 +690,7 @@ impl Case {
             Self::XrayScintillator(c) => c.run(out, &mut m)?,
             Self::XrayTubeSteering(c) => c.run(out, &mut m)?,
             Self::ContactCorrosion(c) => c.run(out, &mut m)?,
+            Self::XrayAnodeHeat(c) => c.run(out, &mut m)?,
             Self::StructuralModal3d(c) => c.run(out, &mut m)?,
             Self::Poisson1d {
                 elements,
@@ -1219,7 +1224,7 @@ pub(crate) fn write_field(
     m.files.push(file.into());
     Ok(())
 }
-pub const SOLVERS: [&str; 51] = [
+pub const SOLVERS: [&str; 52] = [
     "poly_scalar_transport3d",
     "collocated_flow3d",
     "solid_heat3d",
@@ -1271,4 +1276,5 @@ pub const SOLVERS: [&str; 51] = [
     "xray_scintillator",
     "xray_tube_steering",
     "contact_corrosion",
+    "xray_anode_heat",
 ];

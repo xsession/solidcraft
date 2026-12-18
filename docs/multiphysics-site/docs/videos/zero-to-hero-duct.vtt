@@ -1,0 +1,35 @@
+WEBVTT
+
+00:00:00.000 --> 00:00:07.476
+We start with an empty design. The first study is of air and heat: a board with three warm parts in a duct.
+
+00:00:07.676 --> 00:00:17.824
+The duct is a box with a hole cut through it. Inside are the board, two chips, a transistor and a connector. They are ordinary bodies of the design.
+
+00:00:18.024 --> 00:00:27.822
+Now we switch to the Multiphysics workspace. The ribbon runs from left to right in the order you work: project, conditions, mesh, solve, results.
+
+00:00:28.022 --> 00:00:36.160
+Model study makes a study of the design's own bodies. This one is of the air inside the duct, with cells of four millimetres.
+
+00:00:36.360 --> 00:00:44.416
+Air enters at one open end at one metre a second, and leaves at the other. Each condition sits on a face of the model.
+
+00:00:45.816 --> 00:00:55.347
+With heat switched on, each part gets a material, the power it releases and the temperature it must stay under. Solid Materials shows them.
+
+00:00:55.547 --> 00:01:01.838
+Run starts the solver. It is a separate program, and the window stays free while it works.
+
+00:01:03.238 --> 00:01:13.024
+The run is kept in the design, with the exact input it came from. Parts lists every part with its temperature, its margin to the limit and a verdict.
+
+00:01:13.224 --> 00:01:24.775
+The two chips release 0.8 and 0.5 watts and the transistor 0.4. Each has a limit, and the run found how far below it each part stays.
+
+00:01:24.975 --> 00:01:34.123
+Colour by verdict paints the parts on the model: green passes, amber is near its limit, red is over it. The duct is drawn see-through.
+
+00:01:34.323 --> 00:01:43.342
+That is a complete study: bodies, conditions, heat, a run and a verdict for every part. The other studies follow the same path.
+

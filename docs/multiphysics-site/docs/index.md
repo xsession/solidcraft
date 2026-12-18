@@ -21,12 +21,22 @@ run at 0.5 m/s: amber is near its limit (Q1), green passes.*
 | **Run** | The native solver companion runs the case in its own process; results are kept in the design with the exact input they came from |
 | **Read** | Component table with margins and verdicts, colour by verdict or power, Find with rules on setup and results, cut and surface plots on the model, batch reports over several runs |
 
+## More than air
+
+The same workspace has studies of **sound, light, vibration, X-rays, corrosion and ionic wind**.
+They are made, run and read the same way: [Other studies](studies/index.md) has a page for each.
+
+![An optical study: a white LED over a disc, the rays it sent and the picture its camera drew](images/study-optics-results.png)
+
 ## How these pages are organised
 
 - **[Getting started](getting-started.md)**: run SolidCraft with the solver and open the
   workspace.
 - **[Tutorials](tutorials/index.md)**: one example, from an empty design to a report comparing
-  two runs. Each step names the button and the command behind it.
+  two runs. Each step names the button and the command behind it. [From nothing to
+  results](tutorials/zero-to-hero.md) has narrated videos.
+- **[Other studies](studies/index.md)**: acoustics, optics, vibration, X-ray tube and detector,
+  corrosion of contacts, ionic wind, and running on several graphics cards and servers.
 - **[Theory of operation](theory/index.md)**: what happens between the design and the
   numbers: how the case is built, what the solver solves, how results are matched back to
   parts, and how the 3-D view stays fast with many parts.

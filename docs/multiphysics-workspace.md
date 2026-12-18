@@ -959,6 +959,39 @@ field. Coordinates are the study's own; it does not use the design's bodies.
 
 The places and sizes in the commands are in metres, in the form in millimetres.
 
+## Heat in an X-ray tube's anode (cfd-solvers-rs 0.19.0)
+
+How hot the focal spot, the anode and the housing get over a list of exposures, and what power the
+tube takes for how long. *Project > New X-ray Anode Heat Study* sets this up
+(`multiphysics.xray_anode.create`, solver `xray_anode_heat`).
+
+- **Anode**: a disc of layers from the heated face, typed as `tungsten 1.5; molybdenum 12;
+  graphite 30` (material and thickness in mm; tungsten, molybdenum, graphite, copper). Its
+  diameter, bore, the track's diameter, the turns a second and the anode's angle, and the focal
+  spot as the beam shows it. On the anode the spot is longer by `1 / sin(angle)`. *Track diameter*
+  and *Rotation* both 0 make a fixed anode with the spot at its centre, such as a tungsten button
+  in copper.
+- **Housing**: the tube's housing with its oil as one temperature. It takes what the anode
+  radiates and what the bearing conducts, and its cooler gives that to the room. Without a
+  housing the anode radiates to the room.
+- **Exposures**: each with its voltage, current, time and the pause after it. The list is gone
+  through in its order as often as *Repeats* says, and the cooldown follows.
+- **Results** (*Point Parameters*): the focal spot's, the track's and the anode's mean
+  temperature and the heat held over time, each beside its limit, and where a limit was passed
+  (which, when, in which exposure and round). The heat the anode takes to its limit in joules
+  and heat units (1 J is 1.35 HU), how long it takes to lose half its heat, a rating chart (the
+  power the cold tube takes for each exposure time, and whether the focal spot or the anode
+  limits it) and the disc's cross-section at the hottest moment.
+
+About 1 % of the electrons' power leaves as X-rays (`1.1e-9 Z U`); the rest is heat. A place of
+the track is heated only while the spot passes it, some microseconds, and rises as a surface
+under a steady flux does; the track's mean flux spreads through the disc's cross-section, which
+is solved in radius and depth. Assumptions, all said in the run's notes: the metals'
+conductivity and heat capacity are fixed, near 1000 °C; the disc is flat, without its bevel; the
+rating chart leaves radiation out, which errs on the safe side. The limits (2600, 1300 and
+80 °C) are defaults: take them from the tube's data sheet. Electrons scattered back from the spot
+take the part you give them and are not followed to where they land.
+
 ## Corrosion of connectors, slip rings and coated metal (cfd-solvers-rs 0.19.0)
 
 How fast a contact tarnishes or corrodes, and what that does to its resistance. *Project > New

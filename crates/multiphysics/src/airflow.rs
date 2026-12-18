@@ -178,6 +178,8 @@ pub const OPTICS_COLOUR: Requirement = Requirement { capability: "optics_colour_
 pub const XRAY_SCINTILLATOR: Requirement = Requirement { capability: "xray_scintillator_v1", versions: &["0.19.0"] };
 /// Electromagnets beside an X-ray tube (`xray_tube_steering`).
 pub const XRAY_TUBE_STEERING: Requirement = Requirement { capability: "xray_tube_steering_v1", versions: &["0.19.0"] };
+/// Heat in an X-ray tube's anode (`xray_anode_heat`).
+pub const XRAY_ANODE_HEAT: Requirement = Requirement { capability: "xray_anode_heat_v1", versions: &["0.19.0"] };
 /// Films and corrosion on connectors, slip rings and coatings (`contact_corrosion`).
 pub const CONTACT_CORROSION: Requirement = Requirement { capability: "contact_corrosion_v1", versions: &["0.19.0"] };
 /// The natural frequencies of the model's bodies (`structural_modal3d`).
@@ -267,6 +269,10 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     }
     if crate::tube_steering::is_tube_steering(case) {
         out.push(XRAY_TUBE_STEERING);
+        return out;
+    }
+    if crate::anode_heat::is_anode_heat(case) {
+        out.push(XRAY_ANODE_HEAT);
         return out;
     }
     if crate::contact_corrosion::is_corrosion(case) {

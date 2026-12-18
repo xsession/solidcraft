@@ -8,7 +8,7 @@ use solidcraft_engine::multiphysics::Study;
 use solidcraft_engine::multiphysics::contact_corrosion::{Air, Contact, CorrosionResult, Layer, Metal, Period, Setup, Surface, is_corrosion};
 use solidcraft_theme::Tokens;
 
-use super::form::{Field, Form, Kind, Places, field, results, text_of, under};
+use super::form::{Field, Form, Kind, Places, field, free_name, picker, results, text_of, under};
 use super::{State, command, tr};
 use crate::SolveApp;
 
@@ -131,11 +131,6 @@ fn typed(setup: &Setup, form: &Form, layers: &[String]) -> Result<Setup, String>
     Ok(new)
 }
 
-/// A name nothing has yet.
-fn free_name(what: &str, taken: impl Fn(&str) -> bool) -> String {
-    (1..).map(|n| format!("{what} {n}")).find(|n| !taken(n)).unwrap_or_default()
-}
-
 fn new_period(setup: &Setup) -> Period {
     let mut p = setup.periods.last().cloned().unwrap_or(Period {
         name: String::new(),
@@ -176,32 +171,6 @@ fn new_contact(setup: &Setup) -> Option<Contact> {
     })
 }
 
-/// The picker of one of a list, with its buttons to add and remove: what was done.
-#[derive(Default)]
-struct Picked {
-    at: usize,
-    add: bool,
-    remove: bool,
-}
-
-fn picker<'a>(ui: &mut egui::Ui, id: &str, at: usize, names: impl Iterator<Item = &'a str> + Clone) -> Picked {
-    let mut out = Picked { at, ..Default::default() };
-    ui.horizontal(|ui| {
-        egui::ComboBox::from_id_salt(format!("multiphysics:corrosion_{id}")).selected_text(names.clone().nth(at).unwrap_or_default()).show_ui(
-            ui,
-            |ui| {
-                for (i, name) in names.clone().enumerate() {
-                    ui.selectable_value(&mut out.at, i, name);
-                }
-            },
-        );
-        let many = names.clone().count() > 1;
-        out.remove = super::button(ui, "multiphysics.corrosion_remove", &format!("multiphysics:corrosion_remove_{id}"), many).clicked();
-        out.add = super::button(ui, "multiphysics.corrosion_add", &format!("multiphysics:corrosion_add_{id}"), true).clicked();
-    });
-    out
-}
-
 /// The study's settings as a form.
 pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::Ui) {
     let t = Tokens::get();
@@ -238,7 +207,7 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
     form.show(ui, "corrosion_field", &under("", YEARS));
     ui.separator();
     ui.strong(tr("multiphysics.corrosion_air"));
-    let periods = picker(ui, "period", period, setup.periods.iter().map(|p| p.name.as_str()));
+    let periods = picker(ui, "corrosion", "period", period, setup.periods.iter().map(|p| p.name.as_str()));
     form.show(ui, "corrosion_field", &under(&format!("/periods/{period}"), PERIOD));
     if let Some(p) = setup.periods.get(period) {
         let mut outdoor = p.outdoor;
@@ -249,7 +218,7 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
     hint(ui, "multiphysics.corrosion_air_hint");
     ui.separator();
     ui.strong(tr("multiphysics.corrosion_surfaces"));
-    let surfaces = picker(ui, "surface", surface, setup.surfaces.iter().map(|s| s.name.as_str()));
+    let surfaces = picker(ui, "corrosion", "surface", surface, setup.surfaces.iter().map(|s| s.name.as_str()));
     form.show(ui, "corrosion_field", &under(&format!("/surfaces/{surface}"), &SURFACE));
     if let Some(text) = layers.get_mut(surface) {
         ui.label(tr("multiphysics.corrosion_layers"));

@@ -1578,6 +1578,48 @@ fn an_x_ray_tubes_magnets_and_currents_are_set() {
 }
 
 #[test]
+fn an_anodes_disc_housing_and_exposures_are_set() {
+    let mut s = duct_session();
+    let reply = s.execute("multiphysics.xray_anode.create", &json!({"name":"Tube"})).unwrap();
+    let id = reply["study"]["id"].as_str().unwrap().to_string();
+    assert_eq!(reply["study"]["case"]["solver"], "xray_anode_heat", "{reply}");
+    let run = |s: &mut Session, command: &str, mut params: serde_json::Value| {
+        params["id"] = json!(id);
+        params["expected_revision"] = json!(s.doc.multiphysics.study(&id).unwrap().revision);
+        s.execute(command, &params)
+    };
+    let case = reply["study"]["case"].clone();
+    let spiral = json!({"name":"Cardiac","kv":100.0,"ma":700.0,"seconds":5.0,"pause_s":60.0});
+    let reply = run(&mut s, "multiphysics.xray_anode.exposure", json!({"name":"Cardiac","exposure":spiral})).unwrap();
+    assert_eq!(reply["study"]["case"]["exposures"].as_array().unwrap().len(), case["exposures"].as_array().unwrap().len() + 1, "{reply}");
+    let mut longer = spiral.clone();
+    longer["seconds"] = json!(8.0);
+    let reply = run(&mut s, "multiphysics.xray_anode.exposure", json!({"name":"Cardiac","exposure":longer})).unwrap();
+    assert_eq!(reply["study"]["case"]["exposures"][2]["seconds"], json!(8.0), "{reply}");
+    run(&mut s, "multiphysics.xray_anode.exposure", json!({"name":"Cardiac","remove":true})).unwrap();
+    // A fixed anode of tungsten in copper, without a housing.
+    let button = json!({"diameter_m":0.04,"angle_deg":20.0,"layers":[{"material":"tungsten","thickness_m":0.002},{"material":"copper","thickness_m":0.04}]});
+    let reply = run(&mut s, "multiphysics.xray_anode.set", json!({"anode":button,"remove_housing":true,"repeats":2,"limits":{"track_c":2400.0}})).unwrap();
+    let case = &reply["study"]["case"];
+    assert_eq!((&case["repeats"], &case["limits"]["track_c"], case.get("housing")), (&json!(2), &json!(2400.0), None), "{reply}");
+    let housing = json!({"heat_capacity_j_per_k":5000.0,"cooling_w_per_k":10.0});
+    for (command, params) in [
+        ("multiphysics.xray_anode.set", json!({"repeats":0})),
+        ("multiphysics.xray_anode.set", json!({"focal_spot_m":[0.0,0.001]})),
+        ("multiphysics.xray_anode.set", json!({"housing":housing,"remove_housing":true})),
+        ("multiphysics.xray_anode.set", json!({"anode":{"diameter_m":0.04,"angle_deg":20.0,"rotation_hz":50.0,"layers":[{"material":"tungsten","thickness_m":0.002}]}})),
+        ("multiphysics.xray_anode.exposure", json!({"name":"ghost","remove":true})),
+        ("multiphysics.xray_anode.exposure", json!({"name":"Scout"})),
+        ("multiphysics.xray_anode.exposure", json!({"name":"Scout","exposure":{"name":"Scout","kv":1000.0,"ma":1.0,"seconds":1.0}})),
+    ] {
+        assert!(run(&mut s, command, params.clone()).is_err(), "{command} {params}");
+    }
+    assert!(s.execute("multiphysics.xray_anode.result", &json!({"id":id})).is_err());
+    let other = s.execute("multiphysics.corrosion.create", &json!({"name":"Rings"})).unwrap()["study"]["id"].as_str().unwrap().to_string();
+    assert!(s.execute("multiphysics.xray_anode.set", &json!({"id":other,"expected_revision":1,"repeats":2})).is_err());
+}
+
+#[test]
 fn a_contacts_air_coatings_and_contact_are_set() {
     let mut s = duct_session();
     let reply = s.execute("multiphysics.corrosion.create", &json!({"name":"Rings"})).unwrap();

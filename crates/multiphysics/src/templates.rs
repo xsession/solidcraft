@@ -18,6 +18,7 @@ const SOURCES: &[(&str, &str, &str)] = &[
         include_str!("../data/templates/contact-corrosion.json"),
     ),
     ("cosserat-cantilever", "Rods · Cosserat cantilever under gravity", include_str!("../data/templates/cosserat-cantilever.json")),
+    ("xray-anode-heat", "Radiation · Heat in an X-ray tube's anode", include_str!("../data/templates/xray-anode-heat.json")),
     ("xray-tube-steering", "Radiation · Electromagnet steering an X-ray tube's beam", include_str!("../data/templates/xray-tube-steering.json")),
     ("ct-scintillator", "Radiation · X-rays in a CT detector's scintillator", include_str!("../data/templates/ct-scintillator.json")),
     ("disc-spectrum", "Optics · colours a DVD throws, their spectrum and a picture", include_str!("../data/templates/disc-spectrum.json")),

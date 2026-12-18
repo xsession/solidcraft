@@ -79,6 +79,32 @@ python3 tools/climate_demo.py /path/to/universal-weather-node captions.srt
 python3 tools/make_demo_video.py plan.json climate-demo.mp4
 ```
 
+## The narrated videos
+
+The videos and GIFs of [tutorial 9](../tutorials/zero-to-hero.md) are made from the running app
+by three scripts in `docs/multiphysics-site/tools`:
+
+- `zero_to_hero.py` builds each study with commands, opens its panels with clicks, and writes a
+  *tour*: a picture of the window for each scene, with the sentence said over it.
+- `tour.py` is the small recorder it uses. Use it for a tour of your own.
+- `make_tour_video.py` reads each sentence with [Piper](https://github.com/rhasspy/piper), a
+  text-to-speech program that runs on your machine, and joins pictures and speech into an MP4
+  with a captions file and a GIF.
+
+```sh
+SOLIDCRAFT_CFD_SOLVE=/path/to/cfd-solve solidcraft --control 7979 &
+cd docs/multiphysics-site/tools
+python3 zero_to_hero.py /tmp/tours
+PIPER_VOICE=/path/to/voice.onnx \
+    python3 make_tour_video.py /tmp/tours/anode ../docs/videos/zero-to-hero-anode.mp4 \
+    --gif ../docs/images/hero-anode.gif
+```
+
+Piper and its voices are tools beside the repository, not part of it: nothing of them is
+copied in. The site's videos use the `en_US-ljspeech-medium` voice, trained on the
+public-domain LJ Speech recordings; another voice needs a model card that allows your use and
+its own `ATTRIBUTION.md` row. Without `PIPER_VOICE` the video is silent, with captions.
+
 ## The gantry tutorial's video
 
 The video of [tutorial 8](../tutorials/rotating-gantry.md) is made the same way, by

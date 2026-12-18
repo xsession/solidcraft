@@ -18,6 +18,8 @@ mod optics;
 mod parts;
 #[path = "multiphysics_scintillator.rs"]
 mod scintillator;
+#[path = "multiphysics_anode_heat.rs"]
+mod anode_heat;
 #[path = "multiphysics_corrosion.rs"]
 mod corrosion;
 #[path = "multiphysics_tube_steering.rs"]
@@ -43,7 +45,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("mesh: bounded indexed triangle surface. Reports index connectivity only; does not establish watertight geometry or solver readiness."),
     CommandSpec::new("multiphysics.catalog", "Multiphysics Catalogue", crate::checked!("multiphysics.catalog", catalog))
         .doc_only().noundo().icon("list").contract(&TypedContract::<Empty>::new()).output(output_schema_for::<CatalogReply>)
-        .params("No parameters. Original 34-profile inventory, 64 bounded Rust case templates and separate host status. Inventory is not execution qualification."),
+        .params("No parameters. Original 34-profile inventory, 65 bounded Rust case templates and separate host status. Inventory is not execution qualification."),
     CommandSpec::new("multiphysics.study.list", "List Multiphysics Studies", crate::checked!("multiphysics.study.list", list))
         .doc_only().noundo().icon("list").contract(&TypedContract::<Empty>::new()).output(output_schema_for::<ProjectReply>)
         .params("No parameters. Document-owned study and run summaries with case hashes; case payloads, manifests and artifact bytes are omitted."),
@@ -230,6 +232,18 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("multiphysics.xray_tube.result", "X-ray Tube Steering Result", crate::checked!("multiphysics.xray_tube.result", tube_steering::result))
         .doc_only().noundo().icon("inspect").contract(&TypedContract::<TubeSteeringResultInput>::new()).output(output_schema_for::<TubeSteeringResultReply>)
         .params("id, run_id? (default the latest). For each current the focal spot, its shift across the anode and up its slope, its size, the X-ray beam's direction, its turn in degrees and its shift on the detector, the strongest field and the cores' flux density; for each coil inductance, resistance, heat, and the voltage to hold and to change the current."),
+    CommandSpec::new("multiphysics.xray_anode.create", "New X-ray Anode Heat Study", crate::checked!("multiphysics.xray_anode.create", anode_heat::create))
+        .doc_only().icon("new").contract(&TypedContract::<AnodeHeatCreate>::new()).output(output_schema_for::<StudyReply>)
+        .params("name; setup? {anode, focal_spot_m, housing?, ambient_c?, limits?, exposures, repeats?, cooldown_s?, backscatter_part?, cells?, rating_s?} (absent: a CT tube's 200 mm anode of tungsten on molybdenum on graphite at 150 turns a second, a scout and a helical scan six times over). Heat in an X-ray tube's anode: no bodies of the model, the anode is a disc of layers. Metres, kV, mA, seconds, degrees Celsius."),
+    CommandSpec::new("multiphysics.xray_anode.set", "X-ray Anode Heat Settings", crate::checked!("multiphysics.xray_anode.set", anode_heat::set))
+        .doc_only().icon("settings").contract(&TypedContract::<AnodeHeatSet>::new()).output(output_schema_for::<StudyReply>)
+        .params("id, expected_revision; any of setup (all of it), anode {diameter_m, bore_diameter_m?, track_diameter_m and rotation_hz (both 0: a fixed anode, the spot at its centre), angle_deg, layers [{material (tungsten, molybdenum, graphite, copper), thickness_m, conductivity_w_per_m_k?, density_kg_per_m3?, specific_heat_j_per_kg_k?}] from the side the electrons hit, emissivity_top?, emissivity_bottom?, emissivity_rim? (0.3), start_c?}, focal_spot_m [width along the track, length as the beam shows it], housing {heat_capacity_j_per_k, cooling_w_per_k, bearing_w_per_k?, start_c?} or remove_housing: true (the anode then radiates to the room), ambient_c (25), limits {track_c? (2600), anode_c? (1300), housing_c? (80)}, repeats, cooldown_s, backscatter_part (0 to 0.6), rating_s (the rating chart's times; empty: none)."),
+    CommandSpec::new("multiphysics.xray_anode.exposure", "Exposure of the X-ray Tube", crate::checked!("multiphysics.xray_anode.exposure", anode_heat::exposure))
+        .doc_only().icon("settings").contract(&TypedContract::<AnodeHeatExposure>::new()).output(output_schema_for::<StudyReply>)
+        .params("id, expected_revision, name; exposure {name, kv, ma, seconds, pause_s?} adds it or replaces the one called name; remove: true takes it away. The list is gone through in its order, repeats times."),
+    CommandSpec::new("multiphysics.xray_anode.result", "X-ray Anode Heat Result", crate::checked!("multiphysics.xray_anode.result", anode_heat::result))
+        .doc_only().noundo().icon("inspect").contract(&TypedContract::<AnodeHeatResultInput>::new()).output(output_schema_for::<AnodeHeatResultReply>)
+        .params("id, run_id? (default the latest). Over time the focal spot's, the track's, the anode's mean and the housing's temperature and the heat held; for each exposure its power, heat, X-ray part, the rise of a place while the spot passes and its peaks; where a limit was passed (which, when, in which exposure and repeat); the anode's heat capacity, the heat to its limit in joules and heat units, the time to lose half the heat, the rating chart (power for each exposure time, and what limits it) and the cross-section's temperatures at the hottest moment."),
     CommandSpec::new("multiphysics.corrosion.create", "New Contact Corrosion Study", crate::checked!("multiphysics.corrosion.create", corrosion::create))
         .doc_only().icon("new").contract(&TypedContract::<CorrosionCreate>::new()).output(output_schema_for::<StudyReply>)
         .params("name; setup? {years, periods, surfaces, contact?, other_vapours?, pore_creep_ratio?, activation_kj_per_mol?, points?} (absent: ten years of a silver slip ring with its brush, a gold-plated connector pin and a bare copper terminal). Films and corrosion on connectors, slip rings and coated metal by humidity, temperature and the gases in the air (companion solver contact_corrosion). Metres, ppb, newtons. It uses no bodies of the model. In one undo step."),
