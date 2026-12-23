@@ -86,6 +86,7 @@ nav:
       - Drawing large assemblies: theory/drawing.md
       - What it does not do: theory/limits.md
       - Training cases: theory/training-cases.md
+  - Troubleshooting: troubleshooting.md
   - Reference:
       - Benchmarks: reference/benchmarks.md
       - Commands: reference/commands.md
