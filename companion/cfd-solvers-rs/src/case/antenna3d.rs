@@ -1101,8 +1101,12 @@ impl AntennaFdtd3dCase {
         let sides = self.surface(&g, n);
         let probes: Vec<[usize; 3]> = self.probes.iter().map(|p| [0, 1, 2].map(|b| g.a[b].nearest(p.position_m[b]).clamp(1, n[b] - 1))).collect();
         let mut runs = Vec::new();
+        let mut progress = super::poly::Progress::new(out, most * excited.len());
         for (order, &port) in excited.iter().enumerate() {
-            let run = self.excite(&g, &ca, &cb, &gaps, port, dt, most, &band, &surface_hz, &field_hz, &sides, &probes, order == 0)?;
+            let run = self.excite(&g, &ca, &cb, &gaps, port, dt, most, &band, &surface_hz, &field_hz, &sides, &probes, order == 0, &mut |step, left_db| {
+                let goal = serde_json::json!([{"name": "Field energy left", "value": left_db, "unit": "dB", "converged": left_db <= -self.settle_db}]);
+                progress.step(order * most + step, step as f64 * dt, &goal);
+            })?;
             if run.left_db > -self.settle_db {
                 notes.push(format!(
                     "the run for port {} stopped after {} steps with {:.0} dB of its energy left: resonances are not fully resolved",
@@ -1111,6 +1115,7 @@ impl AntennaFdtd3dCase {
             }
             runs.push(run);
         }
+        progress.finish();
 
         // -- scattering parameters ----------------------------------------------------------------
         // s[i][j]: into port i, from excited port j.
@@ -1367,6 +1372,7 @@ impl AntennaFdtd3dCase {
         sides: &[Side],
         probes: &[[usize; 3]],
         fields: bool,
+        report: &mut dyn FnMut(usize, f64),
     ) -> Result<Run> {
         let tau = std::f64::consts::TAU;
         let zero = || -> Field { [vec![0.0; g.all], vec![0.0; g.all], vec![0.0; g.all]] };
@@ -1489,6 +1495,7 @@ impl AntennaFdtd3dCase {
                 require(energy.is_finite(), "the field stopped being finite; the run diverged")?;
                 top = top.max(energy);
                 run.left_db = 10.0 * (energy / top.max(1e-300)).max(1e-30).log10();
+                report(n + 1, run.left_db);
                 if n > over && run.left_db <= -self.settle_db {
                     break;
                 }
