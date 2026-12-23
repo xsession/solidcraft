@@ -305,6 +305,7 @@ pub(super) fn results_panel(app: &mut SolveApp, state: &mut State, study: &Study
         ui.separator();
         ui.strong(format!("{:.4} GHz", field.frequency_hz / 1e9));
         egui::Grid::new(format!("multiphysics:antenna_field_{}", field.frequency_hz)).striped(true).show(ui, |ui| {
+            ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Extend);
             for (key, value) in [
                 ("multiphysics.antenna_gain", format!("{:.2} dBi", field.gain_dbi)),
                 ("multiphysics.antenna_directivity", format!("{:.2} dBi", field.directivity_dbi)),

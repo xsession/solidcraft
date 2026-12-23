@@ -881,9 +881,9 @@ fn node_for(id: &str) -> Option<Node> {
     })
 }
 
-/// Commands that stay in their group's menu (and the menu bar) instead of the ribbon row: one
+/// Commands that stay in the menu bar instead of the ribbon row: one
 /// row of every command squeezed each button to its narrowest and cut most labels short.
-const MENU_ONLY: &[&str] = &[
+pub(super) const MENU_ONLY: &[&str] = &[
     "acoustic_study",
     "antenna_study",
     "optical_study",
