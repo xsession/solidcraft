@@ -25,6 +25,8 @@ pub enum WriteTo {
     Disk,
     /// A download.
     Download,
+    /// The page that hosts the app and keeps the designs (`host.rs`).
+    Host,
     /// Kept only in memory (uploads).
     Memory,
 }
@@ -36,6 +38,8 @@ pub fn route(path: &str) -> WriteTo {
         WriteTo::Opfs
     } else if parse(path).is_some() {
         WriteTo::Disk
+    } else if crate::host::name(path).is_some() {
+        WriteTo::Host
     } else if path.starts_with(DOWNLOADS_PREFIX) {
         WriteTo::Download
     } else {
@@ -49,7 +53,7 @@ pub fn design_save_route(path: &str) -> Result<WriteTo, &'static str> {
     let target = route(path);
     let valid = match target {
         WriteTo::Opfs => path.strip_prefix(OPFS_PREFIX).is_some_and(|name| !name.is_empty() && !name.contains('/')),
-        WriteTo::Disk | WriteTo::Download => true,
+        WriteTo::Disk | WriteTo::Download | WriteTo::Host => true,
         WriteTo::Memory => false,
     };
     if valid { Ok(route(path)) } else { Err("this browser cannot keep a design at that path; use Save As to choose a file") }
@@ -749,10 +753,25 @@ mod tests {
 
     #[test]
     fn design_saves_require_persistent_routes() {
-        for path in ["/x/y.sc", "/upload/part.sc", "/tmp/script.sc", "/disk/", "/disk/id/folder/part.sc", "/opfs/folder/part.sc", "/opfs/"] {
+        for path in [
+            "/x/y.sc",
+            "/upload/part.sc",
+            "/tmp/script.sc",
+            "/disk/",
+            "/disk/id/folder/part.sc",
+            "/opfs/folder/part.sc",
+            "/opfs/",
+            "/host/",
+            "/host/folder/part.sc",
+        ] {
             assert!(design_save_route(path).is_err(), "{path}");
         }
-        for (path, target) in [("/opfs/part.sc", WriteTo::Opfs), ("/downloads/part.sc", WriteTo::Download), ("/disk/18f-2a/part.sc", WriteTo::Disk)] {
+        for (path, target) in [
+            ("/opfs/part.sc", WriteTo::Opfs),
+            ("/downloads/part.sc", WriteTo::Download),
+            ("/disk/18f-2a/part.sc", WriteTo::Disk),
+            ("/host/part.sc", WriteTo::Host),
+        ] {
             assert_eq!(design_save_route(path), Ok(target));
         }
         // The disk writer must still check whether a syntactically valid handle
