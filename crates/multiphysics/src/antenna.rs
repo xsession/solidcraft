@@ -5,7 +5,7 @@
 //! The case is the companion's (`antenna_fdtd3d_v1`). It meshes the bodies itself: a conductor
 //! thinner than `sheet_mm`, such as a board's copper, is a sheet. Results are read from the
 //! run's report (`antenna_report.json`), its Touchstone file (`antenna.sNp`), its pattern
-//! (`pattern.csv`) and its field maps (`antenna.vti`).
+//! (`pattern.csv`) and its field maps (`antenna.vti`, and `antenna_layer.vti` in the port's layer).
 use std::collections::{BTreeMap, BTreeSet};
 
 use schemars::JsonSchema;
@@ -25,6 +25,7 @@ pub const REPORT: &str = "antenna_report.json";
 /// The companion's limits (see its `antenna3d` module).
 pub const MAX_PORTS: usize = 8;
 pub const MAX_PROBES: usize = 32;
+pub const MAX_LUMPED: usize = 64;
 pub const MAX_FIELD_FREQUENCIES: usize = 4;
 
 /// What a body is made of, for radio waves.
@@ -62,6 +63,28 @@ pub struct ModelPort {
     pub resistance_ohm: f64,
     /// Sends a pulse in a run of its own; otherwise it only ends in its resistance.
     pub excited: bool,
+}
+
+/// A resistor, coil and capacitor, in series or side by side, between two conductors. What is not
+/// given is not there.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ModelLumped {
+    pub name: String,
+    /// Its two ends, on the two conductors, mm; they differ along one axis.
+    pub from_mm: [f64; 3],
+    pub to_mm: [f64; 3],
+    /// Its width along one other axis, mm.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub across_mm: Option<[f64; 3]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resistance_ohm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inductance_h: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacitance_f: Option<f64>,
+    #[serde(default)]
+    pub parallel: bool,
 }
 
 /// A point whose field strength is recorded over the band.
@@ -104,6 +127,9 @@ pub struct ModelAntenna {
     pub materials: BTreeMap<String, RadioMaterial>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub ports: Vec<ModelPort>,
+    /// Parts soldered in.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub lumped: Vec<ModelLumped>,
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub probes: Vec<ModelFieldProbe>,
 }
@@ -123,6 +149,7 @@ impl Default for ModelAntenna {
             power_w: 1.0,
             materials: BTreeMap::new(),
             ports: Vec::new(),
+            lumped: Vec::new(),
             probes: Vec::new(),
         }
     }
@@ -215,6 +242,29 @@ impl ModelAntenna {
                 return Err(bad(format!("{}: the resistance is 0.1 ohm to 100 kohm", p.name)));
             }
         }
+        if self.lumped.len() > MAX_LUMPED {
+            return Err(bad(format!("at most {MAX_LUMPED} lumped parts")));
+        }
+        for p in &self.lumped {
+            if !name_ok(&p.name) || !names.insert(p.name.as_str()) {
+                return Err(bad("lumped parts need names of 1 to 80 characters that no port and no other part has"));
+            }
+            if !(point_ok(&p.from_mm) && point_ok(&p.to_mm)) {
+                return Err(bad(format!("{}: its points are not finite", p.name)));
+            }
+            let Some(axis) = only_axis(&p.from_mm, &p.to_mm) else {
+                return Err(bad(format!("{}: its two points differ along exactly one of X, Y and Z", p.name)));
+            };
+            if let Some(w) = p.across_mm
+                && !(w.iter().all(|v| v.is_finite() && *v >= 0.0) && w[axis] == 0.0 && w.iter().filter(|v| **v > 0.0).count() <= 1)
+            {
+                return Err(bad(format!("{}: it reaches across along one axis other than its own", p.name)));
+            }
+            let values = [p.resistance_ohm, p.inductance_h, p.capacitance_f];
+            if values.iter().flatten().count() == 0 || !values.iter().flatten().all(|v| positive(*v)) {
+                return Err(bad(format!("{}: a resistance, an inductance or a capacitance above 0", p.name)));
+            }
+        }
         names.clear();
         for p in &self.probes {
             if !name_ok(&p.name) || !names.insert(p.name.as_str()) || !point_ok(&p.point_mm) {
@@ -277,6 +327,24 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
         })
         .collect();
     let probes: Vec<Value> = antenna.probes.iter().map(|p| json!({"name": p.name, "position_m": metres(&p.point_mm)})).collect();
+    let lumped: Vec<Value> = antenna
+        .lumped
+        .iter()
+        .map(|p| {
+            let mut part = json!({"name": p.name, "from_m": metres(&p.from_mm), "to_m": metres(&p.to_mm), "parallel": p.parallel});
+            if let Some(object) = part.as_object_mut() {
+                if let Some(across) = &p.across_mm {
+                    object.insert("across_m".into(), json!(metres(across)));
+                }
+                for (key, value) in [("resistance_ohm", p.resistance_ohm), ("inductance_h", p.inductance_h), ("capacitance_f", p.capacitance_f)] {
+                    if let Some(value) = value {
+                        object.insert(key.into(), json!(value));
+                    }
+                }
+            }
+            part
+        })
+        .collect();
     let mut case = base.clone();
     if let Some(object) = case.as_object_mut() {
         object.clear();
@@ -297,6 +365,9 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
             ("power_w", json!(antenna.power_w)),
         ] {
             object.insert(key.into(), value);
+        }
+        if !lumped.is_empty() {
+            object.insert("lumped".into(), Value::Array(lumped));
         }
         if link.margin_mm > 0.0 {
             object.insert("margin_m".into(), json!(link.margin_mm / 1000.0));
@@ -382,6 +453,29 @@ pub struct PortResult {
     pub excited: bool,
 }
 
+/// What a lumped part carries at one field frequency, for the source's power.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LumpedPoint {
+    pub frequency_hz: f64,
+    /// Effective values.
+    pub voltage_v: f64,
+    pub current_a: f64,
+    pub heat_w: f64,
+}
+
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct LumpedResult {
+    pub name: String,
+    pub at: Vec<LumpedPoint>,
+}
+
+/// A resonance found in the ringing after the pulse.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
+pub struct Resonance {
+    pub frequency_hz: f64,
+    pub q: f64,
+}
+
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct GridResult {
     pub cells: [u64; 3],
@@ -404,6 +498,11 @@ pub struct AntennaResult {
     pub emission: Emission,
     #[serde(default)]
     pub probes: Vec<ProbeResult>,
+    #[serde(default)]
+    pub lumped: Vec<LumpedResult>,
+    /// Resonances in the band, when the run found any.
+    #[serde(default)]
+    pub resonances: Vec<Resonance>,
     pub grid: GridResult,
     #[serde(default)]
     pub notes: Vec<String>,

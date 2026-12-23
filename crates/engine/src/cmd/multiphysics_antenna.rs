@@ -8,7 +8,7 @@ use super::{parse, reply, selected};
 use crate::schema::multiphysics::*;
 use crate::{Result, Session, params::bad};
 use serde_json::Value;
-use solidcraft_multiphysics::antenna::{self, AntennaResult, ModelAntenna, ModelFieldProbe, ModelPort};
+use solidcraft_multiphysics::antenna::{self, AntennaResult, ModelAntenna, ModelFieldProbe, ModelLumped, ModelPort};
 use solidcraft_multiphysics::model::ModelLink;
 use solidcraft_multiphysics::{RunEvidence, Study};
 use std::sync::Arc;
@@ -155,6 +155,57 @@ pub(super) fn port(session: &mut Session, params: &Value) -> Result<Value> {
             resistance_ohm: input.resistance_ohm.unwrap_or(50.0),
             excited: input.excited.unwrap_or(true),
         }),
+    }
+    commit(session, &input.id, input.expected_revision, link)
+}
+
+pub(super) fn lumped(session: &mut Session, params: &Value) -> Result<Value> {
+    let input: AntennaLumpedInput = parse(params)?;
+    let (_, mut link) = linked(session, &input.id)?;
+    let a = antenna_of(&mut link)?;
+    let found = a.lumped.iter().position(|p| p.name == input.name);
+    if input.remove {
+        let at = found.ok_or_else(|| bad("name", format!("the study has no lumped part called {}", input.name)))?;
+        a.lumped.remove(at);
+        return commit(session, &input.id, input.expected_revision, link);
+    }
+    let at = match found {
+        Some(at) => at,
+        None => {
+            a.lumped.push(ModelLumped {
+                name: input.name.trim().to_string(),
+                from_mm: input.from_mm.ok_or_else(|| bad("from_mm", "a new part needs its two points"))?,
+                to_mm: input.to_mm.ok_or_else(|| bad("to_mm", "a new part needs its two points"))?,
+                across_mm: None,
+                resistance_ohm: None,
+                inductance_h: None,
+                capacitance_f: None,
+                parallel: false,
+            });
+            a.lumped.len() - 1
+        }
+    };
+    let p = &mut a.lumped[at];
+    if let Some(v) = input.from_mm {
+        p.from_mm = v;
+    }
+    if let Some(v) = input.to_mm {
+        p.to_mm = v;
+    }
+    if let Some(v) = input.across_mm {
+        p.across_mm = v.iter().any(|w| *w != 0.0).then_some(v);
+    }
+    for (slot, value) in [
+        (&mut p.resistance_ohm, input.resistance_ohm),
+        (&mut p.inductance_h, input.inductance_h),
+        (&mut p.capacitance_f, input.capacitance_f),
+    ] {
+        if let Some(v) = value {
+            *slot = (v != 0.0).then_some(v);
+        }
+    }
+    if let Some(v) = input.parallel {
+        p.parallel = v;
     }
     commit(session, &input.id, input.expected_revision, link)
 }

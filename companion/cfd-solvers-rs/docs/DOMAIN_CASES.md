@@ -19,6 +19,7 @@ values.
 | `tcad_diode1d` | 1-D drift–diffusion PN or PIN diode, Gummel iteration, IV and CV sweeps | `equilibrium.csv`, `iv.csv`, `cv.csv` | Built-in potential 0.595 V (2 V_T ln(N/n_i)); forward ideality 1.0–1.3 |
 | `battery_cell` | Graphite/NMC SPM, SPMe or DFN cell, or a series SPMe pack; piecewise-constant current with cut-offs | `cycle.csv`, `cycle_summary.json` | 0.25 A discharge delivers 0.286 Ah to 2.8 V |
 | `wire_antenna` | Centre-fed straight dipole (or monopole over PEC) by Harrington pulse-basis MoM | `impedance.csv`, `current_distribution.csv` | 0.48 m dipole resonates at 290.8 MHz (0.465 λ) with 71.9 Ω |
+| `antenna_fdtd3d` | 3-D FDTD on a graded grid of boxes, sheets, strips and strands with loss, lumped parts and ports, open (absorbing) boundaries; S-parameters, pattern, near field and heat | `antenna.sNp`, `pattern.csv`, `antenna.vti`, `antenna_layer.vti`, `antenna_report.json` | `tests/antenna3d.rs`: a half-wave dipole, straight, turned and round patches, a microstrip line and a round can against their formulas |
 | `maxwell3d` | 3-D Yee FDTD, PEC/PMC walls, Gaussian or soft point-pulse excitation, probes | `energy.csv`, `probes.csv`, `fields.vtu` | Field energy is constant to 2 % after the pulse |
 | `edge_cavity3d` | Nédélec tetrahedral FEM of a PEC box driven by an edge current port | `port_impedance.csv`, `electric_field.vtu` | First resonance 3.23 GHz on 144 tetrahedra vs TE101 3.35 GHz (−3.6 %) |
 | `pdn_ir_drop` | Resistive power-plane grid with VRM sources and loads | `pdn_voltage.vtu` | 11.7 mV maximum drop for 3.5 A |

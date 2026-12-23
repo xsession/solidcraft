@@ -25,6 +25,8 @@ pub(super) struct AntennaUi {
     from: [String; 3],
     to: [String; 3],
     resistance: String,
+    /// A lumped part's value, as typed: `50`, `3.3nH`, `1pF`.
+    value: String,
     /// The body whose material is being set, its permittivity and loss tangent, as typed.
     body: String,
     permittivity: String,
@@ -44,6 +46,35 @@ fn base(study: &Study) -> Value {
 
 fn number(text: &str) -> Option<f64> {
     text.trim().parse::<f64>().ok().filter(|v| v.is_finite())
+}
+
+/// A lumped part's value with its unit: ohm when there is none, H or F otherwise.
+fn part_value(text: &str) -> Option<(&'static str, f64)> {
+    let text = text.trim();
+    let (key, rest) = if let Some(rest) = text.strip_suffix('H') {
+        ("inductance_h", rest)
+    } else if let Some(rest) = text.strip_suffix('F') {
+        ("capacitance_f", rest)
+    } else {
+        ("resistance_ohm", text.trim_end_matches('Ω'))
+    };
+    let rest = rest.trim();
+    let (digits, scale) = match rest.chars().last()? {
+        'f' => (&rest[..rest.len() - 1], 1e-15),
+        'p' => (&rest[..rest.len() - 1], 1e-12),
+        'n' => (&rest[..rest.len() - 1], 1e-9),
+        'u' => (&rest[..rest.len() - 1], 1e-6),
+        'k' => (&rest[..rest.len() - 1], 1e3),
+        _ => (rest, 1.0),
+    };
+    number(digits).filter(|v| *v > 0.0).map(|v| (key, v * scale))
+}
+
+/// What a lumped part is, in the units its values are read in.
+fn part_label(part: &solidcraft_engine::multiphysics::antenna::ModelLumped) -> String {
+    let values = [(part.resistance_ohm, 1.0, "Ω"), (part.inductance_h, 1e9, "nH"), (part.capacitance_f, 1e12, "pF")];
+    let list: Vec<String> = values.iter().filter_map(|(v, k, unit)| v.map(|v| format!("{} {unit}", (v * k * 1e4).round() / 1e4))).collect();
+    list.join(if part.parallel { " ∥ " } else { " + " })
 }
 
 fn point(text: &[String; 3]) -> Option<[f64; 3]> {
@@ -134,6 +165,14 @@ pub(super) fn setup_panel(app: &mut SolveApp, state: &mut State, study: &Study, 
             ui.label(format!("{} · {} Ω{ends}", port.name, port.resistance_ohm));
             if crate::ui_kit::button(ui, tr("multiphysics.antenna_remove"), crate::ui_kit::Button::Small).clicked() {
                 remove = Some(("multiphysics.antenna.port", port.name.clone()));
+            }
+        });
+    }
+    for part in &radio.lumped {
+        ui.horizontal(|ui| {
+            ui.label(format!("{} · {}", part.name, part_label(part)));
+            if crate::ui_kit::button(ui, tr("multiphysics.antenna_remove"), crate::ui_kit::Button::Small).clicked() {
+                remove = Some(("multiphysics.antenna.lumped", part.name.clone()));
             }
         });
     }
@@ -232,13 +271,19 @@ fn place(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::Ui
     crate::ui_kit::row(ui, tr("multiphysics.antenna_resistance"), |ui| {
         ui.add(egui::TextEdit::singleline(&mut ui_state.resistance).hint_text("50").desired_width(56.0));
     });
+    crate::ui_kit::row(ui, tr("multiphysics.antenna_part_value"), |ui| {
+        let response = ui.add(egui::TextEdit::singleline(&mut ui_state.value).hint_text("50, 3.3nH, 1pF").desired_width(90.0));
+        crate::scenario::publish_target("multiphysics:antenna_part_value", response.rect);
+    });
+    let part_of = part_value(&ui_state.value);
     let (from, to) = (point(&ui_state.from), point(&ui_state.to));
     let name = ui_state.name.trim().to_string();
     let resistance = number(&ui_state.resistance).unwrap_or(50.0);
-    let (mut port, mut probe) = (false, false);
+    let (mut port, mut probe, mut part) = (false, false, false);
+    let ends = !name.is_empty() && from.is_some() && to.is_some();
     ui.horizontal(|ui| {
-        port = super::button(ui, "multiphysics.antenna_add_port", "multiphysics:antenna_add_port", !name.is_empty() && from.is_some() && to.is_some())
-            .clicked();
+        port = super::button(ui, "multiphysics.antenna_add_port", "multiphysics:antenna_add_port", ends).clicked();
+        part = super::button(ui, "multiphysics.antenna_add_part", "multiphysics:antenna_add_part", ends && part_of.is_some()).clicked();
         probe =
             super::button(ui, "multiphysics.antenna_add_probe", "multiphysics:antenna_add_probe", !name.is_empty() && from.is_some()).clicked();
     });
@@ -249,6 +294,13 @@ fn place(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::Ui
         params["to_mm"] = json!(to);
         params["resistance_ohm"] = json!(resistance);
         "multiphysics.antenna.port"
+    } else if part {
+        params["from_mm"] = json!(from);
+        params["to_mm"] = json!(to);
+        if let Some((key, value)) = part_of {
+            params[key] = json!(value);
+        }
+        "multiphysics.antenna.lumped"
     } else if probe {
         params["point_mm"] = json!(from);
         "multiphysics.antenna.probe"
@@ -342,7 +394,7 @@ pub(super) fn results_panel(app: &mut SolveApp, state: &mut State, study: &Study
     ui.label(RichText::new(tr("multiphysics.antenna_map_hint")).small().color(t.text_dim));
 }
 
-/// Ports and probes drawn over the model.
+/// Ports, lumped parts and probes drawn over the model.
 pub(super) fn overlay(app: &mut SolveApp, _state: &mut State, study: &Study, ui: &egui::Ui, rect: egui::Rect) {
     let Some(radio) = antenna(study).cloned() else { return };
     let t = Tokens::get();
@@ -356,11 +408,30 @@ pub(super) fn overlay(app: &mut SolveApp, _state: &mut State, study: &Study, ui:
             super::model_ui::tag(&painter, rect, to + egui::vec2(8.0, -8.0), &port.name, t.warning);
         }
     }
+    for part in &radio.lumped {
+        if let (Some(from), Some(to)) = (to_screen(part.from_mm), to_screen(part.to_mm)) {
+            painter.line_segment([from, to], Stroke::new(3.0, t.accent));
+            super::model_ui::tag(&painter, rect, to + egui::vec2(8.0, -8.0), &part.name, t.accent);
+        }
+    }
     for probe in &radio.probes {
         if let Some(at) = to_screen(probe.point_mm) {
             painter.circle_filled(at, 5.0, t.accent);
             super::model_ui::tag(&painter, rect, at + egui::vec2(8.0, -8.0), &probe.name, t.accent);
         }
     }
-    crate::scenario::publish_count("multiphysics:antenna_marks", (radio.ports.len() + radio.probes.len()) as f64);
+    crate::scenario::publish_count("multiphysics:antenna_marks", (radio.ports.len() + radio.lumped.len() + radio.probes.len()) as f64);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::part_value;
+
+    #[test]
+    fn a_part_value_reads_its_unit_and_prefix() {
+        let close = |text: &str, key: &str, value: f64| part_value(text).is_some_and(|(k, v)| k == key && (v / value - 1.0).abs() < 1e-9);
+        assert!(close("50", "resistance_ohm", 50.0) && close("4.7k", "resistance_ohm", 4700.0) && close("50 Ω", "resistance_ohm", 50.0));
+        assert!(close("3.3nH", "inductance_h", 3.3e-9) && close(" 1 pF ", "capacitance_f", 1e-12));
+        assert!(part_value("").is_none() && part_value("nH").is_none() && part_value("-3").is_none() && part_value("0").is_none());
+    }
 }

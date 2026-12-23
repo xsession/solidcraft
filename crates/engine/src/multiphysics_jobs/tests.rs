@@ -1394,6 +1394,21 @@ fn an_antenna_study_takes_materials_ports_and_probes_and_warms_an_airflow_study(
     let reply = s.execute("multiphysics.antenna.set", &json!({"id":id,"expected_revision":r,"field_hz":[1.5e9],"power_w":2.0,"margin_mm":40.0})).unwrap();
     assert_eq!(reply["study"]["case"]["margin_m"], 0.04, "{reply}");
     assert_eq!(reply["study"]["case"]["power_w"], 2.0, "{reply}");
+    // A lumped part: added, given another value, taken out.
+    let r = revision(&s);
+    let part = json!({"id":id,"expected_revision":r,"name":"C1","from_mm":[20.0,0.0,0.0],"to_mm":[20.0,0.0,2.0],"across_mm":[0.0,0.5,0.0],"capacitance_f":1e-12});
+    let reply = s.execute("multiphysics.antenna.lumped", &part).unwrap();
+    assert_eq!(reply["study"]["case"]["lumped"][0]["to_m"], json!([0.02, 0.0, 0.002]), "{reply}");
+    assert_eq!(reply["study"]["case"]["lumped"][0]["capacitance_f"], json!(1e-12), "{reply}");
+    let r = revision(&s);
+    let reply =
+        s.execute("multiphysics.antenna.lumped", &json!({"id":id,"expected_revision":r,"name":"C1","resistance_ohm":2.0,"capacitance_f":0.0})).unwrap();
+    assert_eq!(reply["study"]["case"]["lumped"][0]["resistance_ohm"], 2.0, "{reply}");
+    assert!(reply["study"]["case"]["lumped"][0].get("capacitance_f").is_none(), "{reply}");
+    let r = revision(&s);
+    assert!(s.execute("multiphysics.antenna.lumped", &json!({"id":id,"expected_revision":r,"name":"C1","resistance_ohm":0.0})).is_err());
+    let reply = s.execute("multiphysics.antenna.lumped", &json!({"id":id,"expected_revision":r,"name":"C1","remove":true})).unwrap();
+    assert!(reply["study"]["case"].get("lumped").is_none(), "{reply}");
     // Refusals: a stale revision, an unknown body, a slanted port, a field outside the band, no run.
     let r = revision(&s);
     assert!(s.execute("multiphysics.antenna.probe", &json!({"id":id,"expected_revision":r - 1,"name":"b","point_mm":[0,0,0]})).is_err());

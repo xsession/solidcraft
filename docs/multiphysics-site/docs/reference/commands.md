@@ -111,6 +111,7 @@ Every `result` command reads a kept run and undoes nothing; `acoustics.wav` writ
 | `multiphysics.antenna.set` | Change the band, the air around, the cells, the settling, the field frequencies, the emission points and distance | one step |
 | `multiphysics.antenna.material` | A body's radio material: metal or dielectric | one step |
 | `multiphysics.antenna.port` | Add, change or remove a port between two points (1 to 8) | one step |
+| `multiphysics.antenna.lumped` | Add, change or remove a resistor, coil or capacitor between two points (at most 64) | one step |
 | `multiphysics.antenna.probe` | Add, change or remove a field probe | one step |
 | `multiphysics.antenna.result` | S-parameters, gain, efficiency, heat per body, field strength, and the Touchstone file's text | none |
 | `multiphysics.scintillator.create` | A new study of X-rays in a detector's scintillator | one step |

@@ -1386,6 +1386,35 @@ pub struct AntennaPortInput {
     pub remove: bool,
 }
 
+/// `multiphysics.antenna.lumped`: add, change or remove a resistor, coil or capacitor.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AntennaLumpedInput {
+    pub id: String,
+    pub expected_revision: u64,
+    pub name: String,
+    /// Its two ends, on two conductors, mm (needed for a new one).
+    #[serde(default)]
+    pub from_mm: Option<[f64; 3]>,
+    #[serde(default)]
+    pub to_mm: Option<[f64; 3]>,
+    /// Its width along one other axis, mm (all 0: a single line).
+    #[serde(default)]
+    pub across_mm: Option<[f64; 3]>,
+    /// 0 takes a value out again.
+    #[serde(default)]
+    pub resistance_ohm: Option<f64>,
+    #[serde(default)]
+    pub inductance_h: Option<f64>,
+    #[serde(default)]
+    pub capacitance_f: Option<f64>,
+    /// Side by side instead of one after the other.
+    #[serde(default)]
+    pub parallel: Option<bool>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
 /// `multiphysics.antenna.probe`: add, move or remove a field probe.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]

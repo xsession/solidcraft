@@ -15,8 +15,17 @@
 //! distance; the fields in the bodies give the heat made in each. Losses of the metal are found
 //! from the field along its surface afterwards and do not act back on the field.
 //!
-//! What it is not: a curved or tilted surface is a staircase, metal has no thickness as a sheet,
-//! and materials do not change with frequency (loss is set at the middle of the band).
+//! Curved and slanted metal is cut where it lies: an edge of the grid that is partly in metal
+//! counts with its free length only, a cell's face with its free area (`Cut`). The thickness of
+//! a sheet widens it by what the fields on its narrow sides carry (`grown`). A resistor, coil or
+//! capacitor, or a series or parallel circuit of them, sits in a gap as a port does (`Lumped`).
+//! When only resonances are left ringing, the rest of their ringing is computed instead of
+//! stepped through (`ringing`).
+//!
+//! What it is not: materials do not change with frequency (loss is set at the middle of the
+//! band), and a curved face of a dielectric is a staircase.
+mod ringing;
+
 use super::{bodies::SurfaceBody, RunManifest};
 use crate::{require, Complex64, Result};
 use serde::{Deserialize, Serialize};
@@ -30,12 +39,16 @@ pub const MAX_STEPS: usize = 400_000;
 pub const MAX_CELL_STEPS: f64 = 1.0e11;
 pub const MAX_PORTS: usize = 8;
 pub const MAX_PROBES: usize = 32;
+pub const MAX_LUMPED: usize = 64;
 pub const MAX_FIELD_FREQUENCIES: usize = 4;
 pub const MAX_EMISSION_POINTS: usize = 61;
 /// Cells of each absorbing layer.
 const LAYER: usize = 8;
 /// Growth of the cell size per unit of length away from a fine place.
 const GROWTH: f64 = 0.3;
+/// How far, in cells, a slanted edge of a sheet is drawn in; set so that a patch turned by 45
+/// degrees resonates as the straight one.
+const EDGE: f64 = 0.21;
 const C0: f64 = 299_792_458.0;
 const MU0: f64 = 1.256_637_062_12e-6;
 const EPS0: f64 = 8.854_187_812_8e-12;
@@ -105,6 +118,29 @@ pub struct AntennaPort {
     pub excited: bool,
 }
 
+/// A resistor, coil and capacitor between two conductors, in series or in parallel.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Lumped {
+    pub name: String,
+    /// Its two ends, metres; they differ along one axis.
+    pub from_m: [f64; 3],
+    pub to_m: [f64; 3],
+    /// How far it reaches across, as a port does.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub across_m: Option<[f64; 3]>,
+    /// What is not given is not there.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resistance_ohm: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub inductance_h: Option<f64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub capacitance_f: Option<f64>,
+    /// Side by side instead of one after the other.
+    #[serde(default)]
+    pub parallel: bool,
+}
+
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct FieldProbe {
@@ -119,6 +155,9 @@ pub struct AntennaFdtd3dCase {
     /// What each body is made of, by name.
     pub materials: BTreeMap<String, EmMaterial>,
     pub ports: Vec<AntennaPort>,
+    /// Parts soldered in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub lumped: Vec<Lumped>,
     pub start_hz: f64,
     pub stop_hz: f64,
     #[serde(default = "default_points")]
@@ -221,6 +260,111 @@ struct Part {
     conductor: Option<f64>,
     epsilon: f64,
     sigma: f64,
+    /// It has faces along none of the axes.
+    skew: bool,
+    /// Positions of its faces across each axis.
+    walls: [Vec<f64>; 3],
+    /// The size of its narrowest feature, roughly.
+    narrow: f64,
+    /// How far a sheet reaches past its edges for its thickness.
+    grown: f64,
+}
+
+/// What metal leaves of an edge of the grid: the share that is free, and whether the metal is at
+/// its low end, its high end or both.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Cut {
+    free: f64,
+    low: bool,
+    high: bool,
+    /// By a body with a thickness, not a sheet.
+    solid: bool,
+}
+
+/// A sheet with its edges moved out by `straight` where they follow the grid and by `slanted`
+/// where they do not; each corner goes to where its two moved edges meet.
+fn moved(body: &SurfaceBody, axis: usize, straight: f64, slanted: f64) -> SurfaceBody {
+    let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+    let mut normals: Vec<Vec<[f64; 2]>> = vec![Vec::new(); body.vertices.len()];
+    for t in &body.triangles {
+        let [p, q, r] = t.map(|i| body.vertices[i]);
+        let (a, c) = ([0, 1, 2].map(|k| q[k] - p[k]), [0, 1, 2].map(|k| r[k] - p[k]));
+        let normal = [a[1] * c[2] - a[2] * c[1], a[2] * c[0] - a[0] * c[2], a[0] * c[1] - a[1] * c[0]];
+        let (flat, whole) = (normal[u].hypot(normal[v]), normal.iter().map(|x| x * x).sum::<f64>().sqrt());
+        if flat < 0.5 * whole || whole <= 0.0 {
+            continue;
+        }
+        let n = [normal[u] / flat, normal[v] / flat];
+        for i in t {
+            if !normals[*i].iter().any(|m| m[0] * n[0] + m[1] * n[1] > 1.0 - 1e-6) {
+                normals[*i].push(n);
+            }
+        }
+    }
+    let by = |n: &[f64; 2]| if n[0].abs().max(n[1].abs()) > 0.99999 { straight } else { slanted };
+    let mut out = body.clone();
+    for (point, normals) in out.vertices.iter_mut().zip(&normals) {
+        let (du, dv) = match normals.as_slice() {
+            [] => (0.0, 0.0),
+            [n] => (by(n) * n[0], by(n) * n[1]),
+            [n, m, ..] => {
+                let det = n[0] * m[1] - n[1] * m[0];
+                if det.abs() < 0.05 {
+                    (by(n) * n[0], by(n) * n[1])
+                } else {
+                    ((by(n) * m[1] - by(m) * n[1]) / det, (by(m) * n[0] - by(n) * m[0]) / det)
+                }
+            }
+        };
+        point[u] += du;
+        point[v] += dv;
+    }
+    out
+}
+
+/// The stretches of a line that lie in a body.
+fn stretches(line: &[(f64, i32)]) -> Vec<(f64, f64)> {
+    let (mut out, mut depth, mut from) = (Vec::new(), 0, 0.0);
+    for (x, w) in line {
+        if depth == 0 {
+            from = *x;
+        }
+        depth += w;
+        if depth == 0 && *x > from {
+            out.push((from, *x));
+        }
+    }
+    out
+}
+
+/// The free area of a face of the grid as a share, from the cuts of its four edges in the order
+/// round it: bottom and right along their axes, top and left against them. None when the cuts do
+/// not make one outline.
+fn free_area(edges: [Option<Cut>; 4]) -> Option<f64> {
+    let whole = Cut { free: 1.0, low: false, high: false, solid: false };
+    let e = edges.map(|c| c.unwrap_or(whole));
+    let start = [e[0].low, e[1].low, e[2].high, e[3].high];
+    let end = [e[0].high, e[1].high, e[2].low, e[3].low];
+    let corner = [[0.0, 0.0], [1.0, 0.0], [1.0, 1.0], [0.0, 1.0]];
+    let mut points: Vec<[f64; 2]> = Vec::new();
+    for i in 0..4 {
+        if start[i] != end[(i + 3) % 4] {
+            return None;
+        }
+        let (a, b) = (corner[i], corner[(i + 1) % 4]);
+        let on = |t: f64| [a[0] + (b[0] - a[0]) * t, a[1] + (b[1] - a[1]) * t];
+        if !start[i] {
+            points.push(a);
+        }
+        match (start[i], end[i]) {
+            (false, true) => points.push(on(e[i].free)),
+            (true, false) => points.push(on(1.0 - e[i].free)),
+            (true, true) if e[i].free > 1e-6 => return None,
+            _ => {}
+        }
+    }
+    let n = points.len();
+    Some(0.5 * (0..n).map(|i| points[i][0] * points[(i + 1) % n][1] - points[(i + 1) % n][0] * points[i][1]).sum::<f64>().abs())
 }
 
 /// A place on an axis the grid must follow.
@@ -232,6 +376,8 @@ struct Mark {
     /// The edge of a sheet: the metal lies towards -1 or +1, and lines go a third inside and
     /// two thirds outside instead of on it.
     edge: i32,
+    /// How far such an edge is moved out.
+    grown: f64,
 }
 
 /// Lines along one axis through `marks`, cells no larger than `largest(x)` and growing slowly.
@@ -419,17 +565,9 @@ impl Grid {
     }
     /// Run `work` over the planes, shared between threads.
     fn share(&self, mut planes: Vec<Plane>, work: &(dyn Fn(&mut Plane) + Sync)) {
-        let size = planes.len().div_ceil(self.threads).max(1);
-        std::thread::scope(|scope| {
-            let mut parts = planes.chunks_mut(size);
-            let first = parts.next();
-            for part in parts {
-                scope.spawn(move || part.iter_mut().for_each(work));
-            }
-            if let Some(part) = first {
-                part.iter_mut().for_each(work);
-            }
-        });
+        use rayon::prelude::*;
+        let size = planes.len().div_ceil(2 * self.threads).max(1);
+        planes.par_chunks_mut(size).for_each(|part| part.iter_mut().for_each(work));
     }
 
     fn step_e(&self, p: &mut Plane, h: &Field, ca: &Field, cb: &Field) {
@@ -626,6 +764,68 @@ struct Gap {
     edges: Vec<(usize, f64, f32)>,
 }
 
+/// One edge of the grid under a port or a part.
+struct Strand {
+    here: usize,
+    length: f64,
+    /// Its column's share of the whole width.
+    share: f64,
+    /// How many edges its column has.
+    row: f64,
+    area: f64,
+    epsilon: f64,
+    /// The loss the edge had already.
+    loss: f64,
+}
+
+/// One resistor, coil and capacitor in series, as an edge of the grid carries it.
+#[derive(Clone, Copy)]
+struct Branch {
+    r: f64,
+    l: f64,
+    /// Half a step over the capacitance; 0 without one.
+    d: f64,
+}
+
+/// A branch's current and the voltages of its capacitor and coil.
+#[derive(Clone, Copy, Default)]
+struct Charge {
+    i: f64,
+    vc: f64,
+    vl: f64,
+}
+
+impl Branch {
+    /// The next current as a conductance times the next voltage, and the rest of it.
+    fn next(&self, s: &Charge, dt: f64) -> (f64, f64) {
+        if self.l > 0.0 {
+            let g = dt / (2.0 * self.l);
+            let all = 1.0 + g * (self.r + self.d);
+            (g / all, (s.i + g * (s.vl - s.vc - self.d * s.i)) / all)
+        } else {
+            let all = self.r + self.d;
+            (1.0 / all, -(s.vc + self.d * s.i) / all)
+        }
+    }
+    fn advance(&self, s: &mut Charge, v: f64, dt: f64) {
+        let (g, rest) = self.next(s, dt);
+        let i = g * v + rest;
+        s.vc += self.d * (i + s.i);
+        s.i = i;
+        s.vl = v - self.r * i - s.vc;
+    }
+}
+
+/// A part on the grid: its edges, each with its branches side by side.
+struct Load {
+    axis: usize,
+    /// Edges one after the other in each edge's column.
+    rows: Vec<f64>,
+    /// Node index, length, column's share, what one ampere takes from the field.
+    edges: Vec<(usize, f64, f64, f64)>,
+    branches: Vec<Vec<Branch>>,
+}
+
 /// A cell-sized piece of the closed surface the far field is found from.
 struct Tile {
     /// Position along the two tangential axes and the area.
@@ -667,8 +867,12 @@ struct Run {
     /// Per field frequency, the six components' transforms at every node.
     volume: Vec<[Vec<[f32; 2]>; 6]>,
     volume_source: Vec<Complex64>,
+    /// Per part and field frequency, its voltage and current.
+    lumped: Vec<Vec<[Complex64; 2]>>,
     steps: usize,
     left_db: f64,
+    /// The resonances whose ringing was computed: frequency and quality.
+    resonances: Vec<(f64, f64)>,
 }
 
 impl AntennaFdtd3dCase {
@@ -720,6 +924,20 @@ impl AntennaFdtd3dCase {
                 )?;
             }
         }
+        require(self.lumped.len() <= MAX_LUMPED, format!("at most {MAX_LUMPED} lumped parts"))?;
+        for p in &self.lumped {
+            require(names.insert(p.name.as_str()), format!("two ports or parts are called {}", p.name))?;
+            require(p.from_m.iter().chain(&p.to_m).all(|v| v.is_finite()), "the points of a part must be finite")?;
+            require((0..3).filter(|a| (p.from_m[*a] - p.to_m[*a]).abs() > 1e-9).count() == 1, format!("{}: its two points differ along exactly one axis", p.name))?;
+            let values = [p.resistance_ohm, p.inductance_h, p.capacitance_f];
+            require(values.iter().flatten().count() > 0 && values.iter().flatten().all(|v| ok(*v)), format!("{}: a resistance, an inductance or a capacitance above 0", p.name))?;
+            if let Some(w) = p.across_m {
+                require(
+                    (0..3).filter(|a| w[*a] != 0.0).count() <= 1 && (0..3).all(|a| w[a].is_finite() && w[a] >= 0.0 && (w[a] == 0.0 || (p.from_m[a] - p.to_m[a]).abs() <= 1e-9)),
+                    format!("{}: it reaches across along one axis other than its own", p.name),
+                )?;
+            }
+        }
         require(self.probes.iter().all(|p| p.position_m.iter().all(|v| v.is_finite())), "probe points must be finite")
     }
 
@@ -760,9 +978,69 @@ impl AntennaFdtd3dCase {
                 } else {
                     Shape::Solid
                 };
-                Part { low, high, shape, conductor, epsilon, sigma }
+                let mut walls: [Vec<f64>; 3] = Default::default();
+                let (mut skew, mut area, mut flat, mut volume) = (false, 0.0, 0.0, 0.0);
+                for t in &b.triangles {
+                    let [p, q, r] = t.map(|i| b.vertices[i]);
+                    let (a, c) = ([0, 1, 2].map(|k| q[k] - p[k]), [0, 1, 2].map(|k| r[k] - p[k]));
+                    let normal = [a[1] * c[2] - a[2] * c[1], a[2] * c[0] - a[0] * c[2], a[0] * c[1] - a[1] * c[0]];
+                    let whole = normal.iter().map(|v| v * v).sum::<f64>().sqrt();
+                    if whole <= 0.0 {
+                        continue;
+                    }
+                    area += 0.5 * whole;
+                    volume += (0..3).map(|k| p[k] * normal[k]).sum::<f64>() / 6.0;
+                    match (0..3).find(|k| normal[*k].abs() > 0.99999 * whole) {
+                        Some(k) => {
+                            walls[k].push(p[k]);
+                            if shape == Shape::Sheet(k) {
+                                flat += 0.5 * whole;
+                            }
+                        }
+                        None => skew = true,
+                    }
+                }
+                // Twice the area over the way round it, or three volumes over the surface.
+                let narrow = match shape {
+                    Shape::Sheet(a) => flat * size[a].max(1e-12) / (area - flat).max(1e-300),
+                    _ => 3.0 * volume.abs() / area.max(1e-300),
+                };
+                for w in &mut walls {
+                    w.sort_by(f64::total_cmp);
+                    w.dedup_by(|a, b| (*a - *b).abs() < 1e-9);
+                }
+                Part { low, high, shape, conductor, epsilon, sigma, skew: skew && conductor.is_some() && !matches!(shape, Shape::Wire(_)), walls, narrow, grown: 0.0 }
             })
             .collect()
+    }
+
+    /// How far each sheet reaches past its edges for its thickness: half of Wheeler's widening
+    /// of a strip, t/2π · (1 + ln 2h/t), with h to the metal the sheet faces.
+    fn grow(parts: &mut [Part]) {
+        let grown: Vec<f64> = parts
+            .iter()
+            .enumerate()
+            .map(|(i, p)| {
+                let Shape::Sheet(axis) = p.shape else { return 0.0 };
+                let t = p.high[axis] - p.low[axis];
+                if t < 1e-9 {
+                    return 0.0;
+                }
+                let others = || parts.iter().enumerate().filter(|(j, o)| *j != i && o.conductor.is_some()).map(|(_, o)| o);
+                let apart = |o: &Part, a: usize| (o.low[a] - p.high[a]).max(p.low[a] - o.high[a]);
+                let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+                let height = others().filter(|o| apart(o, u) < 0.0 && apart(o, v) < 0.0 && apart(o, axis) > 0.0).map(|o| apart(o, axis)).fold(p.narrow, f64::min);
+                let beside = others()
+                    .filter(|o| apart(o, axis) < 0.0)
+                    .map(|o| apart(o, u).max(apart(o, v)))
+                    .filter(|gap| *gap > 1e-9)
+                    .fold(f64::INFINITY, f64::min);
+                (t / std::f64::consts::TAU * (1.0 + (2.0 * height / t).max(1.0).ln())).min(0.2 * p.narrow).min(0.2 * beside)
+            })
+            .collect();
+        for (p, g) in parts.iter_mut().zip(grown) {
+            p.grown = g;
+        }
     }
 
     /// The grid's lines along each axis, without the absorbing layers.
@@ -781,17 +1059,19 @@ impl AntennaFdtd3dCase {
                 faces.filter(|f| (f - mid).abs() <= reach).min_by(|a, b| (a - mid).abs().total_cmp(&(b - mid).abs())).unwrap_or(mid)
             };
             for (body, p) in self.bodies.iter().zip(parts) {
-                let hard = |at: f64| Mark { at, size: largest, edge: 0 };
+                let hard = |at: f64| Mark { at, size: largest, edge: 0, grown: 0.0 };
                 match p.shape {
                     Shape::Sheet(a) if a == axis => planes.push(hard(snap(p))),
                     // The field around a line of edges is that of a wire a fifth of a cell in radius.
                     Shape::Wire(a) if a != axis => {
-                        planes.push(Mark { at: 0.5 * (p.low[axis] + p.high[axis]), size: largest.min(2.5 * (p.high[axis] - p.low[axis])), edge: 0 });
+                        planes.push(Mark { at: 0.5 * (p.low[axis] + p.high[axis]), size: largest.min(2.5 * (p.high[axis] - p.low[axis])), edge: 0, grown: 0.0 });
                     }
                     Shape::Wire(_) => planes.extend([p.low[axis], p.high[axis]].map(|at| {
                         let thick = (0..3).map(|a| p.high[a] - p.low[a]).fold(f64::INFINITY, f64::min);
-                        Mark { at, size: largest.min(2.5 * thick), edge: 0 }
+                        Mark { at, size: largest.min(2.5 * thick), edge: 0, grown: 0.0 }
                     })),
+                    // Its outline is cut out of the cells; there are no faces to follow.
+                    _ if p.skew && p.walls[axis].is_empty() => {}
                     _ => {
                         for t in &body.triangles {
                             let v = t.map(|i| body.vertices[i]);
@@ -801,17 +1081,21 @@ impl AntennaFdtd3dCase {
                                 let (u, w) = ((axis + 1) % 3, (axis + 2) % 3);
                                 let normal = (v[1][u] - v[0][u]) * (v[2][w] - v[0][w]) - (v[1][w] - v[0][w]) * (v[2][u] - v[0][u]);
                                 let edge = if matches!(p.shape, Shape::Sheet(_)) { -(normal.signum() as i32) } else { 0 };
-                                planes.push(Mark { at: x, size: largest, edge });
+                                planes.push(Mark { at: x, size: largest, edge, grown: p.grown });
                             }
                         }
-                        planes.push(Mark { at: p.low[axis], size: largest, edge: if matches!(p.shape, Shape::Sheet(_)) { 1 } else { 0 } });
-                        planes.push(Mark { at: p.high[axis], size: largest, edge: if matches!(p.shape, Shape::Sheet(_)) { -1 } else { 0 } });
+                        if p.skew {
+                            continue;
+                        }
+                        planes.push(Mark { at: p.low[axis], size: largest, edge: if matches!(p.shape, Shape::Sheet(_)) { 1 } else { 0 }, grown: p.grown });
+                        planes.push(Mark { at: p.high[axis], size: largest, edge: if matches!(p.shape, Shape::Sheet(_)) { -1 } else { 0 }, grown: p.grown });
                     }
                 }
             }
-            for p in &self.ports {
-                if (p.from_m[axis] - p.to_m[axis]).abs() > 1e-9 {
-                    planes.extend([p.from_m[axis], p.to_m[axis]].map(|at| Mark { at, size: largest, edge: 0 }));
+            let gaps: Vec<([f64; 3], [f64; 3])> = self.ports.iter().map(|p| (p.from_m, p.to_m)).chain(self.lumped.iter().map(|p| (p.from_m, p.to_m))).collect();
+            for (from, to) in &gaps {
+                if (from[axis] - to[axis]).abs() > 1e-9 {
+                    planes.extend([from[axis], to[axis]].map(|at| Mark { at, size: largest, edge: 0, grown: 0.0 }));
                 }
             }
             planes.sort_by(|a, b| a.at.total_cmp(&b.at));
@@ -828,11 +1112,14 @@ impl AntennaFdtd3dCase {
                     _ => marks.push(m),
                 }
             }
+            for m in &mut marks {
+                m.at -= f64::from(m.edge) * m.grown;
+            }
             // A port's place across the axis, unless a line is there already or an edge is near.
-            for p in &self.ports {
-                if (p.from_m[axis] - p.to_m[axis]).abs() <= 1e-9 && !marks.iter().any(|m| (m.at - p.from_m[axis]).abs() < largest / 8.0) {
-                    let gap = (0..3).map(|a| (p.from_m[a] - p.to_m[a]).abs()).fold(0.0, f64::max);
-                    marks.push(Mark { at: p.from_m[axis], size: largest.min(2.0 * gap), edge: 0 });
+            for (from, to) in &gaps {
+                let gap = (0..3).map(|a| (from[a] - to[a]).abs()).fold(0.0, f64::max);
+                if (from[axis] - to[axis]).abs() <= 1e-9 && !marks.iter().any(|m| (m.at - from[axis]).abs() < (largest / 8.0).min(gap)) {
+                    marks.push(Mark { at: from[axis], size: largest.min(2.0 * gap), edge: 0, grown: 0.0 });
                 }
             }
             marks.sort_by(|a, b| a.at.total_cmp(&b.at));
@@ -852,6 +1139,11 @@ impl AntennaFdtd3dCase {
                 let thin = size[axis] <= size[(axis + 1) % 3] && size[axis] <= size[(axis + 2) % 3];
                 let cell = largest / d.epsilon.sqrt();
                 layers.push((d.low[axis], d.high[axis], if thin { cell.min(size[axis] / 3.0) } else { cell }));
+            }
+            // Slanted and curved metal: cells that show its shape, all over it.
+            for p in parts.iter().filter(|p| p.skew && p.shape != Shape::Sheet(axis)) {
+                let cell = if matches!(p.shape, Shape::Sheet(_)) { (largest / 3.0).min(p.narrow / 4.0) } else { (largest / 2.0).min(p.narrow / 2.0) }.max(closest);
+                layers.push((p.low[axis] - cell, p.high[axis] + cell, cell));
             }
             for (low, high, cell) in &layers {
                 for x in [*low, *high] {
@@ -879,7 +1171,8 @@ impl AntennaFdtd3dCase {
             b.validate()?;
         }
         let largest = C0 / self.stop_hz / self.cells_per_wavelength;
-        let parts = self.parts(largest);
+        let mut parts = self.parts(largest);
+        Self::grow(&mut parts);
         let mut notes: Vec<String> = Vec::new();
         let mut lines = self.mesh(&parts, largest)?;
         for x in &mut lines {
@@ -891,7 +1184,9 @@ impl AntennaFdtd3dCase {
             *x = wide;
         }
         let smallest = lines.clone().map(|x| x.windows(2).map(|w| w[1] - w[0]).fold(f64::INFINITY, f64::min));
-        let dt = 0.98 / (C0 * smallest.iter().map(|d| d.powi(-2)).sum::<f64>().sqrt());
+        // The cut cells of solid bodies may count with half the area that would keep the full step.
+        let whole_step = if parts.iter().any(|p| p.skew && p.shape == Shape::Solid) { 0.98 * 0.5f64.sqrt() } else { 0.98 };
+        let dt = whole_step / (C0 * smallest.iter().map(|d| d.powi(-2)).sum::<f64>().sqrt());
         let counts = [lines[0].len() - 1, lines[1].len() - 1, lines[2].len() - 1];
         let cells: usize = counts.iter().product();
         let excited: Vec<usize> = (0..self.ports.len()).filter(|p| self.ports[*p].excited).collect();
@@ -905,7 +1200,7 @@ impl AntennaFdtd3dCase {
         let row = a[0].n + 1;
         let plane = row * (a[1].n + 1);
         let all = plane * (a[2].n + 1);
-        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(8).min(1 + cells / 20_000);
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get()).min(16).min(1 + cells / 20_000);
         let g = Grid { a, row, plane, all, threads };
 
         // -- the bodies on the grid -------------------------------------------------------------
@@ -916,12 +1211,101 @@ impl AntennaFdtd3dCase {
         let mut metal = vec![0u16; all];
         let mut pec: [Vec<u16>; 3] = [vec![0; all], vec![0; all], vec![0; all]];
         let mut represented = vec![0usize; parts.len()];
+        // Edges partly in slanted or curved metal, by node index and axis.
+        let mut cuts: BTreeMap<(usize, usize), Cut> = BTreeMap::new();
         for pass in [false, true] {
             for (index, (body, p)) in self.bodies.iter().zip(&parts).enumerate() {
                 if p.conductor.is_some() != pass {
                     continue;
                 }
                 let id = (index + 1) as u16;
+                if p.skew {
+                    // Lines along each axis through the nodes, and a hair to either side, so that
+                    // metal ending on a line counts. The field at a sheet's edge rises so steeply
+                    // that the grid sees the edge further out than it is: it is drawn in.
+                    let hair = 1e-7 * largest;
+                    let drawn = match p.shape {
+                        Shape::Sheet(axis) => {
+                            let cells: Vec<f64> = [(axis + 1) % 3, (axis + 2) % 3].iter().flat_map(|b| { let a = &g.a[*b]; (0..n[*b]).filter(|i| a.centre(*i) > p.low[*b] && a.centre(*i) < p.high[*b]).map(|i| a.size(i)) }).collect();
+                            let cell = cells.iter().sum::<f64>() / cells.len().max(1) as f64;
+                            Some(moved(body, axis, p.grown, p.grown - EDGE * cell))
+                        }
+                        _ => None,
+                    };
+                    let body = drawn.as_ref().unwrap_or(body);
+                    for along in 0..3 {
+                        if p.shape == Shape::Sheet(along) {
+                            continue;
+                        }
+                        let (u, v) = ((along + 1) % 3, (along + 2) % 3);
+                        let nodes = |b: usize| -> Vec<(usize, f64)> {
+                            if p.shape == Shape::Sheet(b) {
+                                let mid = 0.5 * (p.low[b] + p.high[b]);
+                                vec![(g.a[b].nearest(mid), mid)]
+                            } else {
+                                (0..=n[b]).filter(|i| g.a[b].x[*i] > p.low[b] - 2.0 * (hair + p.grown) && g.a[b].x[*i] < p.high[b] + 2.0 * (hair + p.grown)).map(|i| (i, g.a[b].x[i])).collect()
+                            }
+                        };
+                        let (nu, nv) = (nodes(u), nodes(v));
+                        let mut found: Vec<Vec<(f64, f64)>> = vec![Vec::new(); nu.len() * nv.len()];
+                        for (du, dv) in [(0.0, 0.0), (hair, 0.0), (-hair, 0.0), (0.0, hair), (0.0, -hair)] {
+                            if (du != 0.0 && p.shape == Shape::Sheet(u)) || (dv != 0.0 && p.shape == Shape::Sheet(v)) {
+                                continue;
+                            }
+                            let us: Vec<f64> = nu.iter().map(|x| x.1 + du).collect();
+                            let vs: Vec<f64> = nv.iter().map(|x| x.1 + dv).collect();
+                            for (all, line) in found.iter_mut().zip(crossings(body, along, &us, &vs)) {
+                                all.extend(stretches(&line));
+                            }
+                        }
+                        let wall = |x: f64| p.walls[along].iter().any(|w| (w - x).abs() < p.grown + 1e-8);
+                        for (which, mut list) in found.into_iter().enumerate() {
+                            list.sort_by(|a, b| a.0.total_cmp(&b.0));
+                            let mut joined: Vec<(f64, f64)> = Vec::new();
+                            for (a, b) in list {
+                                match joined.last_mut() {
+                                    Some(last) if a <= last.1 + 1e-9 => last.1 = last.1.max(b),
+                                    _ => joined.push((a, b)),
+                                }
+                            }
+                            let mut place = [0; 3];
+                            place[u] = nu[which % nu.len()].0;
+                            place[v] = nv[which / nu.len()].0;
+                            for (a, b) in joined {
+                                for (k, middle) in centres[along].iter().enumerate() {
+                                    let (x0, x1) = (g.a[along].x[k], g.a[along].x[k + 1]);
+                                    let (mut c0, mut c1) = (a.max(x0), b.min(x1));
+                                    if c1 <= c0 {
+                                        continue;
+                                    }
+                                    // A sheet's end along the grid keeps the rule of the thirds.
+                                    if matches!(p.shape, Shape::Sheet(_)) && ((c0 > x0 && wall(a)) || (c1 < x1 && wall(b))) {
+                                        if a > *middle || b < *middle {
+                                            continue;
+                                        }
+                                        (c0, c1) = (x0, x1);
+                                    }
+                                    place[along] = k;
+                                    let at = g.at(place[0], place[1], place[2]);
+                                    represented[index] += 1;
+                                    let free = 1.0 - (c1 - c0) / (x1 - x0);
+                                    let here = Cut { free, low: c0 <= x0, high: c1 >= x1, solid: p.shape == Shape::Solid };
+                                    let sum = match cuts.get(&(at, along)) {
+                                        None => here,
+                                        // Two bodies on one edge, or a body cut twice.
+                                        Some(o) => Cut { free: if (o.low && here.low) || (o.high && here.high) { o.free.min(free) } else { o.free + free - 1.0 }, low: o.low || here.low, high: o.high || here.high, solid: o.solid || here.solid },
+                                    };
+                                    if sum.free < 0.02 {
+                                        cuts.remove(&(at, along));
+                                        pec[along][at] = id;
+                                    } else {
+                                        cuts.insert((at, along), sum);
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
                 match p.shape {
                     Shape::Solid => {
                         // Along z, at the cells' centres in x and y.
@@ -946,16 +1330,20 @@ impl AntennaFdtd3dCase {
                             }
                         }
                     }
+                    Shape::Sheet(_) if p.skew => {}
                     Shape::Sheet(axis) => {
                         let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
                         let mid = 0.5 * (p.low[axis] + p.high[axis]);
                         let k = g.a[axis].nearest(mid);
                         // Both families of edges in the plane, each at its own mid-points.
                         for (along, us, vs) in [(u, &centres[u], &g.a[v].x), (v, &g.a[u].x, &centres[v])] {
-                            let hits = crossings(body, axis, us, vs);
+                            let moved = |by: f64, list: &[f64]| list.iter().map(|x| x + by).collect::<Vec<f64>>();
+                            let d = p.grown;
+                            let tries: &[(f64, f64)] = if d > 0.0 { &[(0.0, 0.0), (1.0, 0.0), (-1.0, 0.0), (0.0, 1.0), (0.0, -1.0)] } else { &[(0.0, 0.0)] };
+                            let hits: Vec<_> = tries.iter().map(|(a, b)| crossings(body, axis, &moved(a * d, us), &moved(b * d, vs))).collect();
                             for j in 0..vs.len() {
                                 for i in 0..us.len() {
-                                    if inside(&hits[j * us.len() + i], mid) {
+                                    if hits.iter().any(|h| inside(&h[j * us.len() + i], mid)) {
                                         let mut at = [0; 3];
                                         at[axis] = k;
                                         at[u] = i;
@@ -989,7 +1377,13 @@ impl AntennaFdtd3dCase {
         let mut ca: Field = [vec![1.0; all], vec![1.0; all], vec![1.0; all]];
         let mut cb: Field = [vec![(dt / EPS0) as f32; all], vec![(dt / EPS0) as f32; all], vec![(dt / EPS0) as f32; all]];
         let mut epsilon_at: BTreeMap<usize, f64> = BTreeMap::new();
-        let gaps_axis: Vec<usize> = self.ports.iter().map(|p| (0..3).find(|a| (p.from_m[*a] - p.to_m[*a]).abs() > 1e-9).unwrap_or(2)).collect();
+        let gaps_axis: Vec<usize> = self
+            .ports
+            .iter()
+            .map(|p| (p.from_m, p.to_m))
+            .chain(self.lumped.iter().map(|p| (p.from_m, p.to_m)))
+            .map(|(p, q)| (0..3).find(|a| (p[*a] - q[*a]).abs() > 1e-9).unwrap_or(2))
+            .collect();
         for axis in 0..3 {
             let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
             let (su, sv) = (g.step(u), g.step(v));
@@ -1002,7 +1396,8 @@ impl AntennaFdtd3dCase {
                         }
                         let at = g.at(i, j, k);
                         let around = [at, at - su, at - sv, at - su - sv];
-                        if let Some(id) = around.iter().map(|c| metal[*c]).find(|id| *id != 0) {
+                        // A slanted body's edges were cut one by one.
+                        if let Some(id) = around.iter().map(|c| metal[*c]).find(|id| *id != 0 && !parts[*id as usize - 1].skew) {
                             pec[axis][at] = id;
                         }
                         if pec[axis][at] != 0 {
@@ -1031,61 +1426,158 @@ impl AntennaFdtd3dCase {
                 }
             }
         }
-        // -- ports ------------------------------------------------------------------------------
-        let mut gaps = Vec::new();
-        for (port, &axis) in self.ports.iter().zip(&gaps_axis) {
-            let mut place = [0, 1, 2].map(|b| g.a[b].nearest(port.from_m[b]));
-            let (from, to) = (place[axis], g.a[axis].nearest(port.to_m[axis]));
-            require(from != to, format!("port {}: the grid has no cell between its two points", port.name))?;
-            require((0..3).all(|b| (LAYER + 2..n[b] - LAYER - 2).contains(&place[b])), format!("port {} lies outside the bodies' surroundings", port.name))?;
+        // -- cut cells ----------------------------------------------------------------------------
+        // The field kept on a cut edge is the voltage along its free part over its whole length.
+        // Then only its own step changes, and that of the flux through a face with less area.
+        // A face counts with no less than the free share of its freest edge, at solid bodies half
+        // of it. Every coupling is then at most that of the uncut grid, or √2 times it, which
+        // the shorter step allows for: the run stays stable.
+        cuts.retain(|(at, axis), _| pec[*axis][*at] == 0);
+        let mut faces: BTreeMap<(usize, usize), f32> = BTreeMap::new();
+        for ((at, axis), cut) in &cuts {
+            cb[*axis][*at] *= cut.free as f32;
+            for normal in [(axis + 1) % 3, (axis + 2) % 3] {
+                let (u, v) = ((normal + 1) % 3, (normal + 2) % 3);
+                let across = if u == *axis { v } else { u };
+                for face in [*at, at - g.step(across)] {
+                    let edge = |at: usize, axis: usize| {
+                        if pec[axis][at] != 0 { Some(Cut { free: 0.0, low: true, high: true, solid: false }) } else { cuts.get(&(at, axis)).copied() }
+                    };
+                    let round = [edge(face, u), edge(face + g.step(u), v), edge(face + g.step(v), u), edge(face, v)];
+                    let freest = round.iter().map(|c| c.map_or(1.0, |c| c.free)).fold(0.0, f64::max);
+                    let least = if round.iter().flatten().any(|c| c.solid) { 0.5 } else { 1.0 };
+                    let area = free_area(round).unwrap_or(1.0).max(least * freest).max(1e-3);
+                    if area < 0.999 {
+                        faces.insert((face, normal), (1.0 / area) as f32);
+                    }
+                }
+            }
+        }
+        let faces: Vec<(usize, usize, f32)> = faces.into_iter().map(|((at, axis), k)| (at, axis, k)).collect();
+
+        // -- ports and parts ----------------------------------------------------------------------
+        let taken = std::cell::RefCell::new(std::collections::BTreeSet::new());
+        let strands = |name: &str, from_m: &[f64; 3], to_m: &[f64; 3], across: Option<[f64; 3]>, ca: &Field, notes: &mut Vec<String>| -> Result<(usize, f64, Vec<Strand>)> {
+            let axis = (0..3).find(|a| (from_m[*a] - to_m[*a]).abs() > 1e-9).unwrap_or(2);
+            let mut place = [0, 1, 2].map(|b| g.a[b].nearest(from_m[b]));
+            let (from, to) = (place[axis], g.a[axis].nearest(to_m[axis]));
+            require(from != to, format!("{name}: the grid has no cell between its two points"))?;
+            require((0..3).all(|b| (LAYER + 2..n[b] - LAYER - 2).contains(&place[b])), format!("{name} lies outside the bodies' surroundings"))?;
             let touches = |mut at: [usize; 3], end: usize| {
                 at[axis] = end;
                 let here = g.at(at[0], at[1], at[2]);
-                (0..3).any(|b| pec[b][here] != 0 || pec[b][here - g.step(b)] != 0)
+                (0..3).any(|b| {
+                    let held = |at: usize| pec[b][at] != 0 || cuts.contains_key(&(at, b));
+                    held(here) || held(here - g.step(b))
+                })
             };
             for (end, which) in [(from, "from"), (to, "to")] {
                 if !touches(place, end) {
-                    notes.push(format!("port {}: no conductor at its '{which}' point; move the point onto the metal", port.name));
+                    notes.push(format!("{name}: no conductor at its '{which}' point; move the point onto the metal"));
                 }
             }
-            let sign = if to > from { 1.0 } else { -1.0 };
             let range = from.min(to)..from.max(to);
-            // Side by side across the port's width, columns share its current by their widths.
-            let wide = port.across_m.and_then(|w| (0..3).find(|b| w[*b] > 0.0).map(|b| (b, w[b])));
+            // Side by side across the width, columns share the current by their widths.
+            let wide = across.and_then(|w| (0..3).find(|b| w[*b] > 0.0).map(|b| (b, w[b])));
             let columns: Vec<usize> = match wide {
                 Some((b, w)) => {
-                    let found: Vec<usize> = (0..=n[b]).filter(|i| (g.a[b].x[*i] - port.from_m[b]).abs() <= 0.5 * w + 1e-9).collect();
+                    let found: Vec<usize> = (0..=n[b]).filter(|i| (g.a[b].x[*i] - from_m[b]).abs() <= 0.5 * w + 1e-9).collect();
                     if found.is_empty() { vec![place[b]] } else { found }
                 }
                 None => vec![NONE],
             };
+            // Metal that begins at an end of the gap only makes it shorter there: a neighbour's
+            // pad, or the pad's own widening. A column with metal in between is left out.
+            let mut free = Vec::new();
+            for column in columns {
+                if let Some((b, _)) = wide {
+                    place[b] = column;
+                }
+                let mut metal = range.clone().map(|at| {
+                    place[axis] = at;
+                    pec[axis][g.at(place[0], place[1], place[2])] != 0
+                });
+                let low = range.start + metal.by_ref().take_while(|m| *m).count();
+                let rest = range.clone().rev().take_while(|at| {
+                    place[axis] = *at;
+                    pec[axis][g.at(place[0], place[1], place[2])] != 0
+                });
+                let high = range.end - rest.count();
+                let open = low < high && (low..high).all(|at| {
+                    place[axis] = at;
+                    pec[axis][g.at(place[0], place[1], place[2])] == 0
+                });
+                if open {
+                    free.push((column, low..high));
+                }
+            }
+            require(!free.is_empty(), format!("{name}: its gap is bridged by metal"))?;
+            let (columns, stretches): (Vec<usize>, Vec<_>) = free.into_iter().unzip();
             let widths: Vec<f64> = columns.iter().map(|i| wide.map_or(1.0, |(b, _)| g.a[b].dual_size(*i))).collect();
             let whole: f64 = widths.iter().sum();
             let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
-            let mut edges = Vec::new();
-            for (column, width) in columns.iter().zip(&widths) {
+            let mut out = Vec::new();
+            for ((column, width), stretch) in columns.iter().zip(&widths).zip(&stretches) {
                 if let Some((b, _)) = wide {
                     place[b] = *column;
                 }
-                let share = width / whole;
-                let each = port.resistance_ohm / share / range.len() as f64;
-                let area = g.a[u].dual_size(place[u]) * g.a[v].dual_size(place[v]);
-                for at in range.clone() {
+                for at in stretch.clone() {
                     place[axis] = at;
                     let here = g.at(place[0], place[1], place[2]);
-                    require(pec[axis][here] == 0, format!("port {}: its gap is bridged by metal", port.name))?;
-                    let e = epsilon_at.get(&(here * 3 + axis)).copied().unwrap_or(EPS0);
-                    let length = g.a[axis].size(at);
-                    // The resistance along the edge, with what loss the edge had already.
-                    let loss = (1.0 - f64::from(ca[axis][here])) / (1.0 + f64::from(ca[axis][here]));
-                    let s = loss + length / (each * area) * dt / (2.0 * e);
-                    ca[axis][here] = ((1.0 - s) / (1.0 + s)) as f32;
-                    let b = dt / e / (1.0 + s);
-                    cb[axis][here] = b as f32;
-                    edges.push((here, length * share, (-sign * b / range.len() as f64 / (each * area)) as f32));
+                    require(taken.borrow_mut().insert((here, axis)), format!("{name} shares its place with another port or part"))?;
+                    out.push(Strand {
+                        here,
+                        length: g.a[axis].size(at),
+                        share: width / whole,
+                        row: stretch.len() as f64,
+                        area: g.a[u].dual_size(place[u]) * g.a[v].dual_size(place[v]),
+                        epsilon: epsilon_at.get(&(here * 3 + axis)).copied().unwrap_or(EPS0),
+                        loss: (1.0 - f64::from(ca[axis][here])) / (1.0 + f64::from(ca[axis][here])),
+                    });
                 }
             }
+            Ok((axis, if to > from { 1.0 } else { -1.0 }, out))
+        };
+        let mut gaps = Vec::new();
+        for port in &self.ports {
+            let (axis, sign, list) = strands(&format!("port {}", port.name), &port.from_m, &port.to_m, port.across_m, &ca, &mut notes)?;
+            let mut edges = Vec::new();
+            for t in list {
+                // The resistance along the edge, with what loss the edge had already.
+                let each = port.resistance_ohm / t.share / t.row;
+                let s = t.loss + t.length / (each * t.area) * dt / (2.0 * t.epsilon);
+                ca[axis][t.here] = ((1.0 - s) / (1.0 + s)) as f32;
+                let b = dt / t.epsilon / (1.0 + s);
+                cb[axis][t.here] = b as f32;
+                edges.push((t.here, t.length * t.share, (-sign * b / t.row / (each * t.area)) as f32));
+            }
             gaps.push(Gap { axis, sign, edges });
+        }
+        let mut loads = Vec::new();
+        for part in &self.lumped {
+            let (axis, _, list) = strands(&part.name, &part.from_m, &part.to_m, part.across_m, &ca, &mut notes)?;
+            let (mut edges, mut branches, mut rows) = (Vec::new(), Vec::new(), Vec::new());
+            for t in list {
+                let k = t.share * t.row;
+                let r = part.resistance_ohm.map(|r| r / k);
+                let l = part.inductance_h.map(|l| l / k);
+                let d = part.capacitance_f.map(|c| dt / (2.0 * c * k));
+                let one = |r: Option<f64>, l: Option<f64>, d: Option<f64>| Branch { r: r.unwrap_or(0.0), l: l.unwrap_or(0.0), d: d.unwrap_or(0.0) };
+                let list = if part.parallel {
+                    [(r, None, None), (None, l, None), (None, None, d)].into_iter().filter(|(r, l, d)| r.is_some() || l.is_some() || d.is_some()).map(|(r, l, d)| one(r, l, d)).collect()
+                } else {
+                    vec![one(r, l, d)]
+                };
+                let conductance: f64 = list.iter().map(|b: &Branch| b.next(&Charge::default(), dt).0).sum();
+                let s = t.loss + conductance * t.length / t.area * dt / (2.0 * t.epsilon);
+                ca[axis][t.here] = ((1.0 - s) / (1.0 + s)) as f32;
+                let b = dt / t.epsilon / (1.0 + s);
+                cb[axis][t.here] = b as f32;
+                edges.push((t.here, t.length, t.share, b / t.area));
+                rows.push(t.row);
+                branches.push(list);
+            }
+            loads.push(Load { axis, rows, edges, branches });
         }
 
         // -- what is recorded -------------------------------------------------------------------
@@ -1103,7 +1595,7 @@ impl AntennaFdtd3dCase {
         let mut runs = Vec::new();
         let mut progress = super::poly::Progress::new(out, most * excited.len());
         for (order, &port) in excited.iter().enumerate() {
-            let run = self.excite(&g, &ca, &cb, &gaps, port, dt, most, &band, &surface_hz, &field_hz, &sides, &probes, order == 0, &mut |step, left_db| {
+            let run = self.excite(&g, &ca, &cb, &gaps, &loads, &faces, port, dt, most, &band, &surface_hz, &field_hz, &sides, &probes, order == 0, &mut |step, left_db| {
                 let goal = serde_json::json!([{"name": "Field energy left", "value": left_db, "unit": "dB", "converged": left_db <= -self.settle_db}]);
                 progress.step(order * most + step, step as f64 * dt, &goal);
             })?;
@@ -1184,14 +1676,34 @@ impl AntennaFdtd3dCase {
             radiation.push((*hz, full, far, scale, through, accepted));
         }
         let mut fields_report = Vec::new();
-        let mut maps: Vec<(String, Vec<f64>)> = Vec::new();
+        let mut maps: Vec<(String, usize, Vec<f64>)> = Vec::new();
+        let mut layer_maps: Vec<(String, usize, Vec<f64>)> = Vec::new();
         let mut pattern_text = String::from("frequency_hz,theta_deg,phi_deg,gain_dbi,gain_theta_dbi,gain_phi_dbi\n");
         let mut best = (0.0, 0.0);
         let bounds = [0, 1, 2].map(|b| (g.a[b].x[LAYER], g.a[b].x[n[b] - LAYER]));
         // Few enough cubes for the maps of all frequencies to stay a small file.
-        let side = (4.0e5 / (2 * field_hz.len()) as f64).cbrt().floor().min(64.0);
+        let side = (6.0e5 / (8 * field_hz.len()) as f64).cbrt().floor().min(64.0);
         let step_m = bounds.iter().map(|(a, b)| b - a).fold(0.0, f64::max) / side;
         let image = bounds.map(|(a, b)| (((b - a) / step_m).ceil() as usize).clamp(1, 64));
+        // The cells the port's gap is in, over the bodies and a little beyond: size, corner, steps.
+        let layer = {
+            let port = &self.ports[source_port];
+            let axis = gaps[source_port].axis;
+            let (a, b) = (port.from_m[axis].min(port.to_m[axis]), port.from_m[axis].max(port.to_m[axis]));
+            let mut low = [0, 1, 2].map(|b| parts.iter().map(|p| p.low[b]).fold(f64::INFINITY, f64::min) - largest);
+            let mut high = [0, 1, 2].map(|b| parts.iter().map(|p| p.high[b]).fold(f64::NEG_INFINITY, f64::max) + largest);
+            (low[axis], high[axis]) = (a, b);
+            let (u, v) = ((axis + 1) % 3, (axis + 2) % 3);
+            let (wu, wv) = (high[u] - low[u], high[v] - low[v]);
+            let step = (wu * wv / (4.5e5 / (12 * field_hz.len()) as f64)).sqrt().max(wu.max(wv) / 400.0);
+            let mut count = [1; 3];
+            let mut steps = [b - a; 3];
+            for (axis, width) in [(u, wu), (v, wv)] {
+                count[axis] = (width / step).ceil().max(1.0) as usize;
+                steps[axis] = width / count[axis] as f64;
+            }
+            (count, low, steps)
+        };
         for (index, (hz, full, far, scale, through, accepted)) in radiation.iter().enumerate() {
             if !full {
                 continue;
@@ -1236,44 +1748,69 @@ impl AntennaFdtd3dCase {
                 "heat_in_dielectric_w": in_dielectric, "heat_in_metal_w": in_metal,
                 "balance": (through + in_dielectric) / accepted.max(1e-300),
             }));
-            // Field maps on even cubes around the bodies.
-            let values = |first: usize| -> Vec<f64> {
+            // Field maps on even cubes around the bodies, and finer ones in the layer the port is
+            // in. Everything is an effective value, turned so that the source's voltage is real.
+            let source = first.volume_source[index];
+            let turn = source.conj() / source.norm().max(1e-300) * (0.5 * scale_volume).sqrt();
+            let mhz = format!("{:.0}mhz", hz / 1e6);
+            // The three parts of E (0) or H (3) in the middle of a cell.
+            let middle = |cell: [usize; 3], first: usize| -> [Complex64; 3] {
+                [0, 1, 2].map(|c| {
+                    let (su, sv) = (g.step((c + 1) % 3), g.step((c + 2) % 3));
+                    let at = g.at(cell[0], cell[1], cell[2]);
+                    let of = |at: usize| { let v = volume[first + c][at]; Complex64::new(f64::from(v[0]), f64::from(v[1])) };
+                    turn * if first == 0 { 0.25 * (of(at) + of(at + su) + of(at + sv) + of(at + su + sv)) } else { 0.5 * (of(at) + of(at + g.step(c))) }
+                })
+            };
+            let cell_at = |p: [f64; 3]| [0, 1, 2].map(|b| (g.a[b].x.partition_point(|v| *v <= p[b]).max(1) - 1).min(n[b] - 1));
+            let every = |image: [usize; 3], low: [f64; 3], step: [f64; 3], first: usize| -> Vec<[Complex64; 3]> {
                 let mut out = Vec::with_capacity(image.iter().product());
                 for k in 0..image[2] {
                     for j in 0..image[1] {
                         for i in 0..image[0] {
                             let p = [i, j, k];
-                            let cell = [0, 1, 2].map(|b| {
-                                let x = bounds[b].0 + (p[b] as f64 + 0.5) * step_m;
-                                (g.a[b].x.partition_point(|v| *v <= x).max(1) - 1).min(n[b] - 1)
-                            });
-                            let at = g.at(cell[0], cell[1], cell[2]);
-                            let sum: f64 = (0..3).map(|c| { let v = volume[first + c][at]; f64::from(v[0]).powi(2) + f64::from(v[1]).powi(2) }).sum();
-                            out.push((0.5 * sum * scale_volume).sqrt());
+                            out.push(middle(cell_at([0, 1, 2].map(|b| low[b] + (p[b] as f64 + 0.5) * step[b])), first));
                         }
                     }
                 }
                 out
             };
-            maps.push((format!("e_v_per_m_{:.0}mhz", hz / 1e6), values(0)));
-            maps.push((format!("h_a_per_m_{:.0}mhz", hz / 1e6), values(3)));
+            let low = bounds.map(|b| b.0);
+            let size = |list: &[[Complex64; 3]]| -> Vec<f64> { list.iter().map(|v| v.iter().map(|z| z.norm_sqr()).sum::<f64>().sqrt()).collect() };
+            let flat = |list: &[[Complex64; 3]], im: bool| -> Vec<f64> { list.iter().flatten().map(|z| if im { z.im } else { z.re }).collect() };
+            let e = every(image, low, [step_m; 3], 0);
+            maps.push((format!("e_v_per_m_{mhz}"), 1, size(&e)));
+            maps.push((format!("h_a_per_m_{mhz}"), 1, size(&every(image, low, [step_m; 3], 3))));
+            maps.push((format!("e_re_{mhz}"), 3, flat(&e, false)));
+            maps.push((format!("e_im_{mhz}"), 3, flat(&e, true)));
+            for (kind, first) in [("e", 0), ("h", 3)] {
+                let v = every(layer.0, layer.1, layer.2, first);
+                layer_maps.push((format!("{kind}_re_{mhz}"), 3, flat(&v, false)));
+                layer_maps.push((format!("{kind}_im_{mhz}"), 3, flat(&v, true)));
+            }
         }
         std::fs::write(out.join("pattern.csv"), pattern_text)?;
         m.files.push("pattern.csv".into());
-        let mut text = String::from("<?xml version=\"1.0\"?>\n<VTKFile type=\"ImageData\" version=\"0.1\" byte_order=\"LittleEndian\">\n");
-        let [ix, iy, iz] = image;
-        let _ = writeln!(text, "<ImageData WholeExtent=\"0 {ix} 0 {iy} 0 {iz}\" Origin=\"{:e} {:e} {:e}\" Spacing=\"{step_m:e} {step_m:e} {step_m:e}\">", bounds[0].0, bounds[1].0, bounds[2].0);
-        let _ = writeln!(text, "<Piece Extent=\"0 {ix} 0 {iy} 0 {iz}\">\n<CellData>");
-        for (name, values) in &maps {
-            let _ = writeln!(text, "<DataArray type=\"Float32\" Name=\"{name}\" format=\"ascii\">");
-            for (i, v) in values.iter().enumerate() {
-                let _ = write!(text, "{v:.3e}{}", if i % 16 == 15 { '\n' } else { ' ' });
+        let write = |file: &str, image: [usize; 3], low: [f64; 3], step: [f64; 3], maps: &[(String, usize, Vec<f64>)]| -> Result<()> {
+            let mut text = String::from("<?xml version=\"1.0\"?>\n<VTKFile type=\"ImageData\" version=\"0.1\" byte_order=\"LittleEndian\">\n");
+            let [ix, iy, iz] = image;
+            let _ = writeln!(text, "<ImageData WholeExtent=\"0 {ix} 0 {iy} 0 {iz}\" Origin=\"{:e} {:e} {:e}\" Spacing=\"{:e} {:e} {:e}\">", low[0], low[1], low[2], step[0], step[1], step[2]);
+            let _ = writeln!(text, "<Piece Extent=\"0 {ix} 0 {iy} 0 {iz}\">\n<CellData>");
+            for (name, parts, values) in maps {
+                let _ = writeln!(text, "<DataArray type=\"Float32\" Name=\"{name}\" NumberOfComponents=\"{parts}\" format=\"ascii\">");
+                for (i, v) in values.iter().enumerate() {
+                    let _ = if *v == 0.0 { write!(text, "0") } else { write!(text, "{v:.2e}") };
+                    text.push(if i % 16 == 15 { '\n' } else { ' ' });
+                }
+                text.push_str("\n</DataArray>\n");
             }
-            text.push_str("\n</DataArray>\n");
-        }
-        text.push_str("</CellData>\n</Piece>\n</ImageData>\n</VTKFile>\n");
-        std::fs::write(out.join("antenna.vti"), text)?;
-        m.files.push("antenna.vti".into());
+            text.push_str("</CellData>\n</Piece>\n</ImageData>\n</VTKFile>\n");
+            std::fs::write(out.join(file), text)?;
+            Ok(())
+        };
+        write("antenna.vti", image, bounds.map(|b| b.0), [step_m; 3], &maps)?;
+        write("antenna_layer.vti", layer.0, layer.1, layer.2, &layer_maps)?;
+        m.files.extend(["antenna.vti".into(), "antenna_layer.vti".into()]);
 
         let emission: Vec<_> = radiation
             .iter()
@@ -1314,6 +1851,14 @@ impl AntennaFdtd3dCase {
                 "cells": counts, "smallest_m": smallest, "largest_m": largest, "time_step_s": dt,
                 "steps": runs.iter().map(|r| r.steps).collect::<Vec<_>>(), "energy_left_db": runs.iter().map(|r| r.left_db).collect::<Vec<_>>(),
             },
+            "lumped": self.lumped.iter().zip(&first.lumped).map(|(p, all)| json!({
+                "name": p.name,
+                "at": field_hz.iter().zip(all).zip(&first.volume_source).map(|((hz, [v, i]), source)| {
+                    let k = self.power_w / (source.norm_sqr() / (8.0 * r0));
+                    json!({"frequency_hz": hz, "voltage_v": (0.5 * k).sqrt() * v.norm(), "current_a": (0.5 * k).sqrt() * i.norm(), "heat_w": 0.5 * k * (v * i.conj()).re})
+                }).collect::<Vec<_>>(),
+            })).collect::<Vec<_>>(),
+            "resonances": first.resonances.iter().map(|(hz, q)| json!({"frequency_hz": hz, "q": q})).collect::<Vec<_>>(),
             "notes": notes,
         });
         super::domains::json(out, m, "antenna_report.json", &report)?;
@@ -1363,6 +1908,8 @@ impl AntennaFdtd3dCase {
         ca: &Field,
         cb: &Field,
         gaps: &[Gap],
+        loads: &[Load],
+        faces: &[(usize, usize, f32)],
         port: usize,
         dt: f64,
         most: usize,
@@ -1394,23 +1941,53 @@ impl AntennaFdtd3dCase {
             side_source: z(surface_hz.len()),
             volume: if fields { field_hz.iter().map(|_| std::array::from_fn(|_| vec![[0.0f32; 2]; g.all])).collect() } else { Vec::new() },
             volume_source: z(field_hz.len()),
+            lumped: loads.iter().map(|_| vec![[c(0.0, 0.0); 2]; field_hz.len()]).collect(),
             steps: 0,
             left_db: 0.0,
+            resonances: Vec::new(),
         };
+        let mut charges: Vec<Vec<Vec<Charge>>> = loads.iter().map(|l| l.branches.iter().map(|b| vec![Charge::default(); b.len()]).collect()).collect();
+        let mut kept: Vec<f32> = vec![0.0; faces.len()];
+        let mut heard: Vec<f64> = Vec::new();
+        // The voltages after the pulse, for the resonances left, and how the rest is weighted.
+        let mut past: Vec<Vec<f64>> = vec![Vec::new(); gaps.len()];
+        let mut next_try = 160usize;
+        struct Ending {
+            /// The step it was found at, the last one, and how long before the first its sines start.
+            found: usize,
+            last: usize,
+            before: f64,
+            rates: Vec<Complex64>,
+            amplitudes: Vec<Complex64>,
+            port: Vec<Vec<Complex64>>,
+            side: Vec<Vec<Complex64>>,
+            volume: Vec<Vec<Complex64>>,
+        }
+        let mut ending: Option<Ending> = None;
         // Transforms are sampled well above the pulse's highest content.
         let every = ((1.0 / (12.0 * (self.stop_hz + width) * dt)) as usize).max(1);
         let every_port = (every / 4).max(1);
+        let every = if every >= 4 { 4 * every_port } else { every };
         let mut top = 0.0f64;
         let axis_n = [g.a[0].n, g.a[1].n, g.a[2].n];
         for n in 0..most {
             let dt32 = dt as f32;
             {
+                for (old, (at, axis, _)) in kept.iter_mut().zip(faces) {
+                    *old = h[*axis][*at];
+                }
                 let planes = g.planes(&mut h, &mut mh, &g.a[2].h);
                 g.share(planes, &|p| g.step_h(p, &e, dt32));
+                for (old, (at, axis, k)) in kept.iter().zip(faces) {
+                    let new = &mut h[*axis][*at];
+                    *new = old + k * (*new - old);
+                }
             }
             let vs = signal((n as f64 + 0.5) * dt);
             let drop = |e: &Field, gap: &Gap| -gap.sign * gap.edges.iter().map(|(at, l, _)| f64::from(e[gap.axis][*at]) * l).sum::<f64>();
             let before: Vec<f64> = gaps.iter().map(|gap| drop(&e, gap)).collect();
+            heard.clear();
+            heard.extend(loads.iter().flat_map(|l| l.edges.iter().map(|(at, ..)| f64::from(e[l.axis][*at]))));
             {
                 let planes = g.planes(&mut e, &mut me, &g.a[2].e);
                 g.share(planes, &|p| g.step_e(p, &h, ca, cb));
@@ -1418,6 +1995,16 @@ impl AntennaFdtd3dCase {
             let gap = &gaps[port];
             for (at, _, push) in &gap.edges {
                 e[gap.axis][*at] += push * vs as f32;
+            }
+            let mut old = heard.iter();
+            for (load, charges) in loads.iter().zip(&mut charges) {
+                for (((at, length, _, take), branches), charges) in load.edges.iter().zip(&load.branches).zip(charges) {
+                    let rest: f64 = branches.iter().zip(charges.iter()).map(|(b, s)| b.next(s, dt).1).sum();
+                    let field = &mut e[load.axis][*at];
+                    *field -= (take * rest) as f32;
+                    let v = 0.5 * length * (f64::from(*field) + old.next().copied().unwrap_or(0.0));
+                    branches.iter().zip(charges.iter_mut()).for_each(|(b, s)| b.advance(s, v, dt));
+                }
             }
             if n % every_port == 0 {
                 let t = (n as f64 + 0.5) * dt;
@@ -1430,9 +2017,13 @@ impl AntennaFdtd3dCase {
                         (0..3).map(|a| 0.5 * f64::from(e[a][o] + e[a][o - g.step(a)])).fold(0.0, |m: f64, v| if v.abs() > m.abs() { v } else { m })
                     })
                     .collect();
+                let last = ending.as_ref().map(|end| ((n - end.found) / every_port - 1, &end.port));
                 for (f, hz) in band.iter().enumerate() {
-                    let phase = Complex64::from_polar(1.0, -tau * hz * t);
+                    let mut phase = Complex64::from_polar(1.0, -tau * hz * t);
                     run.source[f] += phase * vs;
+                    if let Some((i, w)) = last {
+                        phase *= w[f][i];
+                    }
                     for (sum, v) in run.v.iter_mut().zip(&volts) {
                         sum[f] += phase * *v;
                     }
@@ -1441,18 +2032,33 @@ impl AntennaFdtd3dCase {
                     }
                 }
             }
+            if n % every == 0 && n > over {
+                for (list, (gap, b)) in past.iter_mut().zip(gaps.iter().zip(&before)) {
+                    list.push(0.5 * (b + drop(&e, gap)));
+                }
+            }
             if fields && n % every == 0 {
-                let phases = |list: &[f64], t: f64| -> Vec<[f32; 2]> { list.iter().map(|hz| { let (s, c) = (tau * hz * t).sin_cos(); [c as f32, -s as f32] }).collect() };
+                let at = ending.as_ref().map(|end| (n - end.found) / every - 1);
+                let phases = |list: &[f64], t: f64, w: Option<&Vec<Vec<Complex64>>>| -> Vec<[f32; 2]> {
+                    list.iter()
+                        .enumerate()
+                        .map(|(f, hz)| {
+                            let p = Complex64::from_polar(1.0, -tau * hz * t) * w.zip(at).map_or(c(1.0, 0.0), |(w, i)| w[f][i]);
+                            [p.re as f32, p.im as f32]
+                        })
+                        .collect()
+                };
                 let (te, th) = ((n + 1) as f64 * dt, (n as f64 + 0.5) * dt);
-                let (pe, ph) = (phases(surface_hz, te), phases(surface_hz, th));
+                let w = ending.as_ref().map(|end| &end.side);
+                let (pe, ph) = (phases(surface_hz, te, w), phases(surface_hz, th, w));
                 for (f, hz) in surface_hz.iter().enumerate() {
                     run.side_source[f] += Complex64::from_polar(1.0, -tau * hz * th) * signal(th);
                 }
                 let nf = surface_hz.len();
-                std::thread::scope(|scope| {
+                rayon::scope(|scope| {
                     for (side, store) in sides.iter().zip(run.sides.iter_mut()) {
                         let (e, h, pe, ph) = (&e, &h, &pe, &ph);
-                        scope.spawn(move || {
+                        scope.spawn(move |_| {
                             let (u, v) = ((side.axis + 1) % 3, (side.axis + 2) % 3);
                             for (tile, sums) in side.tiles.iter().zip(store.chunks_exact_mut(nf)) {
                                 let two = |f: &[f32], i: &[u32; 2]| 0.5 * (f[i[0] as usize] + f[i[1] as usize]);
@@ -1469,15 +2075,27 @@ impl AntennaFdtd3dCase {
                         });
                     }
                 });
-                let (pe, ph) = (phases(field_hz, te), phases(field_hz, th));
+                let w = ending.as_ref().map(|end| &end.volume);
+                let (pe, ph) = (phases(field_hz, te, w), phases(field_hz, th, w));
+                let mut old = heard.iter();
+                for ((load, charges), sums) in loads.iter().zip(&charges).zip(&mut run.lumped) {
+                    // Along +axis, whichever way round the part is.
+                    let i: f64 = charges.iter().zip(&load.rows).map(|(c, row)| c.iter().map(|s| s.i).sum::<f64>() / row).sum();
+                    let v: f64 = load.edges.iter().map(|(at, l, share, _)| 0.5 * (f64::from(e[load.axis][*at]) + old.next().copied().unwrap_or(0.0)) * l * share).sum();
+                    for (sum, p) in sums.iter_mut().zip(&ph) {
+                        let p = c(f64::from(p[0]), f64::from(p[1]));
+                        sum[0] += p * v;
+                        sum[1] += p * i;
+                    }
+                }
                 for (f, hz) in field_hz.iter().enumerate() {
                     run.volume_source[f] += Complex64::from_polar(1.0, -tau * hz * th) * signal(th);
                 }
-                std::thread::scope(|scope| {
+                rayon::scope(|scope| {
                     for (f, volume) in run.volume.iter_mut().enumerate() {
                         for (k, store) in volume.iter_mut().enumerate() {
                             let (from, p) = if k < 3 { (&e[k], pe[f]) } else { (&h[k - 3], ph[f]) };
-                            scope.spawn(move || {
+                            scope.spawn(move |_| {
                                 for (sum, x) in store.iter_mut().zip(from) {
                                     sum[0] += x * p[0];
                                     sum[1] += x * p[1];
@@ -1488,6 +2106,49 @@ impl AntennaFdtd3dCase {
                 });
             }
             run.steps = n + 1;
+            // Only resonances left: compute the rest of their ringing instead of waiting for it.
+            if let Some(end) = &ending {
+                if n >= end.last {
+                    // What the resonances did not foretell is what is still unknown.
+                    let step = every as f64 * dt;
+                    let off = ringing::unexplained(&past[port], end.before + step, step, &end.rates, &end.amplitudes);
+                    run.left_db += 20.0 * off.max(1e-9).log10();
+                    break;
+                }
+            } else if n % every == 0 && past[port].len() >= next_try {
+                let len = past[port].len();
+                next_try = len + len / 4;
+                // Four samples or more to the shortest period, and few enough to work with.
+                let thin = (len / 450).clamp(1, 3);
+                let window = (450 * thin).min(len);
+                let step = (every * thin) as f64 * dt;
+                let look: Vec<Vec<f64>> = past.iter().map(|p| p[len - window..].iter().step_by(thin).copied().collect()).collect();
+                let quiet = look[port].iter().all(|v| v.abs() < 1e-12);
+                if !quiet && ringing::surprise(&look[port], step) < 0.01 {
+                    let all: Vec<&[f64]> = look.iter().map(Vec::as_slice).collect();
+                    if let Some(rates) = ringing::rates(&all, step) {
+                        let count = window / 2;
+                        let of = |list: &[f64], every: usize, count: usize| -> Vec<Vec<Complex64>> {
+                            use rayon::prelude::*;
+                            list.par_iter().map(|hz| ringing::weights(&rates, every as f64 * dt, count, *hz)).collect()
+                        };
+                        let fine = every / every_port;
+                        if let Some(amplitudes) = ringing::amplitudes(&look[port], step, &rates) {
+                            run.resonances = rates
+                                .iter()
+                                .filter(|s| (self.start_hz..=self.stop_hz).contains(&(s.im / tau)) && s.im > -40.0 * s.re)
+                                .map(|s| (s.im / tau, -0.5 * s.im / s.re))
+                                .collect();
+                            run.resonances.sort_by(|a, b| a.0.total_cmp(&b.0));
+                            let port_weights = of(band, every_port, count * fine);
+                            let (side, volume) = if fields { (of(surface_hz, every, count), of(field_hz, every, count)) } else { (Vec::new(), Vec::new()) };
+                            past.iter_mut().for_each(Vec::clear);
+                            let before = (window - 1) as f64 * every as f64 * dt;
+                            ending = Some(Ending { found: n, last: n + count * every, before, rates, amplitudes, port: port_weights, side, volume });
+                        }
+                    }
+                }
+            }
             if n % 100 == 99 {
                 // Sampled every other plane; only the ratio counts.
                 let square = |f: &Field| -> f64 { (0..=axis_n[2]).step_by(2).map(|k| { let r = k * g.plane..(k + 1) * g.plane; f.iter().map(|v| v[r.clone()].iter().map(|x| x * x).sum::<f32>()).sum::<f32>() }).map(f64::from).sum() };
@@ -1496,7 +2157,7 @@ impl AntennaFdtd3dCase {
                 top = top.max(energy);
                 run.left_db = 10.0 * (energy / top.max(1e-300)).max(1e-30).log10();
                 report(n + 1, run.left_db);
-                if n > over && run.left_db <= -self.settle_db {
+                if ending.is_none() && n > over && run.left_db <= -self.settle_db {
                     break;
                 }
             }
@@ -1504,7 +2165,7 @@ impl AntennaFdtd3dCase {
         let k = every_port as f64 * dt;
         run.v.iter_mut().chain(run.probes.iter_mut()).chain(std::iter::once(&mut run.source)).flatten().for_each(|v| *v *= k);
         let k = every as f64 * dt;
-        run.side_source.iter_mut().chain(run.volume_source.iter_mut()).for_each(|v| *v *= k);
+        run.side_source.iter_mut().chain(run.volume_source.iter_mut()).chain(run.lumped.iter_mut().flatten().flatten()).for_each(|v| *v *= k);
         let k = k as f32;
         run.sides.iter_mut().flatten().flatten().flatten().for_each(|v| *v *= k);
         run.volume.iter_mut().flatten().flatten().flatten().for_each(|v| *v *= k);
