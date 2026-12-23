@@ -20,6 +20,7 @@ fn example(name: &str) -> Option<&'static str> {
         "chemistry-batch" => include_str!("../../examples/chemistry-batch.json"),
         "acoustic-kspace2d" => include_str!("../../examples/acoustic-kspace2d.json"),
         "acoustic-room" => include_str!("../../examples/acoustic-room.json"),
+        "patch-antenna" => include_str!("../../examples/patch-antenna.json"),
         "light-curtain" => include_str!("../../examples/light-curtain.json"),
         "detector-light-leak" => include_str!("../../examples/detector-light-leak.json"),
         "ct-scintillator" => include_str!("../../examples/ct-scintillator.json"),

@@ -290,7 +290,7 @@ impl Node {
             || (self == Self::Sources
                 && matches!(
                     case.get("solver").and_then(Value::as_str),
-                    Some("structural_modal3d" | "acoustic_fdtd3d" | "optics_raytrace3d" | "xray_scintillator" | "xray_tube_steering" | "contact_corrosion" | "xray_anode_heat")
+                    Some("structural_modal3d" | "acoustic_fdtd3d" | "antenna_fdtd3d" | "optics_raytrace3d" | "xray_scintillator" | "xray_tube_steering" | "contact_corrosion" | "xray_anode_heat")
                 )
                 && (model
                     || solidcraft_engine::multiphysics::scintillator::is_scintillator(case)
@@ -678,6 +678,7 @@ fn groups(app: &SolveApp, state: &State, study: Option<&Study>, tab: usize) -> V
                 cmd("create", "multiphysics.cmd_new_project", "plus", true),
                 cmd("model_study", "multiphysics.cmd_model_study", "box", true),
                 cmd("acoustic_study", "cmd.multiphysics.acoustics.create", "box", true),
+                cmd("antenna_study", "cmd.multiphysics.antenna.create", "box", true),
                 cmd("optical_study", "cmd.multiphysics.optics.create", "box", true),
                 cmd("vibration_study", "cmd.multiphysics.vibration.create", "box", true),
                 cmd("scintillator_study", "cmd.multiphysics.scintillator.create", "plus", true),
@@ -797,6 +798,9 @@ pub(super) fn result_file_label(name: &str) -> String {
         "acoustics_bands.vti" => "multiphysics.result_file_sound_bands",
         "microphones.csv" => "multiphysics.result_file_microphones",
         "acoustics_report.json" => "multiphysics.result_file_sound_report",
+        "antenna.vti" => "multiphysics.result_file_radio_fields",
+        "antenna_report.json" => "multiphysics.result_file_radio_report",
+        "pattern.csv" => "multiphysics.result_file_radio_pattern",
         "optics_report.json" => "multiphysics.result_file_light_report",
         "detectors.json" => "multiphysics.result_file_light_maps",
         "optics_render.json" => "multiphysics.result_file_light_pictures",
@@ -881,6 +885,7 @@ fn node_for(id: &str) -> Option<Node> {
 /// row of every command squeezed each button to its narrowest and cut most labels short.
 const MENU_ONLY: &[&str] = &[
     "acoustic_study",
+    "antenna_study",
     "optical_study",
     "vibration_study",
     "scintillator_study",
@@ -1145,9 +1150,10 @@ fn run(app: &mut SolveApp, state: &mut State, studies: &[Study], id: &str) {
                 select(state, Node::Project);
             }
         }
-        "acoustic_study" | "optical_study" | "vibration_study" | "scintillator_study" | "xray_tube_study" | "xray_anode_study" | "corrosion_study" => {
+        "acoustic_study" | "antenna_study" | "optical_study" | "vibration_study" | "scintillator_study" | "xray_tube_study" | "xray_anode_study" | "corrosion_study" => {
             let (create, name) = match id {
                 "acoustic_study" => ("multiphysics.acoustics.create", "multiphysics.acoustic_study_name"),
+                "antenna_study" => ("multiphysics.antenna.create", "multiphysics.antenna_study_name"),
                 "optical_study" => ("multiphysics.optics.create", "multiphysics.optical_study_name"),
                 "vibration_study" => ("multiphysics.vibration.create", "multiphysics.vibration_study_name"),
                 "xray_tube_study" => ("multiphysics.xray_tube.create", "multiphysics.xray_tube_study_name"),
@@ -2107,6 +2113,15 @@ fn feature(
         super::acoustics_ui::results_panel(app, state, study, ui);
         return;
     }
+    // An antenna study: its band, materials and ports, and what its run found.
+    if super::antenna_ui::antenna(study).is_some() && node == Node::Sources {
+        super::antenna_ui::setup_panel(app, state, study, ui);
+        return;
+    }
+    if super::antenna_ui::antenna(study).is_some() && node == Node::PointParams {
+        super::antenna_ui::results_panel(app, state, study, ui);
+        return;
+    }
     // An optical study: its light sources, receivers, detector planes and surfaces, and what its
     // rays found.
     if super::optics_ui::optics(study).is_some() && node == Node::Sources {
@@ -2301,6 +2316,7 @@ pub(super) fn graphics(app: &mut SolveApp, state: &mut State, study: Option<&Stu
             {
                 super::model_ui::overlay(app, state, study, ui, rect);
                 super::acoustics_ui::overlay(app, state, study, ui, rect);
+                super::antenna_ui::overlay(app, state, study, ui, rect);
                 super::optics_ui::overlay(app, state, study, ui, rect);
                 super::vibration_ui::overlay(app, state, study, ui, rect);
                 // A flow tool open in the property panel draws its lines on this model.

@@ -16,6 +16,7 @@ use crate::{
 use serde::{Deserialize, Serialize};
 use std::{collections::BTreeMap, path::Path};
 pub mod acoustic3d;
+pub mod antenna3d;
 mod bodies;
 pub mod conjugate;
 mod cut_cells;
@@ -375,6 +376,7 @@ pub enum Case {
     MultiphaseBox(MultiphaseBoxCase),
     SprayInjection(SprayInjectionCase),
     AcousticFdtd3d(acoustic3d::AcousticFdtd3dCase),
+    AntennaFdtd3d(antenna3d::AntennaFdtd3dCase),
     OpticsRaytrace3d(raytrace3d::OpticsRaytrace3dCase),
     StructuralModal3d(modal3d::StructuralModal3dCase),
     XrayScintillator(scintillator::ScintillatorCase),
@@ -546,6 +548,7 @@ impl Case {
             Self::MultiphaseBox(..) => "multiphase_box",
             Self::SprayInjection(..) => "spray_injection",
             Self::AcousticFdtd3d(..) => "acoustic_fdtd3d",
+            Self::AntennaFdtd3d(..) => "antenna_fdtd3d",
             Self::OpticsRaytrace3d(..) => "optics_raytrace3d",
             Self::StructuralModal3d(..) => "structural_modal3d",
             Self::XrayScintillator(..) => "xray_scintillator",
@@ -614,6 +617,7 @@ impl Case {
                 "contact_corrosion_v1".into(),
                 "xray_anode_heat_v1".into(),
                 "ionic_wind_v1".into(),
+                "antenna_fdtd3d_v1".into(),
                 #[cfg(feature = "gpu")]
                 "gpu_lattice_flow_v1".into(),
                 #[cfg(feature = "gpu")]
@@ -686,6 +690,7 @@ impl Case {
             Self::MultiphaseBox(c) => c.run(out, &mut m)?,
             Self::SprayInjection(c) => c.run(out, &mut m)?,
             Self::AcousticFdtd3d(c) => c.run(out, &mut m)?,
+            Self::AntennaFdtd3d(c) => c.run(out, &mut m)?,
             Self::OpticsRaytrace3d(c) => c.run(out, &mut m)?,
             Self::XrayScintillator(c) => c.run(out, &mut m)?,
             Self::XrayTubeSteering(c) => c.run(out, &mut m)?,
@@ -1224,7 +1229,7 @@ pub(crate) fn write_field(
     m.files.push(file.into());
     Ok(())
 }
-pub const SOLVERS: [&str; 52] = [
+pub const SOLVERS: [&str; 53] = [
     "poly_scalar_transport3d",
     "collocated_flow3d",
     "solid_heat3d",
@@ -1277,4 +1282,5 @@ pub const SOLVERS: [&str; 52] = [
     "xray_tube_steering",
     "contact_corrosion",
     "xray_anode_heat",
+    "antenna_fdtd3d",
 ];

@@ -1363,6 +1363,57 @@ fn an_acoustic_study_places_sources_and_microphones_around_the_model() {
 }
 
 #[test]
+fn an_antenna_study_takes_materials_ports_and_probes_and_warms_an_airflow_study() {
+    let mut s = duct_session();
+    let reply = s.execute("multiphysics.antenna.create", &json!({"name":"Duct radio","start_hz":1e9,"stop_hz":2e9})).unwrap();
+    let id = reply["study"]["id"].as_str().unwrap().to_string();
+    let case = &reply["study"]["case"];
+    assert_eq!(case["solver"], "antenna_fdtd3d", "{reply}");
+    // The design's body, copper until told otherwise; the template's own are gone.
+    assert_eq!(case["bodies"].as_array().unwrap().len(), 1, "{reply}");
+    assert_eq!(case["materials"]["Duct"]["kind"], "conductor", "{reply}");
+    assert_eq!(case["ports"], json!([]), "{reply}");
+    let revision = |s: &Session| s.doc.multiphysics.study(&id).unwrap().revision;
+    let r = revision(&s);
+    let reply = s
+        .execute("multiphysics.antenna.material", &json!({"id":id,"expected_revision":r,"bodies":["Duct"],"material":{"kind":"dielectric","relative_permittivity":3.0,"loss_tangent":0.01}}))
+        .unwrap();
+    assert_eq!(reply["study"]["case"]["materials"]["Duct"]["relative_permittivity"], 3.0, "{reply}");
+    let r = revision(&s);
+    let reply = s
+        .execute(
+            "multiphysics.antenna.port",
+            &json!({"id":id,"expected_revision":r,"name":"feed","from_mm":[10.0,0.0,0.0],"to_mm":[10.0,0.0,2.0],"across_mm":[0.0,1.0,0.0]}),
+        )
+        .unwrap();
+    assert_eq!(reply["study"]["case"]["ports"][0]["to_m"], json!([0.01, 0.0, 0.002]), "{reply}");
+    assert_eq!(reply["study"]["case"]["ports"][0]["resistance_ohm"], 50.0, "{reply}");
+    let r = revision(&s);
+    s.execute("multiphysics.antenna.probe", &json!({"id":id,"expected_revision":r,"name":"near","point_mm":[50.0,60.0,20.0]})).unwrap();
+    let r = revision(&s);
+    let reply = s.execute("multiphysics.antenna.set", &json!({"id":id,"expected_revision":r,"field_hz":[1.5e9],"power_w":2.0,"margin_mm":40.0})).unwrap();
+    assert_eq!(reply["study"]["case"]["margin_m"], 0.04, "{reply}");
+    assert_eq!(reply["study"]["case"]["power_w"], 2.0, "{reply}");
+    // Refusals: a stale revision, an unknown body, a slanted port, a field outside the band, no run.
+    let r = revision(&s);
+    assert!(s.execute("multiphysics.antenna.probe", &json!({"id":id,"expected_revision":r - 1,"name":"b","point_mm":[0,0,0]})).is_err());
+    assert!(s.execute("multiphysics.antenna.material", &json!({"id":id,"expected_revision":r,"bodies":["nope"]})).is_err());
+    assert!(s.execute("multiphysics.antenna.port", &json!({"id":id,"expected_revision":r,"name":"x","from_mm":[0,0,0],"to_mm":[1,0,1]})).is_err());
+    assert!(s.execute("multiphysics.antenna.set", &json!({"id":id,"expected_revision":r,"field_hz":[5e9]})).is_err());
+    assert!(s.execute("multiphysics.antenna.result", &json!({"id":id})).is_err());
+    // An airflow study asks it for heat only once it has a run.
+    let flow =
+        s.execute("multiphysics.model.create", &json!({"name":"Duct flow","cell_mm":4.0})).unwrap()["study"]["id"].as_str().unwrap().to_string();
+    let r = s.doc.multiphysics.study(&flow).unwrap().revision;
+    s.execute("multiphysics.model.heat", &json!({"id":flow,"expected_revision":r,"enabled":true})).unwrap();
+    let r = s.doc.multiphysics.study(&flow).unwrap().revision;
+    let why = s.execute("multiphysics.model.light_heat", &json!({"id":flow,"expected_revision":r,"from":id})).unwrap_err().to_string();
+    assert!(why.contains("no run yet"), "{why}");
+    let why = s.execute("multiphysics.antenna.set", &json!({"id":flow,"expected_revision":r,"power_w":1.0})).unwrap_err().to_string();
+    assert!(why.contains("not an antenna study"), "{why}");
+}
+
+#[test]
 fn an_optical_study_places_emitters_receivers_and_detectors_around_the_model() {
     let mut s = duct_session();
     let reply = s.execute("multiphysics.optics.create", &json!({"name":"Duct curtain"})).unwrap();

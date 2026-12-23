@@ -17,6 +17,7 @@ pub mod acoustics;
 pub mod adapt;
 pub mod airflow;
 pub mod anode_heat;
+pub mod antenna;
 pub mod authoring;
 pub mod bottleneck;
 pub mod case_scene;
@@ -614,7 +615,7 @@ pub fn profile_for_solver(solver: &str) -> Option<&'static str> {
         "spice_circuit" => "spice-circuit",
         "tcad_diode1d" => "tcad-devices",
         "battery_cell" => "battery-cell-pack",
-        "wire_antenna" => "rf-integral",
+        "wire_antenna" | "antenna_fdtd3d" => "rf-integral",
         "maxwell3d" => "fdtd-em",
         "edge_cavity3d" => "rf-fem",
         "pdn_ir_drop" => "si-pi-emc",

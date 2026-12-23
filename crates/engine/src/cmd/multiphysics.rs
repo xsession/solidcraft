@@ -10,6 +10,8 @@ use std::sync::Arc;
 
 #[path = "multiphysics_acoustics.rs"]
 mod acoustics;
+#[path = "multiphysics_antenna.rs"]
+mod antenna;
 #[path = "multiphysics_model.rs"]
 mod model;
 #[path = "multiphysics_optics.rs"]
@@ -184,6 +186,24 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("multiphysics.acoustics.wav", "Save Microphone as WAV", crate::checked!("multiphysics.acoustics.wav", acoustics::wav))
         .doc_only().noundo().icon("export").contract(&TypedContract::<AcousticWavInput>::new()).output(output_schema_for::<AcousticWavReply>)
         .params("id, run_id? (default the latest), microphone, path (a new .wav file); full_scale_pa? (default: the loudest sample at 90 %; give one value for several microphones to compare them by ear). Mono 16-bit PCM at the run's sample rate."),
+    CommandSpec::new("multiphysics.antenna.create", "New Antenna Study of the Model", crate::checked!("multiphysics.antenna.create", antenna::create))
+        .doc_only().icon("new").contract(&TypedContract::<AntennaCreate>::new()).output(output_schema_for::<ModelReply>)
+        .params("name; bodies? (names; empty: all) or selection?; start_hz? (2e9), stop_hz? (3e9); margin_mm? (air around the bodies; 0, the default: a quarter wavelength). A study of the loaded model whose companion case is antenna_fdtd3d (Maxwell's equations in 3-D: antennas, microstrip, shielding, radiated emissions). Bodies are copper until given a material; add ports next. In one undo step."),
+    CommandSpec::new("multiphysics.antenna.set", "Change Antenna Study", crate::checked!("multiphysics.antenna.set", antenna::set))
+        .doc_only().icon("settings").contract(&TypedContract::<AntennaSet>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision; any of start_hz, stop_hz, points (201), cells_per_wavelength (18, 8 to 60), sheet_mm (metal thinner than this is a sheet; 0: by the wavelength), settle_db (40), field_hz (at most 4: pattern, field maps and heat; empty: mid-band), emission_points (21; 0: none), distance_m (3), power_w (1: what the source can deliver; fields and heat are for it), margin_mm (0: a quarter wavelength). Builds the case again, in one undo step."),
+    CommandSpec::new("multiphysics.antenna.material", "Radio Material of Bodies", crate::checked!("multiphysics.antenna.material", antenna::material))
+        .doc_only().icon("material").contract(&TypedContract::<AntennaMaterial>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision, bodies (names), material: {kind: conductor, conductivity_s_per_m? (5.8e7)} | {kind: dielectric, relative_permittivity, loss_tangent?, conductivity_s_per_m?}; without material: back to copper. In one undo step."),
+    CommandSpec::new("multiphysics.antenna.port", "Port of the Antenna Study", crate::checked!("multiphysics.antenna.port", antenna::port))
+        .doc_only().icon("settings").contract(&TypedContract::<AntennaPortInput>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision, name; from_mm and to_mm [x,y,z] (on two conductors, differing along one axis; needed for a new one); across_mm? [x,y,z] (its width along one other axis, such as the strip's); resistance_ohm? (50); excited? (true: sends a pulse in a run of its own; false: only ends in its resistance); or remove: true. At most 8. In one undo step."),
+    CommandSpec::new("multiphysics.antenna.probe", "Field Probe", crate::checked!("multiphysics.antenna.probe", antenna::probe))
+        .doc_only().icon("settings").contract(&TypedContract::<AntennaProbeInput>::new()).output(output_schema_for::<ModelReply>)
+        .params("id, expected_revision, name, point_mm [x,y,z] in the design (adds or moves it); or remove: true. At most 32; each records the electric field at its point over the band. In one undo step."),
+    CommandSpec::new("multiphysics.antenna.result", "Antenna Result", crate::checked!("multiphysics.antenna.result", antenna::result))
+        .doc_only().noundo().icon("inspect").contract(&TypedContract::<AntennaResultInput>::new()).output(output_schema_for::<AntennaResultReply>)
+        .params("id, run_id? (default the latest). Scattering parameters over the band and as a Touchstone text (when every port was excited with one resistance), the best match; per field frequency gain, directivity, efficiency, where the beam points and the heat in each body; the field strength at the study's distance over the band; the probes' fields; the grid and whether the run settled. The field maps are the run's antenna.vti. Take the heat into an airflow study with multiphysics.model.light_heat."),
     CommandSpec::new("multiphysics.optics.create", "New Optical Study of the Model", crate::checked!("multiphysics.optics.create", optics::create))
         .doc_only().icon("new").contract(&TypedContract::<OpticsCreate>::new()).output(output_schema_for::<ModelReply>)
         .params("name; bodies? (names; empty: all) or selection?. A study of the loaded model whose companion case is optics_raytrace3d (Monte Carlo rays among the bodies: LED lighting, reflectors, lenses, infrared light curtains); add light sources, receivers and detector planes next. Bodies absorb light until given a surface. In one undo step."),
@@ -327,7 +347,7 @@ pub static COMMANDS: &[CommandSpec] = &[
         .params("id, expected_revision, bodies (names) or selection (its bodies as they are now); conductivity_w_per_m_k (W/(m·K)), power_w? (heat released evenly in each body), density_kg_per_m3?, specific_heat_j_per_kg_k?, max_temperature_k? (a limit reported as a margin); or remove: true. Needs heat on. Bodies without a material conduct like the starter material (1 W/(m·K)). Builds the case again in one undo step."),
     CommandSpec::new("multiphysics.model.light_heat", "Heat of Light in the Model Study", crate::checked!("multiphysics.model.light_heat", model::light_heat))
         .doc_only().icon("material").contract(&TypedContract::<ModelLightHeat>::new()).output(output_schema_for::<ModelReply>)
-        .params("id, expected_revision, from (an optical study of the same design with a run), run_id? (default the latest); or remove: true. Adds the light each body absorbed there to its own power, so an LED's light warms the parts it falls on. Give an LED itself only the power it does not send out as light. The powers are copied: take them again after a new optical run. Needs heat on. Builds the case again in one undo step."),
+        .params("id, expected_revision, from (an optical or an antenna study of the same design with a run), run_id? (default the latest); or remove: true. Adds the light each body absorbed there, or the radio waves' losses in it at the antenna study's first field frequency, to its own power, so an LED's light warms the parts it falls on. Give an LED itself only the power it does not send out as light. The powers are copied: take them again after a new optical run. Needs heat on. Builds the case again in one undo step."),
     CommandSpec::new("multiphysics.model.heat_source", "Heat Source on a Model Face", crate::checked!("multiphysics.model.heat_source", model::heat_source))
         .doc_only().icon("settings").contract(&TypedContract::<ModelHeatSource>::new()).output(output_schema_for::<ModelReply>)
         .params("id, expected_revision, name; face: {body, face | point}; power_w; or remove: true. Needs heat on. The power goes into the body behind the face (companion 0.15.0). Builds the case again in one undo step."),
