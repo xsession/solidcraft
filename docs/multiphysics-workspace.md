@@ -1045,6 +1045,20 @@ The study is linear: materials are isotropic, contacts do not rattle or slip, an
 screws is not modelled. Damping is the same fraction of critical for every mode (2 % unless
 set); measure it on the real part when peak heights matter.
 
+## Antennas and emission
+
+`multiphysics.antenna.create` makes a study of the model over a band of frequencies. It solves
+Maxwell's equations on a graded box grid with absorbing sides (`antenna_fdtd3d_v1`, at most four
+million cells). Bodies are copper unless `multiphysics.antenna.material` says otherwise.
+`multiphysics.antenna.port` adds one to eight ports. The run gives the S-parameters
+(`antenna.sNp`), and at each field frequency the gain, the efficiency and the heat per body.
+With emission points it also gives the strongest field at `distance_m`. An airflow study takes
+the heat with `multiphysics.model.light_heat`, as it does from an optical study.
+
+Curved metal becomes steps, metal thinner than a cell is a sheet without thickness, and circuit
+parts are not modelled. The user guide's page on
+[antennas](multiphysics-site/docs/studies/antenna.md) lists the checks against theory.
+
 ## Ionic wind: thrusters and levitators (cfd-solvers-rs 0.19.0)
 
 An airflow study of the model can carry ionic wind (`ionic_wind_v1`): thin wires at high

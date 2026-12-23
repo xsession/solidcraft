@@ -72,6 +72,7 @@ nav:
       - Acoustics: studies/acoustics.md
       - Optics: studies/optics.md
       - Vibration: studies/vibration.md
+      - Antennas and emission: studies/antenna.md
       - X-ray tube and detector: studies/xray.md
       - Corrosion of contacts: studies/corrosion.md
       - Ionic wind: studies/ionic-wind.md
@@ -86,6 +87,7 @@ nav:
       - Drawing large assemblies: theory/drawing.md
       - What it does not do: theory/limits.md
       - Training cases: theory/training-cases.md
+  - Troubleshooting: troubleshooting.md
   - Reference:
       - Benchmarks: reference/benchmarks.md
       - Commands: reference/commands.md

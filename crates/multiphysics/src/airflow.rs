@@ -166,6 +166,8 @@ pub const GPU_LOCAL_MESH: Requirement = Requirement { capability: "gpu_lattice_l
 pub const CLOSED_AIR_FILL: Requirement = Requirement { capability: "closed_air_fill_v1", versions: &["0.19.0"] };
 /// Sound in three dimensions around and inside the model's bodies (`acoustic_fdtd3d`).
 pub const ACOUSTIC_FDTD3D: Requirement = Requirement { capability: "acoustic_fdtd3d_v1", versions: &["0.19.0"] };
+/// Radio waves around the model's bodies (`antenna_fdtd3d`).
+pub const ANTENNA_FDTD3D: Requirement = Requirement { capability: "antenna_fdtd3d_v1", versions: &["0.19.0"] };
 /// Light traced among the model's bodies (`optics_raytrace3d`).
 pub const OPTICS_RAYTRACE3D: Requirement = Requirement { capability: "optics_raytrace3d_v1", versions: &["0.19.0"] };
 /// Room light leaking to a detector, spinning bodies and foam in an optical study.
@@ -248,6 +250,10 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     }
     if crate::acoustics::is_acoustic(case) {
         out.push(ACOUSTIC_FDTD3D);
+        return out;
+    }
+    if crate::antenna::is_antenna(case) {
+        out.push(ANTENNA_FDTD3D);
         return out;
     }
     if crate::optics::is_optical(case) {
@@ -1155,8 +1161,12 @@ fn validate_bodies(case: &Value, value: &Value) -> Result<()> {
     if array.is_empty() {
         return Ok(());
     }
-    // The acoustic, optical and vibration solvers take the same closed surfaces.
-    if !crate::acoustics::is_acoustic(case) && !crate::optics::is_optical(case) && !crate::vibration::is_vibration(case) {
+    // The acoustic, antenna, optical and vibration solvers take the same closed surfaces.
+    if !crate::acoustics::is_acoustic(case)
+        && !crate::antenna::is_antenna(case)
+        && !crate::optics::is_optical(case)
+        && !crate::vibration::is_vibration(case)
+    {
         flow_solver(case, "surface bodies")?;
     }
     let obstacles = case.get("obstacles").and_then(Value::as_array).map_or(0, Vec::len);

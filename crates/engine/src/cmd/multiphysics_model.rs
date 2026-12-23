@@ -591,13 +591,20 @@ pub(super) fn light_heat(session: &mut Session, params: &Value) -> Result<Value>
         heat.light.take().ok_or_else(|| bad("remove", "no light warms this study's bodies"))?;
         return commit(session, &input.id, input.expected_revision, link);
     }
-    let from = input.from.ok_or_else(|| bad("from", "give the optical study, or remove: true"))?;
-    let (run, found) = super::optics::run_report(&selected(session, &from)?, input.run_id.as_deref())?;
-    let absorbed_w: std::collections::BTreeMap<String, f64> = found.absorbed_w.into_iter().filter(|(_, w)| *w > 0.0).collect();
+    let from = input.from.ok_or_else(|| bad("from", "give the optical or antenna study, or remove: true"))?;
+    let source = selected(session, &from)?;
+    let (run_id, found): (String, std::collections::BTreeMap<String, f64>) = if solidcraft_multiphysics::antenna::is_antenna(&source.case) {
+        let (run, found) = super::antenna::run_report(&source, input.run_id.as_deref())?;
+        (run.id, found.heat_w())
+    } else {
+        let (run, found) = super::optics::run_report(&source, input.run_id.as_deref())?;
+        (run.id, found.absorbed_w.into_iter().collect())
+    };
+    let absorbed_w: std::collections::BTreeMap<String, f64> = found.into_iter().filter(|(_, w)| *w > 0.0).collect();
     if absorbed_w.is_empty() {
-        return Err(bad("from", "the optical run's bodies absorbed no light of its sources"));
+        return Err(bad("from", "the run left no heat in the bodies"));
     }
-    heat.light = Some(model::LightHeat { study: from, run_id: run.id, absorbed_w });
+    heat.light = Some(model::LightHeat { study: from, run_id, absorbed_w });
     commit(session, &input.id, input.expected_revision, link)
 }
 
@@ -1026,7 +1033,7 @@ pub(super) fn ion_wind(session: &mut Session, params: &Value) -> Result<Value> {
         link.ion_wind = None;
         return commit(session, &input.id, input.expected_revision, link);
     }
-    if link.acoustics.is_some() || link.optics.is_some() || link.vibration.is_some() {
+    if link.acoustics.is_some() || link.antenna.is_some() || link.optics.is_some() || link.vibration.is_some() {
         return Err(bad("id", "ionic wind is for an airflow study"));
     }
     let mut ions = link.ion_wind.clone().unwrap_or(ModelIonWind {

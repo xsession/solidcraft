@@ -15,6 +15,8 @@ use crate::ui_kit::{BackingTooltipExt as _, Container, Edge, LayoutMode, Surface
 
 #[path = "multiphysics_acoustics_ui.rs"]
 mod acoustics_ui;
+#[path = "multiphysics_antenna_ui.rs"]
+mod antenna_ui;
 #[path = "multiphysics_model_ui.rs"]
 mod model_ui;
 #[cfg(not(target_arch = "wasm32"))]
@@ -416,6 +418,8 @@ pub struct State {
     model_ui: model_ui::ModelUi,
     /// An acoustic study of the model: the source or microphone being placed and the last result.
     acoustics_ui: acoustics_ui::AcousticsUi,
+    /// An antenna study of the model: what is typed for it and the last result.
+    antenna_ui: antenna_ui::AntennaUi,
     /// An optical study of the model: the item being placed, the last result and what to draw.
     optics_ui: optics_ui::OpticsUi,
     /// A vibration study of the model: the item being placed, the last result and the mode shown.

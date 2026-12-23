@@ -80,6 +80,13 @@ impl Api {
                 })
                 .into_js_value(),
             ),
+            // A design of the page that hosts the app (`host.rs`): opened in a tab, and what is shown.
+            (
+                "openHosted",
+                Closure::<dyn Fn(String) -> js_sys::Promise>::new(|name: String| wasm_bindgen_futures::future_to_promise(crate::host::open(name)))
+                    .into_js_value(),
+            ),
+            ("hosted", Closure::<dyn Fn() -> JsValue>::new(crate::host::shown).into_js_value()),
         ] {
             js_sys::Reflect::set(&object, &name.into(), &function)?;
         }

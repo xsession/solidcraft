@@ -21,6 +21,8 @@ mod easyprint;
 mod files;
 #[cfg(target_arch = "wasm32")]
 mod form_check_worker;
+#[cfg(any(target_arch = "wasm32", test))]
+mod host;
 #[cfg(target_arch = "wasm32")]
 mod install;
 #[cfg(any(target_arch = "wasm32", test))]
@@ -79,6 +81,8 @@ struct Launch {
     embed: bool,
     /// `?embed=editor` (#8517): an editing embed in a host page that keeps the files itself.
     editor: bool,
+    /// `?host=/path`: the page that hosts the whole app keeps the designs there (`host.rs`).
+    host: Option<String>,
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
@@ -91,6 +95,7 @@ impl Launch {
                 "open" if launch.open.is_none() => launch.open = Some(value.into_owned()),
                 "embed" if value == "editor" => launch.editor = true,
                 "embed" => embed = true,
+                "host" if host::valid(&value) => launch.host = Some(value.into_owned()),
                 _ => {}
             }
         }
@@ -315,6 +320,7 @@ mod web {
     use crate::api::Api;
     use crate::disk::{self, SaveTarget};
     use crate::files::{self, Files, Intent};
+    use crate::host;
     use crate::keep;
     use crate::space_mouse::SpaceMouse;
 
@@ -686,6 +692,25 @@ mod web {
                 // A few features a frame, with progress and Cancel (#10198).
                 self.app.open_path_async(&path);
                 self.files.panel.set(false);
+            }
+            for design in host::arrived() {
+                // Written by another program since: the open tab shows it anew, unless that would
+                // lose edits (their save is then refused by the host, and Save As keeps them).
+                let tab = solidcraft_ui_egui::documents::tab_of(&self.app, &design.path);
+                if let Some((tab, unsaved)) = tab.filter(|_| design.changed) {
+                    if unsaved {
+                        self.app.open_path_async(&design.path);
+                        self.files.say("This design was also changed outside this window. Your unsaved changes are kept here: use Save As to keep them under another name.", true);
+                        continue;
+                    }
+                    solidcraft_ui_egui::documents::close(&mut self.app, tab, true);
+                }
+                let path = host::accept(design);
+                self.app.open_path_async(&path);
+            }
+            if host::active() {
+                let any = solidcraft_ui_egui::documents::any_dirty(&self.app);
+                host::show(self.app.session.path.as_deref(), self.app.session.is_dirty(), any);
             }
             // Recent designs whose file is gone are dropped from the list.
             for path in self.files.gone.borrow_mut().drain(..) {
@@ -1750,6 +1775,13 @@ mod web {
                                 // dialog has one list of types, not a filter per kind of file.
                                 let offered = solidcraft_ui_egui::OpenFilter::every(filters);
                                 let exts: Vec<&str> = offered.iter().map(String::as_str).collect();
+                                if host::active() && disk::opens_design(&exts) && host::answers("pickOpen") {
+                                    let told = opener.clone();
+                                    return Box::pin(async move {
+                                        let name = host::ask("pickOpen", "").await?;
+                                        host::read(&name).await.inspect_err(|e| told.say(format!("{name}: {e}"), true)).ok()
+                                    });
+                                }
                                 match disk::open_route(disk::supported(), &exts) {
                                     disk::OpenRoute::Disk => Box::pin(disk::pick_open(&opener)),
                                     disk::OpenRoute::Upload => Box::pin(files::pick_upload(&opener, &exts)),
@@ -1779,6 +1811,10 @@ mod web {
                             // where the browser can't pick one; everything else is downloaded.
                             pick_save: Some(Box::new(move |name: &str, exts: &[&str]| {
                                 let design = exts.contains(&solidcraft_engine::io::DESIGN_EXT) || exts.contains(&solidcraft_engine::io::DRAWING_EXT);
+                                if design && host::active() && host::answers("pickSave") {
+                                    let name = name.to_owned();
+                                    return Box::pin(async move { host::ask("pickSave", &name).await.map(|n| format!("{}{n}", host::PREFIX)) });
+                                }
                                 match disk::save_target(disk::supported(), design) {
                                     SaveTarget::Disk => Box::pin(disk::pick_save(&saver, name)),
                                     SaveTarget::Browser => {
@@ -1816,6 +1852,9 @@ mod web {
                             .with_browser_form_check(form_check_worker.clone());
                         app.embedded = launch.embed;
                         app.embed_editor = launch.editor;
+                        if let Some(base) = launch.host.as_ref().filter(|_| launch.persists()) {
+                            host::install(base, &cc.egui_ctx);
+                        }
                         // Listening before reading: settings another tab writes from now on are
                         // newer than those read here.
                         let other_tab_prefs = PrefsInbox::default();
@@ -1853,7 +1892,7 @@ mod web {
                             // The empty design takes Units of new designs (#1205). The sample
                             // part is built in millimetres and is left that way.
                             solidcraft_ui_egui::prefs::apply_new_design(&mut app);
-                            if app.preferences.home_on_launch(false, false, false) {
+                            if launch.host.is_none() && app.preferences.home_on_launch(false, false, false) {
                                 let rev = app.session.revision;
                                 app.home.show(rev);
                             }
@@ -1992,6 +2031,14 @@ mod tests {
         let viewer = Launch::parse("?embed=viewer&open=https://example.org/a.sc");
         assert!(viewer.embed && !viewer.editor, "any other value is the viewer embed, as before");
         assert!(!Launch::parse("?other=editor").editor);
+    }
+
+    #[test]
+    fn a_host_page_gets_the_whole_app() {
+        let hosted = Launch::parse("?host=/api/mechanical/file");
+        assert_eq!(hosted.host.as_deref(), Some("/api/mechanical/file"));
+        assert!(hosted.persists() && !hosted.embed && !hosted.editor);
+        assert!(Launch::parse("?host=https://example.org/x").host.is_none());
     }
 
     #[test]

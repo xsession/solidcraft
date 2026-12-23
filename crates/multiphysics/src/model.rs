@@ -304,16 +304,18 @@ pub struct ModelHeat {
     /// 0.6.0, `natural_convection_v1`). None: heat is solved on the settled flow.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub buoyancy: Option<ModelBuoyancy>,
-    /// Heat an optical study's light leaves in the bodies, beside their own power.
+    /// Heat an optical study's light or an antenna study's waves leave in the bodies, beside
+    /// their own power.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub light: Option<LightHeat>,
 }
 
-/// The light a run of an optical study found absorbed in the bodies.
+/// The heat a run of an optical study (absorbed light) or an antenna study (losses of the radio
+/// waves) found in the bodies.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct LightHeat {
-    /// The optical study and its run the powers were taken from.
+    /// The optical or antenna study and its run the powers were taken from.
     pub study: String,
     pub run_id: String,
     /// W per body, by the body's name in a case (`case_scene::part_name`).
@@ -542,6 +544,9 @@ pub struct ModelLink {
     /// Materials, supports, forces and measuring points of a vibration study (`vibration`).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub vibration: Option<crate::vibration::ModelVibration>,
+    /// The band, materials, ports and probes of an antenna study (`antenna`).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub antenna: Option<crate::antenna::ModelAntenna>,
     /// The digest of the model input the case was last built from. Another digest now means
     /// the design changed since, and the case must be built again before a run.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -809,6 +814,9 @@ impl ModelLink {
         }
         if let Some(optics) = &self.optics {
             optics.validate()?;
+        }
+        if let Some(antenna) = &self.antenna {
+            antenna.validate()?;
         }
         if let Some(vibration) = &self.vibration {
             vibration.validate()?;
@@ -1477,6 +1485,9 @@ pub fn build(base: &Value, link: &ModelLink, input: &ModelInput) -> Result<Built
     }
     if crate::optics::is_optical(base) {
         return crate::optics::build(base, link, input);
+    }
+    if crate::antenna::is_antenna(base) {
+        return crate::antenna::build(base, link, input);
     }
     if crate::vibration::is_vibration(base) {
         return crate::vibration::build(base, link, input);

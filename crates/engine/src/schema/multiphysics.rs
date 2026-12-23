@@ -1022,13 +1022,14 @@ pub struct ModelMaterial {
     pub remove: bool,
 }
 
-/// `multiphysics.model.light_heat`: the heat light leaves in the bodies, from an optical run.
+/// `multiphysics.model.light_heat`: the heat light or radio waves leave in the bodies, from an
+/// optical or an antenna run.
 #[derive(Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct ModelLightHeat {
     pub id: String,
     pub expected_revision: u64,
-    /// The optical study of the same design.
+    /// The optical or antenna study of the same design.
     #[serde(default)]
     pub from: Option<String>,
     /// A kept run of it; absent: its latest.
@@ -1293,6 +1294,159 @@ pub struct PartsColour {
 pub struct PartsGhostReply {
     /// The parts drawn see-through now, in the design's order.
     pub ghosted: Vec<String>,
+}
+
+// ---------------------------------------------------------------- antennas of the loaded model
+
+/// `multiphysics.antenna.create`: an antenna study of the loaded model.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AntennaCreate {
+    pub name: String,
+    /// Bodies of the design; empty or absent means every body.
+    #[serde(default)]
+    pub bodies: Vec<String>,
+    /// A part selection whose bodies the study uses; not with `bodies`.
+    #[serde(default)]
+    pub selection: Option<String>,
+    #[serde(default)]
+    pub start_hz: Option<f64>,
+    #[serde(default)]
+    pub stop_hz: Option<f64>,
+    /// Air around the bodies on every side, mm; 0 (default): a quarter of the wavelength.
+    #[serde(default)]
+    pub margin_mm: f64,
+}
+
+/// `multiphysics.antenna.set`: the band, the run and the source's power of an antenna study.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AntennaSet {
+    pub id: String,
+    pub expected_revision: u64,
+    #[serde(default)]
+    pub start_hz: Option<f64>,
+    #[serde(default)]
+    pub stop_hz: Option<f64>,
+    #[serde(default)]
+    pub points: Option<usize>,
+    #[serde(default)]
+    pub cells_per_wavelength: Option<f64>,
+    /// Metal thinner than this along an axis is a sheet, mm (0: by the wavelength).
+    #[serde(default)]
+    pub sheet_mm: Option<f64>,
+    /// The run ends when the energy left is this many dB under its highest.
+    #[serde(default)]
+    pub settle_db: Option<f64>,
+    /// Frequencies of the pattern, the field maps and the heat (replaces the list; empty: mid-band).
+    #[serde(default)]
+    pub field_hz: Option<Vec<f64>>,
+    #[serde(default)]
+    pub emission_points: Option<usize>,
+    #[serde(default)]
+    pub distance_m: Option<f64>,
+    #[serde(default)]
+    pub power_w: Option<f64>,
+    #[serde(default)]
+    pub margin_mm: Option<f64>,
+}
+
+/// `multiphysics.antenna.material`: what bodies are made of for radio waves.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AntennaMaterial {
+    pub id: String,
+    pub expected_revision: u64,
+    pub bodies: Vec<String>,
+    /// Absent: copper again.
+    #[serde(default)]
+    pub material: Option<solidcraft_multiphysics::antenna::RadioMaterial>,
+}
+
+/// `multiphysics.antenna.port`: add, change or remove a port.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AntennaPortInput {
+    pub id: String,
+    pub expected_revision: u64,
+    pub name: String,
+    /// The gap's two ends, on two conductors, mm (needed for a new port).
+    #[serde(default)]
+    pub from_mm: Option<[f64; 3]>,
+    #[serde(default)]
+    pub to_mm: Option<[f64; 3]>,
+    /// Its width along one other axis, mm (all 0: a single line).
+    #[serde(default)]
+    pub across_mm: Option<[f64; 3]>,
+    #[serde(default)]
+    pub resistance_ohm: Option<f64>,
+    #[serde(default)]
+    pub excited: Option<bool>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.antenna.lumped`: add, change or remove a resistor, coil or capacitor.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AntennaLumpedInput {
+    pub id: String,
+    pub expected_revision: u64,
+    pub name: String,
+    /// Its two ends, on two conductors, mm (needed for a new one).
+    #[serde(default)]
+    pub from_mm: Option<[f64; 3]>,
+    #[serde(default)]
+    pub to_mm: Option<[f64; 3]>,
+    /// Its width along one other axis, mm (all 0: a single line).
+    #[serde(default)]
+    pub across_mm: Option<[f64; 3]>,
+    /// 0 takes a value out again.
+    #[serde(default)]
+    pub resistance_ohm: Option<f64>,
+    #[serde(default)]
+    pub inductance_h: Option<f64>,
+    #[serde(default)]
+    pub capacitance_f: Option<f64>,
+    /// Side by side instead of one after the other.
+    #[serde(default)]
+    pub parallel: Option<bool>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.antenna.probe`: add, move or remove a field probe.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AntennaProbeInput {
+    pub id: String,
+    pub expected_revision: u64,
+    pub name: String,
+    /// Where it is in the design, mm (needed unless removing).
+    #[serde(default)]
+    pub point_mm: Option<[f64; 3]>,
+    #[serde(default)]
+    pub remove: bool,
+}
+
+/// `multiphysics.antenna.result`: what an antenna run found.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct AntennaResultInput {
+    pub id: String,
+    /// A kept run of the study; absent: its latest.
+    #[serde(default)]
+    pub run_id: Option<String>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct AntennaResultReply {
+    pub id: String,
+    pub run_id: String,
+    pub result: solidcraft_multiphysics::antenna::AntennaResult,
+    /// The scattering parameters as a Touchstone file's text, when the run wrote one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub touchstone: Option<String>,
 }
 
 // ---------------------------------------------------------------- acoustics of the loaded model

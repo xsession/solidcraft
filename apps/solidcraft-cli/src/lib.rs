@@ -2240,6 +2240,7 @@ fn cmd_mcp(args: &[String]) -> Result<(), String> {
         }
         (None, Some(path)) => {
             let mut headless = solidcraft_mcp::Headless::new(load_checked(path, param_check)?);
+            headless.session.set_multiphysics_host(solidcraft_multiphysics_host::configured_host());
             if render_gpu {
                 headless.session.register_render_job_host(solidcraft_gpu::path::host().map_err(|e| e.to_string())?).map_err(|e| e.to_string())?;
             }

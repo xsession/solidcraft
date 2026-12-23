@@ -61,6 +61,25 @@ await app.request("document.import", {text: kept.text, name: "Bracket"});
 The 16 MiB limit on parameters applies to `document.import`'s `text`. A design that links other
 design files keeps those links as paths; the files themselves are not in `text`.
 
+## A host that shows the whole app
+
+`?host=/path` runs the full app, with nothing left out, for a page that keeps the designs: `/path` is an address of the
+page's own origin. The app reads a design with `GET /path?name=Bracket.sc` and saves it with `POST` to the same address,
+the design's file as the body. Both answers carry the file's version in `ETag`; a save sends the version it was made
+from in `If-Match` (empty for a new design), so the host can refuse one that would overwrite another change: the design
+then stays unsaved and the app shows the answer's `detail`.
+
+```js
+const page = frame.contentWindow;
+await page.solidcraft.openHosted("Bracket.sc"); // opens it in a tab, or shows its tab; reads it anew if it changed
+page.solidcraft.hosted();                       // {name, unsaved, anyUnsaved} of the design shown
+page.solidcraftHost = {
+  pickOpen: async () => "Bracket.sc",           // File ▸ Open: a name, or null to cancel
+  pickSave: async (name) => "Bracket v2.sc",    // Save As, and the first Save of a new design
+  saved: (name) => {},                          // after each save
+};
+```
+
 ## Verify a browser build
 
 Build the app with `trunk build` in `apps/solidcraft-web`, then run from the repository root:

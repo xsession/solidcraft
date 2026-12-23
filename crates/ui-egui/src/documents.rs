@@ -3715,6 +3715,12 @@ fn quit_step(app: &mut SolveApp) {
     }
 }
 
+/// The tab of the design kept at `path`, and whether it has unsaved changes.
+pub fn tab_of(app: &SolveApp, path: &str) -> Option<(usize, bool)> {
+    let at = |i: usize| app.docs.slots.get(i).and_then(Option::as_ref).map_or(&app.session, |slot| &slot.session);
+    (0..app.docs.count()).find(|&i| at(i).path.as_deref() == Some(path)).map(|i| (i, dirty(app, i)))
+}
+
 /// Is any open design unsaved (the web page asks before it is left)?
 pub fn any_dirty(app: &SolveApp) -> bool {
     (0..app.docs.count()).any(|i| dirty(app, i))

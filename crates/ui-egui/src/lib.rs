@@ -7004,7 +7004,7 @@ pub fn command_label(id: &str) -> &str {
 /// Format a file path for user-facing notices and labels.
 ///
 /// Native OS paths are returned unchanged. Browser virtual-filesystem mount
-/// prefixes (`/disk/<id>/...`, `/opfs/...`, `/downloads/...`, `/upload/...`)
+/// prefixes (`/disk/<id>/...`, `/opfs/...`, `/host/...`, `/downloads/...`, `/upload/...`)
 /// are stripped so internal mount tokens never appear in save or export toasts.
 pub fn display_user_path(path: &str) -> &str {
     if let Some(rest) = path.strip_prefix("/disk/")
@@ -7015,7 +7015,7 @@ pub fn display_user_path(path: &str) -> &str {
     {
         return tail;
     }
-    for prefix in ["/opfs/", "/downloads/", "/upload/"] {
+    for prefix in ["/opfs/", "/host/", "/downloads/", "/upload/"] {
         if let Some(tail) = path.strip_prefix(prefix)
             && !tail.is_empty()
             && !tail.starts_with('/')

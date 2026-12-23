@@ -422,7 +422,7 @@ pub fn start(files: &Rc<Files>, suppress_recovery_after_leave: bool) {
 pub fn flush(files: &Rc<Files>) {
     for (path, bytes) in vfs::take_writes() {
         match disk::route(&path) {
-            disk::WriteTo::Opfs | disk::WriteTo::Disk => enqueue(files, Write { path, bytes, done: None, replaces: None }),
+            disk::WriteTo::Opfs | disk::WriteTo::Disk | disk::WriteTo::Host => enqueue(files, Write { path, bytes, done: None, replaces: None }),
             disk::WriteTo::Download => {
                 let name = path.strip_prefix(DOWNLOADS).unwrap_or(&path);
                 if let Err(e) = download(name, &bytes) {
@@ -462,6 +462,7 @@ fn enqueue(files: &Rc<Files>, write: Write) {
             let result = match disk::route(&path) {
                 disk::WriteTo::Opfs => store_opfs(&files, path.strip_prefix(OPFS).unwrap_or(&path), &bytes).await,
                 disk::WriteTo::Disk => disk::write(&path, &bytes).await,
+                disk::WriteTo::Host => crate::host::write(&path, &bytes).await,
                 disk::WriteTo::Download => download(path.strip_prefix(DOWNLOADS).unwrap_or(&path), &bytes),
                 // Explicit virtual paths (for example an API fixture under /upload) use the
                 // in-memory filesystem only. The regular Save picker never returns one.
@@ -489,7 +490,7 @@ fn enqueue(files: &Rc<Files>, write: Write) {
                 let shown = solidcraft_ui_egui::display_user_path(&path);
                 let _ = done.send(result.map_err(|e| format_write_error(shown, &e)));
             } else if let Err(e) = result {
-                if disk::route(&path) == disk::WriteTo::Disk {
+                if matches!(disk::route(&path), disk::WriteTo::Disk | disk::WriteTo::Host) {
                     files.failed_disk(&path, &e);
                 } else {
                     let shown = solidcraft_ui_egui::display_user_path(&path);

@@ -213,16 +213,20 @@ fn kelvin(text: &str) -> Option<f64> {
     text.trim().parse::<f64>().ok().filter(|c| c.is_finite()).map(|c| c + 273.15)
 }
 
-/// Heat transfer in a study of the model (the Solid Materials node): on or off, the inflow
-/// temperature, the bodies' materials and power, heat sources on faces and thermal conditions
-/// on the faces on the domain boundary.
-/// The heat of an optical study's light: what is taken now, and the studies it can be taken from.
+/// Whether a study's run finds heat its light or radio waves leave in the bodies.
+fn gives_heat(case: &Value) -> bool {
+    use solidcraft_engine::multiphysics::{antenna, optics};
+    optics::is_optical(case) || antenna::is_antenna(case)
+}
+
+/// The heat of an optical or antenna study's run: what is taken now, and the studies it can
+/// be taken from.
 /// Gives the study a click takes it from, or none to take it out.
 fn light_heat(app: &SolveApp, heat: &solidcraft_engine::multiphysics::model::ModelHeat, ui: &mut egui::Ui) -> Option<Option<String>> {
     let t = Tokens::get();
     let mut wanted = None;
     let studies = &app.session.doc.multiphysics.studies;
-    let lit: Vec<_> = studies.iter().filter(|s| solidcraft_engine::multiphysics::optics::is_optical(&s.case) && !s.runs.is_empty()).collect();
+    let lit: Vec<_> = studies.iter().filter(|s| gives_heat(&s.case) && !s.runs.is_empty()).collect();
     if lit.is_empty() && heat.light.is_none() {
         return None;
     }
@@ -249,6 +253,9 @@ fn light_heat(app: &SolveApp, heat: &solidcraft_engine::multiphysics::model::Mod
     wanted
 }
 
+/// Heat transfer in a study of the model (the Solid Materials node): on or off, the inflow
+/// temperature, the bodies' materials and power, heat sources on faces and thermal conditions
+/// on the faces on the domain boundary.
 pub(super) fn heat_panel(app: &mut SolveApp, state: &mut State, study: &Study, ui: &mut egui::Ui) {
     let Some(link) = study.model.clone() else { return };
     let t = Tokens::get();

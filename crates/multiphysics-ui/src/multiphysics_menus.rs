@@ -15,9 +15,19 @@ fn items(group: &str) -> &'static [(&'static str, &'static str)] {
         "project" => &[
             ("wizard", "multiphysics.cmd_wizard"),
             ("create", "multiphysics.cmd_new_project"),
+            ("model_study", "multiphysics.cmd_model_study"),
+            ("acoustic_study", "cmd.multiphysics.acoustics.create"),
+            ("antenna_study", "cmd.multiphysics.antenna.create"),
+            ("optical_study", "cmd.multiphysics.optics.create"),
+            ("vibration_study", "cmd.multiphysics.vibration.create"),
+            ("scintillator_study", "cmd.multiphysics.scintillator.create"),
+            ("xray_tube_study", "cmd.multiphysics.xray_tube.create"),
+            ("xray_anode_study", "cmd.multiphysics.xray_anode.create"),
+            ("corrosion_study", "cmd.multiphysics.corrosion.create"),
             ("clone", "multiphysics.menu_clone"),
             ("general", "multiphysics.cmd_general_settings"),
             ("control", "multiphysics.cmd_calculation_control"),
+            ("component_control", "multiphysics.tree_component_control"),
             ("domain", "multiphysics.cmd_domain"),
             ("case_export", "multiphysics.cmd_export_case"),
             ("remove", "multiphysics.cmd_delete_project"),
@@ -87,6 +97,10 @@ fn items(group: &str) -> &'static [(&'static str, &'static str)] {
 }
 fn reason(app: &SolveApp, state: &State, study: Option<&Study>, id: &str) -> Option<&'static str> {
     if matches!(id, "wizard" | "create" | "materials" | "templates" | "customize_tree" | "batch_run") {
+        return None;
+    }
+    // Each makes a study of its own.
+    if id.ends_with("_study") {
         return None;
     }
     let Some(study) = study else { return Some("multiphysics.menu_needs_project") };
@@ -190,5 +204,19 @@ pub(super) fn show(app: &mut SolveApp, state: &mut State, studies: &[Study], ui:
     });
     if let Some(id) = chosen {
         run(app, state, studies, id);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The ribbon has no drop-downs, so a command it leaves out is only reachable from here.
+    #[test]
+    fn every_command_the_ribbon_leaves_out_is_in_a_menu() {
+        let listed: Vec<&str> = GROUPS.iter().flat_map(|(group, _)| items(group)).map(|(id, _)| *id).collect();
+        for id in super::super::shell::MENU_ONLY {
+            assert!(listed.contains(id), "{id} is in no menu");
+        }
     }
 }

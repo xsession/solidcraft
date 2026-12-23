@@ -77,6 +77,16 @@
 - A run's manifest now repeats the empty lists and tables of an acoustic, optical or vibration
   case. They were left out, so SolidCraft took the case for a changed one and refused the results.
 - `modes.vti` starts with the mode shapes and ends with the body numbers, so a plot opens on mode 1.
+- `antenna_fdtd3d_v1`: an `antenna_fdtd3d` case, Maxwell's equations in three dimensions around
+  closed triangle bodies, each a metal or a lossy dielectric. The grid follows the bodies: thin
+  metal is a sheet or a wire, cells are finer at its edges and across thin layers, and absorbing
+  layers (convolutional PML) end the open space. Up to eight ports, each a source with a
+  resistance, give the scattering parameters (also as a Touchstone file); the fields around the
+  bodies give gain, directivity, efficiency, the field strength at a distance and the heat in
+  each body. Checked against a half-wave dipole's radiation resistance and gain, a patch
+  antenna's resonance and power balance, and a matched microstrip line's delay
+  (`tests/antenna3d.rs`). Curved surfaces are staircases and materials do not change with
+  frequency. Example: `patch-antenna`.
 - `acoustic_fdtd3d_v1`: an `acoustic_fdtd3d` case, sound in air in three dimensions around and
   inside solid bodies (closed triangle surfaces, rasterised by cell centre). Pressure at cell
   centres and velocity on cell faces of a grid of cubes, at most 64³ cells, stepped explicitly at

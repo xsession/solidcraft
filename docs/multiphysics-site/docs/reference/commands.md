@@ -78,7 +78,7 @@ is shown (not saved); *none* reads or writes files only.
 
 ## Other studies
 
-Sound, light, vibration, X-rays, corrosion and ionic wind: see [Other studies](../studies/index.md).
+Sound, light, vibration, radio waves, X-rays, corrosion and ionic wind: see [Other studies](../studies/index.md).
 Every `result` command reads a kept run and undoes nothing; `acoustics.wav` writes a file.
 
 | Command | Does | Undo |
@@ -107,6 +107,13 @@ Every `result` command reads a kept run and undoes nothing; `acoustics.wav` writ
 | `multiphysics.vibration.force` | A force at a point, for the frequency response | one step |
 | `multiphysics.vibration.probe` | A measuring point | one step |
 | `multiphysics.vibration.result` | The resonances, their shapes' bodies and masses, the response's peaks | none |
+| `multiphysics.antenna.create` | A new antenna study of the model over a band | one step |
+| `multiphysics.antenna.set` | Change the band, the air around, the cells, the settling, the field frequencies, the emission points and distance | one step |
+| `multiphysics.antenna.material` | A body's radio material: metal or dielectric | one step |
+| `multiphysics.antenna.port` | Add, change or remove a port between two points (1 to 8) | one step |
+| `multiphysics.antenna.lumped` | Add, change or remove a resistor, coil or capacitor between two points (at most 64) | one step |
+| `multiphysics.antenna.probe` | Add, change or remove a field probe | one step |
+| `multiphysics.antenna.result` | S-parameters, gain, efficiency, heat per body, field strength, and the Touchstone file's text | none |
 | `multiphysics.scintillator.create` | A new study of X-rays in a detector's scintillator | one step |
 | `multiphysics.scintillator.set` | Change the beam, the crystal pixels, the light in the crystal | one step |
 | `multiphysics.scintillator.room_light` | Take the leaked room light of an optical study's run as the detector's stray light | one step |
