@@ -23,6 +23,7 @@ mod cut_cells;
 pub mod domains;
 pub mod dust;
 mod fan;
+pub mod fan_noise;
 pub mod goals;
 pub mod internal_fan;
 pub mod ion_wind;
@@ -376,6 +377,7 @@ pub enum Case {
     MultiphaseBox(MultiphaseBoxCase),
     SprayInjection(SprayInjectionCase),
     AcousticFdtd3d(acoustic3d::AcousticFdtd3dCase),
+    FanAeroacoustic3d(fan_noise::FanAeroacoustic3dCase),
     AntennaFdtd3d(antenna3d::AntennaFdtd3dCase),
     OpticsRaytrace3d(raytrace3d::OpticsRaytrace3dCase),
     StructuralModal3d(modal3d::StructuralModal3dCase),
@@ -548,6 +550,7 @@ impl Case {
             Self::MultiphaseBox(..) => "multiphase_box",
             Self::SprayInjection(..) => "spray_injection",
             Self::AcousticFdtd3d(..) => "acoustic_fdtd3d",
+            Self::FanAeroacoustic3d(..) => "fan_aeroacoustic3d",
             Self::AntennaFdtd3d(..) => "antenna_fdtd3d",
             Self::OpticsRaytrace3d(..) => "optics_raytrace3d",
             Self::StructuralModal3d(..) => "structural_modal3d",
@@ -642,6 +645,8 @@ impl Case {
                 "gpu_maxwell3d_v1".into(),
                 #[cfg(feature = "gpu")]
                 "gpu_acoustic_kspace2d_v1".into(),
+                #[cfg(feature = "gpu")]
+                "fan_aeroacoustic3d_v1".into(),
             ],
             complete_clone: false,
             execution_completed: false,
@@ -690,6 +695,7 @@ impl Case {
             Self::MultiphaseBox(c) => c.run(out, &mut m)?,
             Self::SprayInjection(c) => c.run(out, &mut m)?,
             Self::AcousticFdtd3d(c) => c.run(out, &mut m)?,
+            Self::FanAeroacoustic3d(c) => c.run(out, &mut m)?,
             Self::AntennaFdtd3d(c) => c.run(out, &mut m)?,
             Self::OpticsRaytrace3d(c) => c.run(out, &mut m)?,
             Self::XrayScintillator(c) => c.run(out, &mut m)?,
@@ -1229,7 +1235,7 @@ pub(crate) fn write_field(
     m.files.push(file.into());
     Ok(())
 }
-pub const SOLVERS: [&str; 53] = [
+pub const SOLVERS: [&str; 54] = [
     "poly_scalar_transport3d",
     "collocated_flow3d",
     "solid_heat3d",
@@ -1283,4 +1289,5 @@ pub const SOLVERS: [&str; 53] = [
     "contact_corrosion",
     "xray_anode_heat",
     "antenna_fdtd3d",
+    "fan_aeroacoustic3d",
 ];

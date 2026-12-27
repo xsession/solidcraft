@@ -2333,3 +2333,169 @@ pub struct VibrationResultReply {
     #[serde(skip_serializing_if = "Vec::is_empty")]
     pub response: Vec<solidcraft_multiphysics::vibration::Response>,
 }
+
+// ---------------------------------------------------------------- blowers and their studies
+
+/// `multiphysics.blower.designs`: a blower and the changes tried on it.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlowerDesigns {
+    /// The fan the changes start from; numbers left out take the reference laptop blower's.
+    #[serde(default)]
+    pub design: solidcraft_multiphysics::blower::BlowerDesign,
+}
+
+/// One blower with what follows from its numbers.
+#[derive(Serialize, JsonSchema)]
+pub struct BlowerChecked {
+    #[serde(flatten)]
+    pub variant: solidcraft_multiphysics::blower::Variant,
+    /// Why it cannot be built; empty when it can.
+    pub fault: String,
+    /// Width, depth and height, mm.
+    pub size_mm: [f64; 3],
+    /// Mass times its distance from the axis that the impeller would shake with, g·mm, and its mass, g
+    /// (1.3 g/cm³ throughout).
+    pub imbalance_g_mm: f64,
+    pub impeller_g: f64,
+    /// Stress at a blade's root at 4000 rpm with 125 Pa on the blade, MPa.
+    pub blade_stress_mpa: f64,
+    /// Open inlets together and outlet, mm².
+    pub inlet_mm2: f64,
+    pub outlet_mm2: f64,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct BlowerDesignsReply {
+    pub designs: Vec<BlowerChecked>,
+}
+
+/// `multiphysics.blower.build`: a blower as bodies of the model.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlowerBuild {
+    #[serde(default)]
+    pub design: solidcraft_multiphysics::blower::BlowerDesign,
+    /// Plates over the openings.
+    #[serde(default)]
+    pub blockage: solidcraft_multiphysics::blower::Blockage,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct BlowerBuilt {
+    pub commands: usize,
+    pub bodies: Vec<String>,
+}
+
+/// `multiphysics.blower.study.create`: a study in a new folder.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlowerStudyCreate {
+    pub directory: String,
+    pub name: String,
+    /// The fans compared, the original first; absent: the reference blower and every change to it.
+    #[serde(default)]
+    pub variants: Vec<solidcraft_multiphysics::blower::Variant>,
+}
+
+/// `multiphysics.blower.study.status` and others that need only the folder.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlowerStudyFolder {
+    pub directory: String,
+}
+
+/// `multiphysics.blower.study.fan`: add a fan to a study.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlowerStudyFan {
+    pub directory: String,
+    pub variant: solidcraft_multiphysics::blower::Variant,
+}
+
+/// `multiphysics.blower.study.add`: a matrix of runs.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlowerStudyAdd {
+    pub directory: String,
+    #[serde(default)]
+    pub matrix: solidcraft_multiphysics::blower_study::Matrix,
+    #[serde(default)]
+    pub settings: solidcraft_multiphysics::blower_study::RunSettings,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct BlowerStudyReply {
+    pub directory: String,
+    pub plan: solidcraft_multiphysics::blower_study::Plan,
+    pub running: bool,
+    pub runs: Vec<solidcraft_io::blower_study::RunStatus>,
+    /// Cell updates left to do.
+    pub work_left: f64,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct BlowerStudyAdded {
+    pub added: Vec<String>,
+    /// Cell updates the new runs take.
+    pub work: f64,
+}
+
+/// `multiphysics.blower.study.results`: the finished runs held against each other.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlowerStudyResults {
+    pub directory: String,
+    /// Noise rises with this many times ten decibels per decade of speed (default 5).
+    #[serde(default)]
+    pub noise_exponent: Option<f64>,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct BlowerStudyResultsReply {
+    /// The runs' names, one for each row.
+    pub runs: Vec<String>,
+    pub rows: Vec<solidcraft_multiphysics::blower_study::Row>,
+    pub ranked: Vec<solidcraft_multiphysics::blower_study::Ranked>,
+    /// Rows no other row beats in noise, flow and power at once.
+    pub pareto: Vec<usize>,
+}
+
+/// `multiphysics.blower.study.export`: the results as files in a new folder.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlowerStudyExport {
+    pub directory: String,
+    /// The new folder.
+    pub to: String,
+    #[serde(default)]
+    pub noise_exponent: Option<f64>,
+}
+
+/// `multiphysics.blower.study.spectrum`: the noise of a finished run at one microphone.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlowerStudySpectrum {
+    pub directory: String,
+    pub run: String,
+    pub microphone: String,
+}
+
+#[derive(Serialize, JsonSchema)]
+pub struct BlowerSpectrumReply {
+    /// Frequency (Hz) and level (dB) up to what the run's grid carries.
+    pub points: Vec<[f64; 2]>,
+    /// The same as third-octave bands.
+    pub bands: Vec<[f64; 2]>,
+}
+
+/// `multiphysics.blower.study.field`: a layer of a finished run's field.
+#[derive(Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct BlowerStudyField {
+    pub directory: String,
+    pub run: String,
+    pub field: String,
+    /// Share of the domain's height, 0 to 1; 0.5 lies in the blades.
+    pub height: f64,
+}

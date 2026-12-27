@@ -21,6 +21,11 @@ pub enum Outcome {
 }
 pub trait Host: Send + Sync {
     fn start(&self, request: FrozenRun) -> std::result::Result<Box<dyn Job>, String>;
+    /// Work through a folder of cases (`cfd-solve batch`) beside the app; it goes on when the app
+    /// is closed, and stops when a file `stop` appears in the folder.
+    fn start_batch(&self, _folder: &std::path::Path) -> std::result::Result<(), String> {
+        Err("this solver host runs no batches".into())
+    }
 }
 pub trait Job: Send + Sync {
     fn poll(&mut self) -> Option<Outcome>;

@@ -32,6 +32,8 @@ mod scintillator_ui;
 mod optics_colour_ui;
 #[path = "multiphysics_anode_heat_ui.rs"]
 mod anode_heat_ui;
+#[path = "multiphysics_blower_ui.rs"]
+mod blower_ui;
 #[path = "multiphysics_corrosion_ui.rs"]
 mod corrosion_ui;
 #[path = "multiphysics_form.rs"]
@@ -366,6 +368,8 @@ pub struct State {
     search: String,
     show_catalog: bool,
     show_materials: bool,
+    /// The laptop blower page in place of the graphics window.
+    show_blower: bool,
     materials: crate::multiphysics_material_library::State,
     show_browser: bool,
     #[cfg(not(target_arch = "wasm32"))]
@@ -430,6 +434,7 @@ pub struct State {
     tube_steering_ui: tube_steering_ui::TubeSteeringUi,
     corrosion_ui: corrosion_ui::CorrosionUi,
     anode_heat_ui: anode_heat_ui::AnodeHeatUi,
+    blower_ui: blower_ui::BlowerUi,
     /// A study of the model's Parts folder: its component table and the picked part selection.
     parts_ui: parts_ui::PartsUi,
 }

@@ -19,6 +19,9 @@ pub mod airflow;
 pub mod anode_heat;
 pub mod antenna;
 pub mod authoring;
+pub mod blower;
+pub mod blower_report;
+pub mod blower_study;
 pub mod bottleneck;
 pub mod case_scene;
 pub mod component_table;
@@ -612,6 +615,7 @@ pub fn profile_for_solver(solver: &str) -> Option<&'static str> {
         "optics_sequential" | "optics_raytrace3d" => "optical-rays",
         "chemistry_batch" => "chemical-reactors",
         "acoustic_kspace2d" | "acoustic_fdtd3d" => "acoustic-kspace2d",
+        "fan_aeroacoustic3d" => "lbm-fluid",
         "spice_circuit" => "spice-circuit",
         "tcad_diode1d" => "tcad-devices",
         "battery_cell" => "battery-cell-pack",

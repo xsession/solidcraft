@@ -6,6 +6,7 @@
 //! lattice. [`lattice`] runs lattice Boltzmann flow on it, [`maxwell`]
 //! electromagnetic waves in a box, [`acoustic`] sound in two dimensions.
 pub mod acoustic;
+pub mod aero;
 pub mod lattice;
 pub mod maxwell;
 pub mod split;

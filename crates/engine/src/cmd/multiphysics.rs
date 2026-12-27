@@ -12,6 +12,8 @@ use std::sync::Arc;
 mod acoustics;
 #[path = "multiphysics_antenna.rs"]
 mod antenna;
+#[path = "multiphysics_blower.rs"]
+mod blower;
 #[path = "multiphysics_model.rs"]
 mod model;
 #[path = "multiphysics_optics.rs"]
@@ -267,6 +269,42 @@ pub static COMMANDS: &[CommandSpec] = &[
     CommandSpec::new("multiphysics.xray_anode.result", "X-ray Anode Heat Result", crate::checked!("multiphysics.xray_anode.result", anode_heat::result))
         .doc_only().noundo().icon("inspect").contract(&TypedContract::<AnodeHeatResultInput>::new()).output(output_schema_for::<AnodeHeatResultReply>)
         .params("id, run_id? (default the latest). Over time the focal spot's, the track's, the anode's mean and the housing's temperature and the heat held; for each exposure its power, heat, X-ray part, the rise of a place while the spot passes and its peaks; where a limit was passed (which, when, in which exposure and repeat); the anode's heat capacity, the heat to its limit in joules and heat units, the time to lose half the heat, the rating chart (power for each exposure time, and what limits it) and the cross-section's temperatures at the hottest moment."),
+    CommandSpec::new("multiphysics.blower.designs", "Laptop Blower Designs", crate::checked!("multiphysics.blower.designs", blower::designs))
+        .doc_only().noundo().icon("spun").contract(&TypedContract::<BlowerDesigns>::new()).output(output_schema_for::<BlowerDesignsReply>)
+        .params("design? {impeller_diameter, hub_diameter, blades, blade_thickness, inlet_angle, outlet_angle, spacing_change, spacing_waves, notch_depth, notches, channel_depth, housing_height, cover_thickness, cover_gap, wall_thickness, tongue_gap, tongue_radius, tongue_angle, scroll_start_gap, scroll_gap, dent_depth, dent_pitch, outlet_y, fin_length, inlet_diameter, inlet_step, lower_inlet_diameter, motor_plate_diameter, struts} (mm, degrees; left out: the reference 62 x 67 x 5.6 mm blower's). The fan and each noise-reducing change to it by itself and combined, what each is based on, and its size, balance, blade stress and open areas. Changes nothing."),
+    CommandSpec::new("multiphysics.blower.build", "Build Laptop Blower", crate::checked!("multiphysics.blower.build", blower::build))
+        .doc_only().icon("spun").contract(&TypedContract::<BlowerBuild>::new()).output(output_schema_for::<BlowerBuilt>)
+        .params("design? (as multiphysics.blower.designs), blockage? {inlet, outlet (percent of the opening covered, 0 to 95), pattern: centred|asymmetric|distributed}. Adds the impeller and the housing as solid bodies with their sketches and extrusions, and plates over the blocked share of the openings, in one undo step."),
+    CommandSpec::new("multiphysics.blower.study.create", "New Blower Study", crate::checked!("multiphysics.blower.study.create", blower::create))
+        .doc_only().noundo().icon("new").contract(&TypedContract::<BlowerStudyCreate>::new()).output(output_schema_for::<BlowerStudyReply>)
+        .params("directory (a new folder), name, variants? [{id, name, design}] with the original first (absent: the reference blower and every change to it). A study of blowers' flow, power and noise (companion solver fan_aeroacoustic3d) is a folder: plan.json, cases, runs."),
+    CommandSpec::new("multiphysics.blower.study.fan", "Add Fan to Blower Study", crate::checked!("multiphysics.blower.study.fan", blower::fan))
+        .doc_only().noundo().icon("plus").contract(&TypedContract::<BlowerStudyFan>::new()).output(output_schema_for::<BlowerStudyReply>)
+        .params("directory, variant {id, name, design}. Adds a fan, or replaces one that has no runs yet."),
+    CommandSpec::new("multiphysics.blower.study.add", "Add Runs to Blower Study", crate::checked!("multiphysics.blower.study.add", blower::add))
+        .doc_only().noundo().icon("plus").contract(&TypedContract::<BlowerStudyAdd>::new()).output(output_schema_for::<BlowerStudyAdded>)
+        .params("directory; matrix {variants (ids; empty: all), inlet [percent], outlet [percent], patterns [centred|asymmetric|distributed], rpm [], fin_loss []}: every combination, those the study has are left out; settings {cell_mm, settle_turns, measure_turns, noise (false: flow, pressure and power only, several times faster), fields}. Writes the cases; a running batch takes them up by itself."),
+    CommandSpec::new("multiphysics.blower.study.start", "Run Blower Study", crate::checked!("multiphysics.blower.study.start", blower::start))
+        .doc_only().noundo().icon("play").contract(&TypedContract::<BlowerStudyFolder>::new()).output(output_schema_for::<BlowerStudyReply>)
+        .params("directory. Works through the runs left, one after another, beside the app; it goes on when the app is closed."),
+    CommandSpec::new("multiphysics.blower.study.stop", "Stop Blower Study", crate::checked!("multiphysics.blower.study.stop", blower::stop))
+        .doc_only().noundo().icon("stop").contract(&TypedContract::<BlowerStudyFolder>::new()).output(output_schema_for::<BlowerStudyReply>)
+        .params("directory. Stops the batch; the run it was on starts anew when the study is run again."),
+    CommandSpec::new("multiphysics.blower.study.status", "Blower Study Status", crate::checked!("multiphysics.blower.study.status", blower::status))
+        .doc_only().noundo().icon("list").contract(&TypedContract::<BlowerStudyFolder>::new()).output(output_schema_for::<BlowerStudyReply>)
+        .params("directory. The plan and where each run stands. Changes nothing."),
+    CommandSpec::new("multiphysics.blower.study.results", "Blower Study Results", crate::checked!("multiphysics.blower.study.results", blower::results))
+        .doc_only().noundo().icon("inspect").contract(&TypedContract::<BlowerStudyResults>::new()).output(output_schema_for::<BlowerStudyResultsReply>)
+        .params("directory, noise_exponent? (5: noise rises by 50 dB a decade of speed). For each finished run flow, static pressure, torque, power, efficiency, cooling, A-weighted noise at six microphones, blade tones and the run's own checks; the changes ranked by noise at equal flow; the runs no other beats in noise, flow and power."),
+    CommandSpec::new("multiphysics.blower.study.spectrum", "Blower Noise Spectrum", crate::checked!("multiphysics.blower.study.spectrum", blower::spectrum))
+        .doc_only().noundo().icon("inspect").contract(&TypedContract::<BlowerStudySpectrum>::new()).output(output_schema_for::<BlowerSpectrumReply>)
+        .params("directory, run (its name), microphone: above the inlet|below|left|right|behind the outlet, aslant|user. Narrow-band spectrum and third-octave bands of a finished run with noise."),
+    CommandSpec::new("multiphysics.blower.study.field", "Blower Flow Field", crate::checked!("multiphysics.blower.study.field", blower::field))
+        .doc_only().noundo().icon("inspect").contract(&TypedContract::<BlowerStudyField>::new()).output(output_schema_for::<solidcraft_io::blower_study::FieldLayer>)
+        .params("directory, run (its name), field: speed_m_per_s|pressure_pa|fluctuation_db|turbulent_energy|turbulence_percent_of_tip_speed|vorticity_per_s|q_criterion_per_s2, height (share of the domain's height, 0 to 1). One layer of a run made with fields; null where a body is."),
+    CommandSpec::new("multiphysics.blower.study.export", "Export Blower Study", crate::checked!("multiphysics.blower.study.export", blower::export))
+        .doc_only().noundo().icon("export").contract(&TypedContract::<BlowerStudyExport>::new()).output(output_schema_for::<Exported>)
+        .params("directory, to (a new folder), noise_exponent? (5). Writes results.csv, results.json, spectra.csv, report.html and report.pdf from the finished runs."),
     CommandSpec::new("multiphysics.corrosion.create", "New Contact Corrosion Study", crate::checked!("multiphysics.corrosion.create", corrosion::create))
         .doc_only().icon("new").contract(&TypedContract::<CorrosionCreate>::new()).output(output_schema_for::<StudyReply>)
         .params("name; setup? {years, periods, surfaces, contact?, other_vapours?, pore_creep_ratio?, activation_kj_per_mol?, points?} (absent: ten years of a silver slip ring with its brush, a gold-plated connector pin and a bare copper terminal). Films and corrosion on connectors, slip rings and coated metal by humidity, temperature and the gases in the air (companion solver contact_corrosion). Metres, ppb, newtons. It uses no bodies of the model. In one undo step."),

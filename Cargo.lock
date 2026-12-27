@@ -7097,6 +7097,7 @@ dependencies = [
  "solidcraft-ui-egui",
  "solidcraft-ui-text",
  "solidcraft-viewport",
+ "web-time",
 ]
 
 [[package]]

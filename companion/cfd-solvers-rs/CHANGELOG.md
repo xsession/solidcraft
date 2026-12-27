@@ -2,6 +2,19 @@
 
 ## Unreleased
 
+- `fan_aeroacoustic3d_v1` (with the `gpu` feature): a `fan_aeroacoustic3d` case, a fan's air and
+  its sound together. A large-eddy lattice Boltzmann flow (D3Q19, regularised, Smagorinsky) at the
+  true speed of sound, with blades that turn through the lattice. A Ffowcs Williams-Hawkings
+  integral over a box round the fan gives the sound at microphones outside. Levels count only up
+  to `limit_hz`, what the grid carries of sound and of eddies; the level without that limit is
+  reported beside it. `sound_speed_factor` under 1 makes a faster run for flow, pressure and power,
+  whose noise is not to be used. There is no wall function: do a grid study. A pulse arrives at
+  outside microphones within 5% of the exact solution, and paddles take the same power in both
+  senses of rotation (`tests/gpu_fan_noise.rs`).
+- `cfd-solve batch DIRECTORY`: a study's `cases/*.json` one after another into `runs/`, in the
+  order of `order.txt` if there is one. It goes on where it stopped, keeps finished runs, notes
+  failed ones and goes on, and ends when a file `stop` appears. `batch.json` says how far it is
+  (`tests/batch.rs`).
 - `ionic_wind_v1`: ionic wind in a `collocated_flow3d` case (`ion_wind`). Thin high-voltage
   wires (emitters, lumped bodies with a given wire diameter) give off ions that drift to the
   collectors (bodies at a fixed voltage) and push the air. The field is solved with the ions'

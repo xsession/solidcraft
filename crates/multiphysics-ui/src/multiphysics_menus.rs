@@ -24,6 +24,7 @@ fn items(group: &str) -> &'static [(&'static str, &'static str)] {
             ("xray_tube_study", "cmd.multiphysics.xray_tube.create"),
             ("xray_anode_study", "cmd.multiphysics.xray_anode.create"),
             ("corrosion_study", "cmd.multiphysics.corrosion.create"),
+            ("blower_study", "multiphysics.blower_title"),
             ("clone", "multiphysics.menu_clone"),
             ("general", "multiphysics.cmd_general_settings"),
             ("control", "multiphysics.cmd_calculation_control"),
@@ -96,7 +97,7 @@ fn items(group: &str) -> &'static [(&'static str, &'static str)] {
     }
 }
 fn reason(app: &SolveApp, state: &State, study: Option<&Study>, id: &str) -> Option<&'static str> {
-    if matches!(id, "wizard" | "create" | "materials" | "templates" | "customize_tree" | "batch_run") {
+    if matches!(id, "wizard" | "create" | "materials" | "templates" | "customize_tree" | "batch_run" | "blower_study") {
         return None;
     }
     // Each makes a study of its own.

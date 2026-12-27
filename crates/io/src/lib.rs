@@ -10,6 +10,8 @@
 
 mod airfoil;
 pub mod blend;
+pub mod blower_report;
+pub mod blower_study;
 #[cfg(all(test, not(target_arch = "wasm32")))]
 #[allow(dead_code)]
 #[path = "../build.rs"]

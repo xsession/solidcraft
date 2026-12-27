@@ -267,8 +267,22 @@ fn welch(x: &[f64], fs: f64) -> Result<(Vec<f64>, Vec<f64>, f64)> {
     Ok((power, amplitude, fs / n as f64))
 }
 
+/// The level and the A-weighted level of the sound between the lowest frequency of the analysis and `limit_hz`.
+pub(super) fn levels_up_to(x: &[f64], fs: f64, limit_hz: f64) -> Result<(f64, f64)> {
+    let (power, _, df) = welch(x, fs)?;
+    let (mut all, mut weighted) = (0.0, 0.0);
+    for (k, p) in power.iter().enumerate().skip(1) {
+        let f = k as f64 * df;
+        if f <= limit_hz {
+            all += p;
+            weighted += p * 10f64.powf(a_weighting_db(f) / 10.0);
+        }
+    }
+    Ok((db(all), db(weighted)))
+}
+
 /// Analyse one microphone's pressures from the analysis start on.
-fn analyse(name: &str, position_m: [f64; 3], x: &[f64], fs: f64, limit_hz: f64) -> Result<MicrophoneReport> {
+pub(super) fn analyse(name: &str, position_m: [f64; 3], x: &[f64], fs: f64, limit_hz: f64) -> Result<MicrophoneReport> {
     let mean_square = x.iter().map(|v| v * v).sum::<f64>() / x.len().max(1) as f64;
     let peak = x.iter().fold(0.0f64, |a, v| a.max(v.abs()));
     let (power, amplitude, df) = welch(x, fs)?;

@@ -346,6 +346,7 @@ pub(super) fn select(state: &mut State, node: Node) {
     state.node = Some((state.stage, node));
     state.show_catalog = false;
     state.show_materials = false;
+    state.show_blower = false;
     state.dialog_open = true;
     state.entry = None;
 }
@@ -685,6 +686,7 @@ fn groups(app: &SolveApp, state: &State, study: Option<&Study>, tab: usize) -> V
                 cmd("xray_tube_study", "cmd.multiphysics.xray_tube.create", "plus", true),
                 cmd("xray_anode_study", "cmd.multiphysics.xray_anode.create", "plus", true),
                 cmd("corrosion_study", "cmd.multiphysics.corrosion.create", "plus", true),
+                cmd("blower_study", "multiphysics.blower_title", "spun", true),
                 cmd("clone", "multiphysics.menu_clone", "copy", has_study),
                 cmd("general", "multiphysics.cmd_general_settings", "settings", has_study),
                 cmd("component_control", "multiphysics.tree_component_control", "component", has_study),
@@ -755,6 +757,7 @@ fn groups(app: &SolveApp, state: &State, study: Option<&Study>, tab: usize) -> V
         for command in commands.iter_mut() {
             command.pressed = match command.id {
                 "materials" => state.show_materials,
+                "blower_study" => state.show_blower,
                 "templates" => state.show_catalog,
                 "monitor" => state.show_monitor || state.stage == Stage::Run,
                 // Commands that open another command's panel (Check opens the Project panel,
@@ -892,6 +895,7 @@ pub(super) const MENU_ONLY: &[&str] = &[
     "xray_tube_study",
     "xray_anode_study",
     "corrosion_study",
+    "blower_study",
     "clone",
     "component_control",
     "add_from_components",
@@ -1190,6 +1194,13 @@ fn run(app: &mut SolveApp, state: &mut State, studies: &[Study], id: &str) {
         "materials" => {
             state.show_materials = !state.show_materials;
             state.show_catalog = false;
+            state.show_blower = false;
+        }
+        "blower_study" => {
+            state.show_blower = !state.show_blower;
+            state.show_materials = false;
+            state.show_catalog = false;
+            state.dialog_open = false;
         }
         "templates" => state.show_catalog = !state.show_catalog,
         "monitor" => state.show_monitor = !(state.show_monitor || state.stage == Stage::Run),
@@ -2257,6 +2268,10 @@ pub(super) fn graphics(app: &mut SolveApp, state: &mut State, study: Option<&Stu
     let rect = ui.max_rect();
     crate::scenario::publish_rect("multiphysics:content", rect);
     let node = current(state);
+    if state.show_blower {
+        super::blower_ui::show(app, state, ui);
+        return;
+    }
     if state.show_materials {
         crate::multiphysics_material_library::show(app, &mut state.materials, ui);
         return;

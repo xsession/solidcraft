@@ -14,6 +14,8 @@ The full `--all-features` suite contains **93 integration tests** across 14 file
 | `tests/structural.rs` | Plane stress/strain patch tests, free thermal expansion, fixed-free modal frequencies, piezoelectric receive/transmit and plastic/hyperelastic constitutive checks |
 | `tests/upstream_parity.rs` | Separately compiled C++ values for Poisson/diffusion/heat, 4 LBM scenarios, 9 Maxwell scenarios, 4 Euler scenarios, RF/optics/chemistry/acoustics/time reversal and structural/material cases |
 | `tests/cli.rs` | All 23 embedded examples execute and produce listed artifacts; unknown variants/fields fail; existing completed results are retained; association errors are rejected; Rayon and serial LBM agree bit for bit on the tested grid |
+| `tests/gpu_fan_noise.rs` | (graphics card) pressure pulse at outside microphones against the exact spherical solution, equal power of paddles in both senses of rotation, plausible drag coefficient, refused cases. Not checked: a real fan's measured noise |
+| `tests/batch.rs` | A batch goes on after a stop, keeps finished runs and notes failed cases |
 | `tests/core_extended.rs` | Block and complex sparse solves, malformed block rejection, independent stencil/CSR agreement, discrete-mode multigrid and large-residual overflow/NaN regression |
 | `tests/poly_fvm.rs` | Mesh closure/shear, affine gradients, conservative/bounded face schemes, Rhie–Chow sensitivity, scalar time histories, channel continuity, sheared cavity and external preconditioner callback |
 | `tests/thermal_models.rs` | Energy balance, invalid-material rollback, radiative enclosure balance, closure limits, Q/lambda2/vorticity/force/probe/y+ and report callbacks |

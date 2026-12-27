@@ -3,7 +3,7 @@ use cfd_solvers::{
     Result, SolverError, UPSTREAM_REVISION,
 };
 use std::path::PathBuf;
-const HELP:&str="cfd-solve — native Rust reference solver port\n\n  cfd-solve list [--json]\n  cfd-solve cards [--json [--speed]]   (graphics cards this build can run on; their speeds)\n  cfd-solve run CASE.json --out DIRECTORY\n  cfd-solve example NAME --out DIRECTORY\n  cfd-solve coverage [--json]\n  cfd-solve verify --out DIRECTORY   (offline self-checks)\n  cfd-solve suite DIRECTORY --out DIRECTORY   (every case file of a folder, with a report)\n  cfd-solve --version\n\nExamples: poisson1d, poisson2d, poisson3d, scalar-mixed, heat2d,\n          lbm-taylor-green, maxwell1d, sod-weno, diffusion2d,\n          rf-tem, optics-lens, chemistry-batch, acoustic-kspace2d, acoustic-room,\n          light-curtain, detector-light-leak, ct-scintillator,\n          xray-tube-steering, contact-corrosion, disc-spectrum,\n          casing-modes,\n          poly-scalar, flow-channel, flow-electronics-enclosure,\n          flow-electronics-enclosure-fan, flow-electronics-enclosure-cht,\n          flow-electronics-enclosure-natural,\n          flow-cavity-simple, flow-cavity-pimple,\n          solid-heat, thermal-radiation, rans-sa, rans-kepsilon,\n          rans-sst-des, rans-reynolds-stress,\n          spice-rc-filter, tcad-pn-diode, battery-discharge, battery-pack,\n          wire-dipole, fdtd3d-cavity, edge-cavity, pdn-ir-drop,\n          galvanic-corrosion, elasticity-cantilever, bar-modes, j2-cyclic,\n          phase-field-bar, cosserat-cantilever, dem-settling, pic-two-stream,\n          transport-depth-dose, bioheat-hotspot, joule-busbar, cahn-hilliard,\n          dg-advection, landau-damping, lennard-jones-md, photonic-waveguide,\n          thmc-column, power-network, multiphase-bubble-column,\n          multiphase-vof-stir, spray-evaporation\n\nOutput includes manifest.json and solver-specific VTU/PVD, CSV, S2P or JSON.\nA new output directory is required for each completed run.\nThis release does not yet provide full upstream solver/API/backend parity.\n";
+const HELP:&str="cfd-solve — native Rust reference solver port\n\n  cfd-solve list [--json]\n  cfd-solve cards [--json [--speed]]   (graphics cards this build can run on; their speeds)\n  cfd-solve run CASE.json --out DIRECTORY\n  cfd-solve example NAME --out DIRECTORY\n  cfd-solve coverage [--json]\n  cfd-solve verify --out DIRECTORY   (offline self-checks)\n  cfd-solve suite DIRECTORY --out DIRECTORY   (every case file of a folder, with a report)\n  cfd-solve batch DIRECTORY   (a study's cases/*.json into runs/, one after another; goes on where it stopped)\n  cfd-solve --version\n\nExamples: poisson1d, poisson2d, poisson3d, scalar-mixed, heat2d,\n          lbm-taylor-green, maxwell1d, sod-weno, diffusion2d,\n          rf-tem, optics-lens, chemistry-batch, acoustic-kspace2d, acoustic-room,\n          light-curtain, detector-light-leak, ct-scintillator,\n          xray-tube-steering, contact-corrosion, disc-spectrum,\n          casing-modes,\n          poly-scalar, flow-channel, flow-electronics-enclosure,\n          flow-electronics-enclosure-fan, flow-electronics-enclosure-cht,\n          flow-electronics-enclosure-natural,\n          flow-cavity-simple, flow-cavity-pimple,\n          solid-heat, thermal-radiation, rans-sa, rans-kepsilon,\n          rans-sst-des, rans-reynolds-stress,\n          spice-rc-filter, tcad-pn-diode, battery-discharge, battery-pack,\n          wire-dipole, fdtd3d-cavity, edge-cavity, pdn-ir-drop,\n          galvanic-corrosion, elasticity-cantilever, bar-modes, j2-cyclic,\n          phase-field-bar, cosserat-cantilever, dem-settling, pic-two-stream,\n          transport-depth-dose, bioheat-hotspot, joule-busbar, cahn-hilliard,\n          dg-advection, landau-damping, lennard-jones-md, photonic-waveguide,\n          thmc-column, power-network, multiphase-bubble-column,\n          multiphase-vof-stir, spray-evaporation\n\nOutput includes manifest.json and solver-specific VTU/PVD, CSV, S2P or JSON.\nA new output directory is required for each completed run.\nThis release does not yet provide full upstream solver/API/backend parity.\n";
 fn example(name: &str) -> Option<&'static str> {
     Some(match name {
         "poisson1d" => include_str!("../../examples/poisson1d.json"),
@@ -181,6 +181,91 @@ fn suite(cases: &std::path::Path, out: &std::path::Path) -> Result<()> {
     Ok(())
 }
 
+/// Works through a study's folder: every `cases/NAME.json`, in the order of `order.txt` (a name a
+/// line; the others after them by name), into `runs/NAME`. A finished run stays as it is, one cut
+/// short begins anew, and one that failed is left with its message in `runs/NAME.failed` until
+/// that file is removed. New cases may be put in while it goes on. A file `stop` in the folder
+/// ends the batch, at once and with the run it is on. `batch.json` says how far it is.
+fn batch(folder: &std::path::Path) -> Result<()> {
+    let (cases, runs) = (folder.join("cases"), folder.join("runs"));
+    std::fs::create_dir_all(&runs)?;
+    let stop = folder.join("stop");
+    let _ = std::fs::remove_file(&stop);
+    let program = std::env::current_exe()?;
+    let finished = |name: &str| {
+        std::fs::read_to_string(runs.join(name).join("manifest.json"))
+            .ok()
+            .and_then(|text| serde_json::from_str::<serde_json::Value>(&text).ok())
+            .is_some_and(|m| m["execution_completed"] == true)
+    };
+    let failed = |name: &str| runs.join(format!("{name}.failed"));
+    let mut spent = 0.0;
+    let mut ran = 0;
+    loop {
+        let mut names: Vec<String> = std::fs::read_dir(&cases)?
+            .filter_map(|entry| entry.ok().map(|e| e.path()))
+            .filter(|path| path.extension().is_some_and(|e| e == "json"))
+            .filter_map(|path| path.file_stem().map(|s| s.to_string_lossy().into_owned()))
+            .collect();
+        let order: Vec<String> = std::fs::read_to_string(folder.join("order.txt")).unwrap_or_default().lines().map(|l| l.trim().to_owned()).collect();
+        names.sort_by_key(|name| (order.iter().position(|o| o == name).unwrap_or(usize::MAX), name.clone()));
+        let done = names.iter().filter(|n| finished(n)).count();
+        let wrong = names.iter().filter(|n| failed(n).exists()).count();
+        let next = names.iter().find(|n| !finished(n) && !failed(n).exists()).cloned();
+        let state = |running: Option<&str>| {
+            let mean = if ran > 0 { spent / f64::from(ran) } else { 0.0 };
+            serde_json::json!({
+                "schema": "cfd-solvers-rs/batch/1", "cases": names.len(), "done": done, "failed": wrong, "running": running,
+                "process": std::process::id(), "seconds_per_case": mean, "seconds_left": mean * (names.len() - done - wrong) as f64,
+            })
+        };
+        std::fs::write(folder.join("batch.json"), serde_json::to_vec_pretty(&state(next.as_deref()))?)?;
+        let Some(name) = next else {
+            println!("{done} of {} cases done, {wrong} failed", names.len());
+            return Ok(());
+        };
+        let out = runs.join(&name);
+        // Only a run cut short is here: a finished one was passed over.
+        if out.exists() {
+            std::fs::remove_dir_all(&out)?;
+        }
+        let log = runs.join(format!("{name}.log"));
+        let clock = std::time::Instant::now();
+        let mut child = std::process::Command::new(&program)
+            .arg("run")
+            .arg(cases.join(format!("{name}.json")))
+            .arg("--out")
+            .arg(&out)
+            .stdout(std::process::Stdio::null())
+            .stderr(std::fs::File::create(&log)?)
+            .spawn()?;
+        let status = loop {
+            if stop.exists() {
+                let _ = child.kill();
+                let _ = child.wait();
+                let _ = std::fs::remove_file(&stop);
+                std::fs::write(folder.join("batch.json"), serde_json::to_vec_pretty(&state(None))?)?;
+                println!("stopped during {name}; run the batch again to go on");
+                return Ok(());
+            }
+            if let Some(status) = child.try_wait()? {
+                break status;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(200));
+        };
+        let seconds = clock.elapsed().as_secs_f64();
+        let good = status.success() && finished(&name);
+        if good {
+            spent += seconds;
+            ran += 1;
+            let _ = std::fs::remove_file(&log);
+        } else {
+            std::fs::rename(&log, failed(&name))?;
+        }
+        println!("{} {name}: {seconds:.0} s", if good { "done" } else { "FAILED" });
+    }
+}
+
 fn run() -> Result<()> {
     let args: Vec<_> = std::env::args().skip(1).collect();
     let Some(command) = args.first() else {
@@ -290,6 +375,12 @@ fn run() -> Result<()> {
                 ));
             }
             suite(&PathBuf::from(&args[1]), &PathBuf::from(&args[3]))?;
+        }
+        "batch" => {
+            let [_, folder] = args.as_slice() else {
+                return Err(SolverError::InvalidInput("usage: cfd-solve batch DIRECTORY".into()));
+            };
+            batch(&PathBuf::from(folder))?;
         }
         _ => {
             return Err(SolverError::Unsupported(format!(

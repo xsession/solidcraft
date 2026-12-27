@@ -93,6 +93,26 @@ impl Host for ProcessHost {
             .map_err(|error| format!("cannot start solver worker: {error}"))?;
         Ok(Box::new(ProcessJob { receiver: Mutex::new(receiver), cancelled, finished: false, progress }))
     }
+
+    fn start_batch(&self, folder: &Path) -> Result<(), String> {
+        let log = |name: &str| File::create(folder.join(name)).map_err(|e| format!("cannot write in {}: {e}", folder.display()));
+        let mut child = Command::new(&self.executable)
+            .arg("batch")
+            .arg(folder)
+            .stdin(Stdio::null())
+            .stdout(log("batch.log")?)
+            .stderr(log("batch-errors.log")?)
+            .spawn()
+            .map_err(|e| format!("cannot start {}: {e}", self.executable.display()))?;
+        // Taken note of when it ends, so that no dead process stays.
+        std::thread::Builder::new()
+            .name("solidcraft-batch".into())
+            .spawn(move || {
+                let _ = child.wait();
+            })
+            .map_err(|e| format!("cannot watch the batch: {e}"))?;
+        Ok(())
+    }
 }
 
 impl Job for ProcessJob {

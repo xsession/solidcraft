@@ -166,6 +166,8 @@ pub const GPU_LOCAL_MESH: Requirement = Requirement { capability: "gpu_lattice_l
 pub const CLOSED_AIR_FILL: Requirement = Requirement { capability: "closed_air_fill_v1", versions: &["0.19.0"] };
 /// Sound in three dimensions around and inside the model's bodies (`acoustic_fdtd3d`).
 pub const ACOUSTIC_FDTD3D: Requirement = Requirement { capability: "acoustic_fdtd3d_v1", versions: &["0.19.0"] };
+/// The flow and the sound of a turning fan (`fan_aeroacoustic3d`). Only a solver built for graphics cards has it.
+pub const FAN_AEROACOUSTIC3D: Requirement = Requirement { capability: "fan_aeroacoustic3d_v1", versions: &["0.19.0"] };
 /// Radio waves around the model's bodies (`antenna_fdtd3d`).
 pub const ANTENNA_FDTD3D: Requirement = Requirement { capability: "antenna_fdtd3d_v1", versions: &["0.19.0"] };
 /// Light traced among the model's bodies (`optics_raytrace3d`).
@@ -247,6 +249,10 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     let mut out = vec![];
     if case.get("solver").and_then(Value::as_str).is_some_and(|solver| DOMAIN_SOLVERS.contains(&solver)) {
         out.push(DOMAIN_CASES);
+    }
+    if case["solver"] == crate::blower_study::SOLVER {
+        out.push(FAN_AEROACOUSTIC3D);
+        return out;
     }
     if crate::acoustics::is_acoustic(case) {
         out.push(ACOUSTIC_FDTD3D);

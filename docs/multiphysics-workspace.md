@@ -835,6 +835,38 @@ The results are valid up to about c / (10 · cell); the report and the panel say
 Higher frequencies need smaller cells, which means a smaller domain. The walls stay
 still and only reflect or absorb; a vibration study finds their own resonances (below).
 
+## Laptop fan noise: blower studies (cfd-solvers-rs 0.19.0)
+
+A blower study compares a flat centrifugal fan with changed versions of it: air, pressure,
+power and noise, also with its openings partly covered. It needs a graphics card.
+
+1. `multiphysics.blower.designs` lists the reference fan and nine changes of it: a wider tongue
+   gap, uneven blade spacing, notched trailing edges, ribs on the blades, dents in the scroll, a
+   stepped inlet and others, and all that go together in one. Each says what it is based on, and
+   which rules it breaks (outside size, balance, gaps, strength, making).
+2. `multiphysics.blower.study.create` makes a study in a folder. `study.fan` adds a fan with your
+   own measures. `study.add` adds runs: speeds, inlet and outlet coverage (each 0 to 75 %) and its
+   pattern (centred, one side, spread), and whether noise is wanted.
+3. `study.start` runs them one after another. A stopped study goes on where it was.
+4. `study.results`, `study.spectrum` and `study.field` read finished runs. In the window the same
+   study shows before and after side by side, with one camera, one colour scale and one spectrum.
+5. `study.export` writes CSV, JSON and a report as a web page, which prints to PDF.
+   `multiphysics.blower.build` adds a fan to the design as solid bodies.
+
+What the numbers mean:
+
+- **Flow runs** use a slower sound and are for flow, pressure and power only. **Noise runs** use
+  the true speed of sound and take many times longer.
+- Levels are free-field levels at the microphones, up to the frequency limit that the run states.
+  Sound above it is not counted, so the whole level of a real fan is higher.
+- Noise of the motor, the bearing and vibration of the housing is not in it.
+- The walls' boundary layers are not resolved. Compare fans on equal grids, and repeat the best
+  ones on a finer grid before you trust a difference of a decibel.
+- Cooling is an estimate from the flow through the fins, not part of the simulation.
+
+The solver case is `fan_aeroacoustic3d` (`companion/cfd-solvers-rs/CASE_FORMAT.md`). A study's
+folder can also be run without SolidCraft: `cfd-solve batch FOLDER`.
+
 ## Optics: LED lighting and light curtains (cfd-solvers-rs 0.19.0)
 
 An optical study traces light among the loaded model's bodies (`optics_raytrace3d_v1`). Make

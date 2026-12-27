@@ -1790,3 +1790,66 @@ fn a_vibration_study_gives_the_models_bodies_materials_supports_and_forces() {
     let why = s.execute("multiphysics.optics.set", &json!({"id":id,"expected_revision":r,"seed":1})).unwrap_err().to_string();
     assert!(why.contains("not an optical study"), "{why}");
 }
+
+#[test]
+fn a_blower_study_goes_from_the_fan_to_its_report() {
+    let mut s = Session::default();
+    let designs = s.execute("multiphysics.blower.designs", &json!({})).unwrap();
+    let fans = designs["designs"].as_array().unwrap();
+    assert_eq!(fans[0]["variant"]["id"], "baseline");
+    // Every change keeps the outside, the balance and a sound impeller.
+    for fan in fans {
+        assert_eq!(fan["fault"], "", "{fan}");
+        assert_eq!(fan["size_mm"][2], fans[0]["size_mm"][2]);
+        assert!(fan["imbalance_g_mm"].as_f64().unwrap() < 0.05, "{fan}");
+    }
+    let built = s.execute("multiphysics.blower.build", &json!({"blockage": {"inlet": 50.0, "outlet": 25.0, "pattern": "asymmetric"}})).unwrap();
+    let bodies = built["bodies"].as_array().unwrap().len();
+    assert!(bodies >= 3, "{built}");
+    assert_eq!(s.world_state().unwrap().bodies.len(), bodies);
+    // A fan that cannot be made changes nothing.
+    assert!(s.execute("multiphysics.blower.build", &json!({"design": {"blades": 0}})).is_err());
+    assert_eq!(s.world_state().unwrap().bodies.len(), bodies);
+
+    let folder = std::env::temp_dir().join(format!("solidcraft-blower-command-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&folder);
+    let (study, out) = (folder.join("study"), folder.join("out"));
+    let at = |more: Value| {
+        let mut all = json!({"directory": study.to_string_lossy()});
+        all.as_object_mut().unwrap().extend(more.as_object().unwrap().clone());
+        all
+    };
+    std::fs::create_dir_all(&folder).unwrap();
+    s.execute("multiphysics.blower.study.create", &at(json!({"name": "Laptop"}))).unwrap();
+    let added = s.execute("multiphysics.blower.study.add", &at(json!({"matrix": {"variants": ["baseline", "combined"]}, "settings": {}}))).unwrap();
+    assert_eq!(added["added"].as_array().unwrap().len(), 2, "{added}");
+    assert!(added["work"].as_f64().unwrap() > 1e9);
+    let status = s.execute("multiphysics.blower.study.status", &at(json!({}))).unwrap();
+    assert_eq!((status["running"].as_bool(), status["runs"][0]["state"].as_str()), (Some(false), Some("waiting")));
+    // Without a solver nothing starts, and nothing is made up.
+    assert!(s.execute("multiphysics.blower.study.start", &at(json!({}))).is_err());
+    assert_eq!(s.execute("multiphysics.blower.study.results", &at(json!({}))).unwrap()["rows"], json!([]));
+
+    let names: Vec<String> = added["added"].as_array().unwrap().iter().map(|n| n.as_str().unwrap().to_owned()).collect();
+    for (name, level) in names.iter().zip([30.0, 27.0]) {
+        let run = study.join("runs").join(name);
+        std::fs::create_dir_all(&run).unwrap();
+        let mics: Vec<_> = solidcraft_multiphysics::blower_study::microphones().iter()
+            .map(|(m, _)| json!({"name": m, "a_weighted_db": level, "bands": [{"centre_hz": 1000.0, "level_db": level}], "spectrum": {"frequency_hz": [500.0, 1000.0], "level_db": [10.0, level]}})).collect();
+        let report = json!({"true_sound_speed": true, "valid_up_to_hz": 6700.0, "planes": [{"name": "outlet", "static_pressure_pa": 20.0}, {"name": "upper inlet", "flow_m3_per_s": 0.001}, {"name": "lower inlet", "flow_m3_per_s": 0.0005}],
+            "rotor": {"torque_n_m": 0.0005, "shaft_power_w": 0.2}, "microphones": mics});
+        std::fs::write(run.join("fan_report.json"), report.to_string()).unwrap();
+    }
+    let results = s.execute("multiphysics.blower.study.results", &at(json!({}))).unwrap();
+    assert_eq!(results["rows"].as_array().unwrap().len(), 2);
+    assert_eq!(results["ranked"][0]["variant"], "combined", "{}", results["ranked"]);
+    let spectrum = s.execute("multiphysics.blower.study.spectrum", &at(json!({"run": names[1], "microphone": "user"}))).unwrap();
+    assert_eq!(spectrum["points"].as_array().unwrap().len(), 2, "{spectrum}");
+    assert!(s.execute("multiphysics.blower.study.spectrum", &at(json!({"run": "../../plan", "microphone": "user"}))).is_err());
+    let files = s.execute("multiphysics.blower.study.export", &at(json!({"to": out.to_string_lossy()}))).unwrap();
+    for file in ["results.csv", "results.json", "spectra.csv", "report.html", "report.pdf"] {
+        assert!(files["files"].as_array().unwrap().iter().any(|f| f.as_str().unwrap().ends_with(file)) && std::fs::metadata(out.join(file)).unwrap().len() > 100, "{file}: {files}");
+    }
+    assert!(std::fs::read(out.join("report.pdf")).unwrap().starts_with(b"%PDF"));
+    let _ = std::fs::remove_dir_all(&folder);
+}
