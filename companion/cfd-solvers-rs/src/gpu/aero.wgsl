@@ -6,9 +6,9 @@
 // over the directions (the lines that begin with an at sign), a batch of steps goes to the card at once, and what
 // is recorded in time stays on the card until the batch is done.
 //
-// The rotor turns about an axis along z. The share of each cell it fills at angle 0 is held in
-// `rest`; a cell looks itself up there, turned back, and that share of its populations takes the
-// equilibrium at the blade's velocity.
+// The rotor turns about an axis along z. How deep each cell lies in it at angle 0 is held
+// in `rest`; a cell looks itself up there, turned back. From that follows the share of it that is
+// filled, and that share of its populations takes the equilibrium at the blade's velocity.
 
 struct Params {
     nx: u32,
@@ -23,7 +23,8 @@ struct Params {
     axis_x: f32,
     axis_y: f32,
     omega: f32,
-    spare: f32,
+    // The pull of a half-filled cell per step, next to that of the flow; 0: the bare share.
+    grip: f32,
     // The box of `rest` (lattice cells): low corner and size.
     rest_lo: vec4<u32>,
     rest_size: vec4<u32>,
@@ -107,7 +108,14 @@ fn rotor(n: u32) -> vec4<f32> {
     let low = mix(rest_share(ix, iy, iz), rest_share(ix + 1, iy, iz), tx);
     let high = mix(rest_share(ix, iy + 1, iz), rest_share(ix + 1, iy + 1, iz), tx);
     let w = p.omega * now.speed;
-    return vec4<f32>(-w * dy, w * dx, 0.0, mix(low, high, ty));
+    // Distances turn and blend without smearing a blade; filled shares do not.
+    var share = clamp(4.0 * mix(low, high, ty) - 1.5, 0.0, 1.0);
+    if (p.grip > 0.0) {
+        // A cell filled in part draws its air along at a rate per time, not per step: else the
+        // blades grow thicker the shorter the steps are.
+        share = p.grip * share / (1.0 - share + p.grip * share + 1e-9);
+    }
+    return vec4<f32>(-w * dy, w * dx, 0.0, share);
 }
 
 @compute @workgroup_size(64)

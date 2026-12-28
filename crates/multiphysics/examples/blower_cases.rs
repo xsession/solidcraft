@@ -1,12 +1,15 @@
 //! Writes the solver case of one blower run: `blower_cases OUT.json '{"variant": "baseline",
 //! "blockage": {…}, "run": {…}}'`, with `--geometry DIR` every variant's STL and CAD script, or
-//! with `--study DIR` the study that `DIR/matrices.json` asks for.
+//! with `--study DIR` the study that `DIR/matrices.json` asks for, of the fan in `DIR/design.json`
+//! if there is one (what it leaves out is the reference blower's).
 use solidcraft_multiphysics::{blower, blower_study};
 
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let [out, what] = args.as_slice() else { return Err("give OUT.json and the run, or --geometry DIR".into()) };
-    let all = blower::variants(&blower::BlowerDesign::default());
+    let own = std::path::Path::new(what).join("design.json");
+    let base: blower::BlowerDesign = if out.starts_with("--") && own.exists() { serde_json::from_slice(&std::fs::read(own)?)? } else { Default::default() };
+    let all = blower::variants(&base);
     if out == "--geometry" {
         for v in &all {
             let mut prisms = v.design.impeller();
@@ -21,7 +24,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     if out == "--study" {
         // DIR/matrices.json: [[matrix, settings], …] become DIR's plan and cases.
         let to = std::path::Path::new(what);
-        let mut plan = blower_study::Plan::new("Laptop blower noise study", all)?;
+        let mut plan = blower_study::Plan::new(&std::fs::read_to_string(to.join("name.txt")).map_or_else(|_| "Laptop blower noise study".to_owned(), |t| t.trim().to_owned()), all)?;
         let wanted: Vec<(blower_study::Matrix, blower_study::RunSettings)> = serde_json::from_slice(&std::fs::read(to.join("matrices.json"))?)?;
         for (matrix, settings) in &wanted {
             plan.add(matrix, settings)?;

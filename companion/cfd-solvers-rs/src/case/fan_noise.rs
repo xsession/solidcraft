@@ -87,6 +87,10 @@ pub struct TurningRotor {
     /// Turns in which it comes up to speed.
     #[serde(default = "whole")]
     pub ramp_revolutions: f64,
+    /// How hard a cell the blades fill in part pulls its air along: the half-filled cell's rate,
+    /// in tip speeds per cell. 0 takes the filled share at every step, whatever its length.
+    #[serde(default)]
+    pub grip: f64,
 }
 
 /// A box whose air resists the flow as fins or a mesh do: `Δp = K ½ ρ v²` over `length` metres
@@ -252,7 +256,7 @@ impl FanAeroacoustic3dCase {
             require(r.inertial_per_m.is_finite() && r.inertial_per_m >= 0.0 && (0..3).all(|a| r.min_m[a] < r.max_m[a]), format!("{}: give a box and a resistance of 0 or more", r.name))?;
         }
         if let Some(r) = &self.rotor {
-            require(!r.bodies.is_empty() && r.blades > 0 && r.rpm.is_finite() && r.rpm != 0.0 && r.ramp_revolutions >= 0.0, "the rotor needs bodies, blades and a speed")?;
+            require(!r.bodies.is_empty() && r.blades > 0 && r.rpm.is_finite() && r.rpm != 0.0 && r.ramp_revolutions >= 0.0 && r.grip >= 0.0, "the rotor needs bodies, blades and a speed")?;
             let reach = r.bodies.iter().flat_map(|b| &b.vertices).map(|v| (v[0] - r.axis_m[0]).hypot(v[1] - r.axis_m[1])).fold(0.0, f64::max);
             let room = self.surface_inset_cells as f64 * self.cell_m;
             require((0..2).all(|a| r.axis_m[a] - reach > room && r.axis_m[a] + reach < size[a] - room), "the rotor must turn inside the surface")?;
@@ -702,21 +706,48 @@ impl FanAeroacoustic3dCase {
                 *f |= b;
             }
         }
-        let mut counts = vec![0u32; size.iter().product()];
-        for (i, _) in filled.iter().enumerate().filter(|(_, f)| **f) {
-            let at = [i % fine[0], (i / fine[0]) % fine[1], i / (fine[0] * fine[1])];
-            let c = [0, 1, 2].map(|a| at[a] / FINE[a]);
-            counts[(c[2] * size[1] + c[1]) * size[0] + c[0]] += 1;
+        // How far the middle of each cell is from the rotor's surface, layer by layer (the rotor
+        // turns in the layers' plane), up to two cells: 0 is two cells outside, 255 two inside.
+        const FAR: f64 = 2.0;
+        let around = FAR as i64 * FINE[0] as i64;
+        let half = 0.5 / FINE[0] as f64;
+        let mut near: Vec<(i64, i64, f64)> = (-around..around)
+            .flat_map(|y| (-around..around).map(move |x| (x, y)))
+            .map(|(x, y)| (x, y, ((x as f64 + 0.5) / FINE[0] as f64).hypot((y as f64 + 0.5) / FINE[1] as f64)))
+            .filter(|n| n.2 - half < FAR)
+            .collect();
+        near.sort_by(|a, b| a.2.total_cmp(&b.2));
+        let depth = |x: usize, y: usize, layer: usize| {
+            let (cx, cy) = ((x * FINE[0] + FINE[0] / 2) as i64, (y * FINE[1] + FINE[1] / 2) as i64);
+            let to = |want: bool| {
+                near.iter()
+                    .find(|(dx, dy, _)| {
+                        let (u, v) = (cx + dx, cy + dy);
+                        let there = u >= 0 && v >= 0 && u < fine[0] as i64 && v < fine[1] as i64 && filled[(layer * fine[1] + v as usize) * fine[0] + u as usize];
+                        there == want
+                    })
+                    .map_or(FAR, |n| n.2 - half)
+            };
+            (to(false) - to(true)).clamp(-FAR, FAR)
+        };
+        let mut share = Vec::with_capacity(size.iter().product());
+        for z in 0..size[2] {
+            for y in 0..size[1] {
+                for x in 0..size[0] {
+                    let mean = (0..FINE[2]).map(|k| depth(x, y, z * FINE[2] + k)).sum::<f64>() / FINE[2] as f64;
+                    share.push(((0.5 + 0.25 * mean) * 255.0).round() as u8);
+                }
+            }
         }
-        let parts = FINE.iter().product::<usize>() as u32;
         let omega = r.rpm / 60.0 * std::f64::consts::TAU * dt;
         Ok(crate::gpu::aero::Rotor {
             lo: lo.map(|v| v as u32),
             size: size.map(|v| v as u32),
-            share: counts.into_iter().map(|c| (c * 255 / parts) as u8).collect(),
+            share,
             axis: r.axis_m.map(|v| v / h),
             omega,
             ramp: (r.ramp_revolutions * std::f64::consts::TAU / omega.abs()) as u64,
+            grip: r.grip * omega.abs() * reach / h,
         })
     }
 

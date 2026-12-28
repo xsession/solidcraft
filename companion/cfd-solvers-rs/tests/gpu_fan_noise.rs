@@ -136,6 +136,28 @@ fn paddles_take_power_and_beat() {
     assert_eq!(there["rotor"]["blade_passing_hz"], 400.0);
 }
 
+/// With `grip` a thin blade takes the same power whatever the length of the steps; by the bare
+/// share it acts thicker the shorter they are.
+#[test]
+fn blades_act_alike_at_any_step() {
+    let (h, mid) = (0.001, 0.032);
+    let case = |factor: f64, grip: f64| {
+        json!({
+            "solver": "fan_aeroacoustic3d", "dimensions": [64, 64, 48], "cell_m": h, "sound_speed_factor": factor,
+            "duration_s": 0.016, "settle_s": 0.008, "patch_m": 0.003, "field_block": 0,
+            "rotor": {
+                "bodies": [block("bar", [mid - 0.016, mid - 0.001, 0.018], [mid + 0.016, mid + 0.001, 0.030])],
+                "axis_m": [mid, mid], "rpm": 10_000.0, "blades": 2, "ramp_revolutions": 0.5, "grip": grip,
+            },
+        })
+    };
+    let power = |name: &str, factor: f64, grip: f64| run(name, case(factor, grip)).map(|r| r.0["rotor"]["shaft_power_w"].as_f64().unwrap());
+    let Some(long) = power("grip-long", 0.33, 1.0) else { return };
+    let Some(short) = power("grip-short", 1.0, 1.0) else { return };
+    eprintln!("power {long} W with long steps, {short} W with short ones");
+    assert!((short / long - 1.0).abs() < 0.08);
+}
+
 #[test]
 fn a_case_that_cannot_be_right_is_refused() {
     let bad = |change: Value| {

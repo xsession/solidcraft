@@ -840,9 +840,9 @@ still and only reflect or absorb; a vibration study finds their own resonances (
 A blower study compares a flat centrifugal fan with changed versions of it: air, pressure,
 power and noise, also with its openings partly covered. It needs a graphics card.
 
-1. `multiphysics.blower.designs` lists the reference fan and nine changes of it: a wider tongue
-   gap, uneven blade spacing, notched trailing edges, ribs on the blades, dents in the scroll, a
-   stepped inlet and others, and all that go together in one. Each says what it is based on, and
+1. `multiphysics.blower.designs` lists the reference fan and eleven changes of it: a wider,
+   rounder or slanted tongue, uneven spacing, notched, ribbed or skewed blades, dents or grooves
+   in the scroll, a stepped inlet, a smaller gap to the covers, and all that go together in one. Each says what it is based on, and
    which rules it breaks (outside size, balance, gaps, strength, making).
 2. `multiphysics.blower.study.create` makes a study in a folder. `study.fan` adds a fan with your
    own measures. `study.add` adds runs: speeds, inlet and outlet coverage (each 0 to 75 %) and its
@@ -865,7 +865,10 @@ What the numbers mean:
 - Cooling is an estimate from the flow through the fins, not part of the simulation.
 
 The solver case is `fan_aeroacoustic3d` (`companion/cfd-solvers-rs/CASE_FORMAT.md`). A study's
-folder can also be run without SolidCraft: `cfd-solve batch FOLDER`.
+folder can also be run without SolidCraft: `cfd-solve batch FOLDER`. Other programs reach the fan
+model through `blower-tool` (`cargo build -p solidcraft-multiphysics --bin blower-tool`): one JSON
+request on standard input, one answer on standard output. embeddyn's search for a quieter fan
+works with it.
 
 ## Optics: LED lighting and light curtains (cfd-solvers-rs 0.19.0)
 

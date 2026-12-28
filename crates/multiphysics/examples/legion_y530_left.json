@@ -1,0 +1,22 @@
+{
+  "impeller_diameter": 72.0,
+  "hub_diameter": 36.0,
+  "blades": 66,
+  "blade_thickness": 0.5,
+  "inlet_angle": 45.0,
+  "outlet_angle": 40.0,
+  "housing_height": 11.0,
+  "cover_thickness": 0.5,
+  "cover_gap": 0.9,
+  "wall_thickness": 1.0,
+  "tongue_gap": 2.0,
+  "tongue_radius": 0.75,
+  "tongue_angle": 172.0,
+  "scroll_start_gap": 3.5,
+  "scroll_gap": 8.0,
+  "outlet_y": 50.4,
+  "fin_length": 6.0,
+  "corner_post": 3.0,
+  "inlet_diameter": 52.3,
+  "lower_inlet_diameter": 0.0
+}

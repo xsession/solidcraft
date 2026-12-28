@@ -239,7 +239,7 @@ struct Params {
     axis_x: f32,
     axis_y: f32,
     omega: f32,
-    spare: f32,
+    grip: f32,
     rest_lo: [u32; 4],
     rest_size: [u32; 4],
     probes: u32,
@@ -268,7 +268,8 @@ pub struct ProbeBox {
     pub spare: u32,
 }
 
-/// The rotor: the share of each cell of its box it fills at angle 0, in 255ths (x fastest).
+/// The rotor: how deep each cell of its box lies in it at angle 0 (x fastest): 0 two cells or more
+/// outside, 128 on the surface, 255 two cells inside.
 #[derive(Clone, Debug, Default)]
 pub struct Rotor {
     pub lo: [u32; 3],
@@ -279,6 +280,8 @@ pub struct Rotor {
     /// The turn per step (radians, signed), and the steps in which it is reached.
     pub omega: f64,
     pub ramp: u64,
+    /// The pull per step of a cell it half fills; 0 takes the bare share each step.
+    pub grip: f64,
 }
 
 pub struct Setup {
@@ -446,7 +449,7 @@ impl Aero {
             axis_x: rotor.axis[0] as f32,
             axis_y: rotor.axis[1] as f32,
             omega: rotor.omega as f32,
-            spare: 0.0,
+            grip: rotor.grip as f32,
             rest_lo: [rotor.lo[0], rotor.lo[1], rotor.lo[2], 0],
             rest_size: [rotor.size[0], rotor.size[1], rotor.size[2], 0],
             probes: setup.probes.len() as u32,

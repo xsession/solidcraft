@@ -11,7 +11,7 @@ use schemars::JsonSchema;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
-use crate::blower::{self, Blockage, BlockPattern, BlowerDesign, Prism, Surface, Variant};
+use crate::blower::{self, BlockPattern, Blockage, BlowerDesign, Prism, Surface, Variant};
 use crate::{Error, Result};
 
 pub const SOLVER: &str = "fan_aeroacoustic3d";
@@ -92,7 +92,12 @@ pub fn case(design: &BlowerDesign, blockage: &Blockage, run: &RunSettings) -> Re
     if !(0.05..=2.0).contains(&run.cell_mm) || run.cell_mm > design.cover_thickness {
         return bad("cells must be 0.05 mm or more, and no larger than the covers are thick");
     }
-    if !(run.fin_loss >= 0.0 && run.fin_loss <= 1e6 && run.settle_turns >= 1.0 && run.measure_turns >= 0.5 && run.settle_turns + run.measure_turns <= 200.0) {
+    if !(run.fin_loss >= 0.0
+        && run.fin_loss <= 1e6
+        && run.settle_turns >= 1.0
+        && run.measure_turns >= 0.5
+        && run.settle_turns + run.measure_turns <= 200.0)
+    {
         return bad("the fins' loss must be 0 or more, and a run settles a turn and measures half a turn at least, 200 together at most");
     }
     let (shift, cells) = domain(design, run.cell_mm);
@@ -105,30 +110,40 @@ pub fn case(design: &BlowerDesign, blockage: &Blockage, run: &RunSettings) -> Re
     let (left, right) = design.outlet_x();
     let (h, c, y) = (design.housing_height, design.cover_thickness, design.outlet_y);
     let before = y - design.fin_length;
-    let plane = |name: &str, lo: [f64; 3], hi: [f64; 3], axis: usize, toward_low: bool| {
-        json!({"name": name, "min_m": place(lo), "max_m": place(hi), "axis": axis, "toward_low": toward_low})
-    };
+    let plane = |name: &str, lo: [f64; 3], hi: [f64; 3], axis: usize, toward_low: bool| json!({"name": name, "min_m": place(lo), "max_m": place(hi), "axis": axis, "toward_low": toward_low});
     let hole = 0.5 * design.inlet_diameter + design.inlet_step + 0.5;
     let mut planes = vec![
         plane("outlet", [left, before - 0.6, c], [right, before - 0.6, h - c], 1, false),
         plane("upper inlet", [-hole, -hole, h - 0.5 * c], [hole, hole, h - 0.5 * c], 2, true),
     ];
+    let (side_low, side_high) = design.side_outlet_y();
+    let (duct, end) = (left - design.corner_post, design.side_end_x());
+    let two = design.corner_post > 0.0;
+    if two {
+        planes.push(plane("side outlet", [duct + 0.6, side_low, c], [duct + 0.6, side_high, h - c], 0, true));
+    }
     if design.lower_inlet_diameter > 0.0 {
         let hole = 0.5 * design.lower_inlet_diameter + 0.5;
         planes.push(plane("lower inlet", [-hole, -hole, 0.5 * c], [hole, hole, 0.5 * c], 2, false));
     }
     let resistances = if design.fin_length > 0.0 && run.fin_loss > 0.0 {
-        json!([{"name": "Fins", "min_m": place([left, before, c]), "max_m": place([right, y, h - c]), "inertial_per_m": run.fin_loss / (design.fin_length * 1e-3)}])
+        let fins = |name: &str, lo: [f64; 3], hi: [f64; 3]| json!({"name": name, "min_m": place(lo), "max_m": place(hi), "inertial_per_m": run.fin_loss / (design.fin_length * 1e-3)});
+        let mut all = vec![fins("Fins", [left, before, c], [right, y, h - c])];
+        if two {
+            all.push(fins("Side fins", [end, side_low, c], [duct, side_high, h - c]));
+        }
+        Value::Array(all)
     } else {
         json!([])
     };
-    let mics: Vec<Value> = if run.noise { microphones().iter().map(|(name, p)| json!({"name": name, "position_m": place(*p)})).collect() } else { Vec::new() };
+    let mics: Vec<Value> =
+        if run.noise { microphones().iter().map(|(name, p)| json!({"name": name, "position_m": place(*p)})).collect() } else { Vec::new() };
     Ok(json!({
         "solver": SOLVER,
         "dimensions": cells,
         "cell_m": run.cell_mm * 1e-3,
         "sound_speed_factor": sound_factor(design, run),
-        "rotor": {"bodies": bodies(&design.impeller()), "axis_m": [shift[0] * 1e-3, shift[1] * 1e-3], "rpm": run.rpm, "blades": design.blades, "ramp_revolutions": 1.0},
+        "rotor": {"bodies": bodies(&design.impeller()), "axis_m": [shift[0] * 1e-3, shift[1] * 1e-3], "rpm": run.rpm, "blades": design.blades, "ramp_revolutions": 1.0, "grip": GRIP},
         "bodies": bodies(&still),
         "resistances": resistances,
         "flow_planes": planes,
@@ -140,6 +155,9 @@ pub fn case(design: &BlowerDesign, blockage: &Blockage, run: &RunSettings) -> Re
     }))
 }
 
+/// How hard a cell the blades fill in part pulls its air along, in tip speeds per cell: chosen so
+/// that a blower's flow changes least between coarse and fine cells. It still grows on finer ones.
+const GRIP: f64 = 0.5;
 /// The most runs one plan holds.
 pub const MAX_RUNS: usize = 512;
 const SCHEMA: &str = "solidcraft/blower-study/1";
@@ -160,7 +178,14 @@ pub struct Matrix {
 
 impl Default for Matrix {
     fn default() -> Self {
-        Self { variants: Vec::new(), inlet: vec![0.0], outlet: vec![0.0], patterns: vec![BlockPattern::Centred], rpm: vec![4000.0], fin_loss: vec![2.0] }
+        Self {
+            variants: Vec::new(),
+            inlet: vec![0.0],
+            outlet: vec![0.0],
+            patterns: vec![BlockPattern::Centred],
+            rpm: vec![4000.0],
+            fin_loss: vec![2.0],
+        }
     }
 }
 
@@ -229,7 +254,9 @@ impl Plan {
             return Err(Error::Limit(format!("a study holds 64 fans and {MAX_RUNS} runs at most")));
         }
         // The names become file names.
-        let plain = |name: &str| !name.is_empty() && name.len() <= 120 && !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c));
+        let plain = |name: &str| {
+            !name.is_empty() && name.len() <= 120 && !name.starts_with('.') && name.chars().all(|c| c.is_ascii_alphanumeric() || "_-.".contains(c))
+        };
         let mut ids = std::collections::BTreeSet::new();
         for v in &self.variants {
             if !plain(&v.id) || v.id.len() > 40 || !ids.insert(v.id.as_str()) {
@@ -251,7 +278,8 @@ impl Plan {
     /// Add the runs of a matrix; those the plan has already are left out. Returns the new ones'
     /// names.
     pub fn add(&mut self, matrix: &Matrix, settings: &RunSettings) -> Result<Vec<String>> {
-        let ids: Vec<String> = if matrix.variants.is_empty() { self.variants.iter().map(|v| v.id.clone()).collect() } else { matrix.variants.clone() };
+        let ids: Vec<String> =
+            if matrix.variants.is_empty() { self.variants.iter().map(|v| v.id.clone()).collect() } else { matrix.variants.clone() };
         let mut new = self.clone();
         let mut names = Vec::new();
         for id in &ids {
@@ -263,7 +291,8 @@ impl Plan {
                             for pattern in &matrix.patterns {
                                 // Nothing blocked is the same in every pattern.
                                 let open = *inlet == 0.0 && *outlet == 0.0;
-                                let blockage = Blockage { inlet: *inlet, outlet: *outlet, pattern: if open { BlockPattern::Centred } else { *pattern } };
+                                let blockage =
+                                    Blockage { inlet: *inlet, outlet: *outlet, pattern: if open { BlockPattern::Centred } else { *pattern } };
                                 let settings = RunSettings { rpm: *rpm, fin_loss: *fin_loss, ..settings.clone() };
                                 let name = run_name(id, &blockage, &settings);
                                 if new.runs.iter().any(|r| r.name == name) {
@@ -301,12 +330,40 @@ impl Plan {
 
     /// Cell updates of a run, for how long it will take.
     pub fn work(&self, run: &PlannedRun) -> Result<f64> {
-        let design = &self.variant(&run.variant)?.design;
-        let (_, cells) = domain(design, run.settings.cell_mm);
-        let turn = 60.0 / run.settings.rpm;
-        let step = run.settings.cell_mm * 1e-3 / (3f64.sqrt() * 343.0 * sound_factor(design, &run.settings));
-        Ok(cells.iter().map(|n| *n as f64).product::<f64>() * (run.settings.settle_turns + run.settings.measure_turns) * turn / step)
+        Ok(work(&self.variant(&run.variant)?.design, &run.settings))
     }
+}
+
+/// Cell updates of a run.
+pub fn work(design: &BlowerDesign, run: &RunSettings) -> f64 {
+    let (_, cells) = domain(design, run.cell_mm);
+    let turn = 60.0 / run.rpm;
+    let step = run.cell_mm * 1e-3 / (3f64.sqrt() * 343.0 * sound_factor(design, run));
+    cells.iter().map(|n| *n as f64).product::<f64>() * (run.settle_turns + run.measure_turns) * turn / step
+}
+
+/// The smallest measures of a design that the flow must see, mm: what it is and its size.
+pub fn details(design: &BlowerDesign) -> Vec<(&'static str, f64)> {
+    let mut out = vec![("cover gap", design.cover_gap), ("tongue gap", design.tongue_gap), ("blade thickness", design.blade_thickness)];
+    let (low, high) = design.blade_z();
+    let mut layers = |on: bool, name: &'static str, deep: f64, tall_name: &'static str, tall: f64| {
+        if on {
+            out.extend([(name, deep), (tall_name, tall)]);
+        }
+    };
+    layers(
+        design.notch_depth > 0.0 && design.notches > 0,
+        "notch depth",
+        design.notch_depth,
+        "notch height",
+        (high - low) / (2 * design.notches + 1) as f64,
+    );
+    layers(design.channel_depth > 0.0, "rib height", design.channel_depth, "channel width", (high - low) / (2 * design.channels + 1) as f64);
+    layers(design.dent_depth > 0.0, "wall texture depth", design.dent_depth, "wall texture height", 0.5 * design.dent_pitch);
+    if design.inlet_step > 0.0 {
+        out.extend([("inlet step", design.inlet_step), ("step height", 0.5 * design.cover_thickness)]);
+    }
+    out
 }
 
 /// One run of the study.
@@ -389,7 +446,8 @@ pub fn row(variant: &str, design: &BlowerDesign, blockage: &Blockage, run: &RunS
     let Some(outlet) = plane("outlet") else {
         return Err(Error::Json("the report has no outlet".into()));
     };
-    let per_hour = |key: &str| ["upper inlet", "lower inlet"].iter().filter_map(|n| plane(n)).map(|p| number(&p[key])).sum::<Option<f64>>().map(|q| q * 3600.0);
+    let per_hour =
+        |key: &str| ["upper inlet", "lower inlet"].iter().filter_map(|n| plane(n)).map(|p| number(&p[key])).sum::<Option<f64>>().map(|q| q * 3600.0);
     let flow = per_hour("flow_m3_per_s");
     let pressure = number(&outlet["static_pressure_pa"]);
     let rotor = &report["rotor"];
@@ -501,7 +559,9 @@ pub struct Ranked {
 pub fn rank(base: &str, rows: &[Row], noise_exponent: f64) -> Vec<Ranked> {
     let mut out = Vec::new();
     for other in rows.iter().filter(|r| r.variant != base) {
-        let same = |r: &&Row| r.variant == base && r.blockage == other.blockage && r.rpm == other.rpm && r.fin_loss == other.fin_loss && r.cell_mm == other.cell_mm;
+        let same = |r: &&Row| {
+            r.variant == base && r.blockage == other.blockage && r.rpm == other.rpm && r.fin_loss == other.fin_loss && r.cell_mm == other.cell_mm
+        };
         let Some(first) = rows.iter().find(same) else { continue };
         let percent = |a: Option<f64>, b: Option<f64>| Some(100.0 * (b? / a? - 1.0));
         let one = || {
@@ -644,7 +704,7 @@ mod tests {
         let matrix = Matrix { variants: vec!["baseline".into(), "combined".into()], patterns: BlockPattern::ALL.to_vec(), ..Matrix::blockages() };
         // Sixteen combinations, the open one the same in all three patterns.
         assert_eq!(plan.add(&matrix, &quick).unwrap().len(), 2 * (15 * 3 + 1));
-        assert_eq!(plan.add(&Matrix::blockages(), &quick).unwrap().len(), 8 * 16);
+        assert_eq!(plan.add(&Matrix::blockages(), &quick).unwrap().len(), (plan.variants.len() - 2) * 16);
         assert!(plan.add(&Matrix { variants: vec!["no such".into()], ..Default::default() }, &quick).is_err());
         let again: Plan = serde_json::from_str(&serde_json::to_string(&plan).unwrap()).unwrap();
         assert_eq!(again, plan);
@@ -655,7 +715,8 @@ mod tests {
         // A quick run at half the speed takes as many steps a turn.
         let work = |rpm: f64, noise: bool| {
             let mut p = Plan::new("s", blower::variants(&BlowerDesign::default())).unwrap();
-            p.add(&Matrix { variants: vec!["baseline".into()], rpm: vec![rpm], ..Default::default() }, &RunSettings { noise, ..Default::default() }).unwrap();
+            p.add(&Matrix { variants: vec!["baseline".into()], rpm: vec![rpm], ..Default::default() }, &RunSettings { noise, ..Default::default() })
+                .unwrap();
             p.work(&p.runs[0]).unwrap()
         };
         assert!((work(2000.0, false) / work(4000.0, false) - 1.0).abs() < 1e-9);
@@ -673,7 +734,7 @@ mod tests {
     fn more_flow_is_worth_noise() {
         let (a, b) = (some("baseline", 30.0, 5.0, 0.3), some("b", 30.0, 5.5, 0.3));
         let (louder, rpm) = at_equal(&a, &b, Equal::Flow, "user", 5.0).unwrap();
-        assert!((louder + 50.0 * 1.1f64.log10()).abs() < 1e-9 && (rpm - 4000.0 / 1.1).abs() < 1e-6);
+        assert!((louder + 50.0 * 1.1f64.det_log10()).abs() < 1e-9 && (rpm - 4000.0 / 1.1).abs() < 1e-6);
         assert_eq!(at_equal(&a, &b, Equal::Speed, "user", 5.0).unwrap().0, 0.0);
         let ranked = rank("baseline", &[a.clone(), b.clone(), some("c", 33.0, 5.0, 0.3)], 5.0);
         assert_eq!(ranked.iter().map(|r| r.variant.as_str()).collect::<Vec<_>>(), ["b", "c"]);
@@ -685,7 +746,15 @@ mod tests {
         let text = csv(&[some("a", 30.0, 5.0, 0.3)]);
         let count = |line: &str| {
             let mut quoted = false;
-            1 + line.chars().filter(|c| { if *c == '"' { quoted = !quoted; } *c == ',' && !quoted }).count()
+            1 + line
+                .chars()
+                .filter(|c| {
+                    if *c == '"' {
+                        quoted = !quoted;
+                    }
+                    *c == ',' && !quoted
+                })
+                .count()
         };
         let lines: Vec<usize> = text.lines().map(count).collect();
         assert_eq!(lines[0], lines[1]);

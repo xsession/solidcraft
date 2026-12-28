@@ -35,6 +35,7 @@ const HOUSING: &[Field] = &[
     field("multiphysics.blower_scroll_gap", "/scroll_gap", 1.0, Kind::Number),
     field("multiphysics.blower_outlet_y", "/outlet_y", 1.0, Kind::Number),
     field("multiphysics.blower_fin_length", "/fin_length", 1.0, Kind::Number),
+    field("multiphysics.blower_corner_post", "/corner_post", 1.0, Kind::Number),
     field("multiphysics.blower_inlet_diameter", "/inlet_diameter", 1.0, Kind::Number),
     field("multiphysics.blower_lower_inlet", "/lower_inlet_diameter", 1.0, Kind::Number),
     field("multiphysics.blower_motor_plate", "/motor_plate_diameter", 1.0, Kind::Number),
@@ -46,8 +47,13 @@ const QUIETER: &[Field] = &[
     field("multiphysics.blower_notch_depth", "/notch_depth", 1.0, Kind::Number),
     field("multiphysics.blower_notches", "/notches", 1.0, Kind::Count),
     field("multiphysics.blower_channels", "/channel_depth", 1.0, Kind::Number),
+    field("multiphysics.blower_channel_count", "/channels", 1.0, Kind::Count),
+    field("multiphysics.blower_channel_start", "/channel_start", 1.0, Kind::Number),
+    field("multiphysics.blower_blade_skew", "/blade_skew", 1.0, Kind::Number),
+    field("multiphysics.blower_tongue_slant", "/tongue_slant", 1.0, Kind::Number),
     field("multiphysics.blower_dent_depth", "/dent_depth", 1.0, Kind::Number),
     field("multiphysics.blower_dent_pitch", "/dent_pitch", 1.0, Kind::Number),
+    field("multiphysics.blower_wall_texture", "/wall_texture", 1.0, Kind::Text),
     field("multiphysics.blower_inlet_step", "/inlet_step", 1.0, Kind::Number),
 ];
 const FIELDS: [&str; 6] = ["speed_m_per_s", "pressure_pa", "fluctuation_db", "turbulent_energy", "vorticity_per_s", "q_criterion_per_s2"];

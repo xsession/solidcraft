@@ -37,6 +37,12 @@ pub struct BlowerDesign {
     pub notches: usize,
     /// Raised ribs along the outer part of the blades' suction side; the channels lie between.
     pub channel_depth: f64,
+    /// How many channels, and from which share of the blade's length outward.
+    pub channels: usize,
+    pub channel_start: f64,
+    /// How far a blade's upper edge runs ahead of its lower one, degrees: its wake then meets the
+    /// tongue bit by bit.
+    pub blade_skew: f64,
     pub housing_height: f64,
     pub cover_thickness: f64,
     /// Air between blades and covers.
@@ -46,17 +52,23 @@ pub struct BlowerDesign {
     pub tongue_gap: f64,
     pub tongue_radius: f64,
     pub tongue_angle: f64,
+    /// How far the tongue stands back at the upper cover, degrees; upright at 0.
+    pub tongue_slant: f64,
     /// Air between the blades and the wall: where the scroll's spiral starts and where it ends.
     /// A tongue with a gap of its own joins the spiral within an eighth of a turn, so that it
     /// does not make the housing larger.
     pub scroll_start_gap: f64,
     pub scroll_gap: f64,
-    /// Dents in the scroll's wall.
+    /// Dents in the scroll's wall, or grooves that run along it with the air.
     pub dent_depth: f64,
+    pub wall_texture: WallTexture,
     pub dent_pitch: f64,
     /// Where the outlet ends, from the axis.
     pub outlet_y: f64,
     pub fin_length: f64,
+    /// Width of the post between the outlet and a second one beside the tongue, which blows out
+    /// to the side through fins of its own; 0 for no second outlet.
+    pub corner_post: f64,
     pub inlet_diameter: f64,
     /// A step in the inlet's edge: the outer half of the cover opens this much wider.
     pub inlet_step: f64,
@@ -79,6 +91,9 @@ impl Default for BlowerDesign {
             notch_depth: 0.0,
             notches: 3,
             channel_depth: 0.0,
+            channels: 3,
+            channel_start: 0.45,
+            blade_skew: 0.0,
             housing_height: 5.6,
             cover_thickness: 0.5,
             cover_gap: 0.5,
@@ -86,12 +101,15 @@ impl Default for BlowerDesign {
             tongue_gap: 1.25,
             tongue_radius: 0.5,
             tongue_angle: 125.0,
+            tongue_slant: 0.0,
             scroll_start_gap: 1.25,
             scroll_gap: 9.0,
             dent_depth: 0.0,
+            wall_texture: WallTexture::Dents,
             dent_pitch: 1.5,
             outlet_y: 36.0,
             fin_length: 6.0,
+            corner_post: 0.0,
             inlet_diameter: 30.0,
             inlet_step: 0.0,
             lower_inlet_diameter: 30.0,
@@ -100,6 +118,20 @@ impl Default for BlowerDesign {
         }
     }
 }
+
+/// What `dent_depth` cuts into the scroll's wall.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum WallTexture {
+    /// Staggered dents.
+    #[default]
+    Dents,
+    /// Grooves along the wall, one above the other.
+    Grooves,
+}
+
+/// Slices that a slanted tongue or a skewed blade is made of, at least.
+const SLICES: usize = 8;
 
 /// Where the plate over an opening leaves air.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
@@ -244,7 +276,12 @@ impl Prism {
             let at = |i: u32, top: u32| first + 2 * (i % n) + top;
             let (low, high) = (first + 2 * n, first + 2 * n + 1);
             for i in 0..n {
-                to.triangles.extend([[at(i, 0), at(i + 1, 0), at(i + 1, 1)], [at(i, 0), at(i + 1, 1), at(i, 1)], [low, at(i + 1, 0), at(i, 0)], [high, at(i, 1), at(i + 1, 1)]]);
+                to.triangles.extend([
+                    [at(i, 0), at(i + 1, 0), at(i + 1, 1)],
+                    [at(i, 0), at(i + 1, 1), at(i, 1)],
+                    [low, at(i + 1, 0), at(i, 0)],
+                    [high, at(i, 1), at(i + 1, 1)],
+                ]);
             }
             return;
         }
@@ -327,6 +364,9 @@ impl BlowerDesign {
             self.spacing_change,
             self.notch_depth,
             self.channel_depth,
+            self.channel_start,
+            self.blade_skew,
+            self.tongue_slant,
             self.housing_height,
             self.cover_thickness,
             self.cover_gap,
@@ -340,6 +380,7 @@ impl BlowerDesign {
             self.dent_pitch,
             self.outlet_y,
             self.fin_length,
+            self.corner_post,
             self.inlet_diameter,
             self.inlet_step,
             self.lower_inlet_diameter,
@@ -347,31 +388,76 @@ impl BlowerDesign {
         ];
         need(all.iter().all(|v| v.is_finite() && *v >= 0.0), "every number of the blower must be 0 or more".into())?;
         need((10.0..=300.0).contains(&self.impeller_diameter), "the impeller's diameter must be 10 to 300 mm".into())?;
-        need(self.hub_diameter >= 2.0 && self.hub_diameter < 0.8 * self.impeller_diameter, "the hub must be at least 2 mm and under 80 % of the impeller".into())?;
+        need(
+            self.hub_diameter >= 2.0 && self.hub_diameter < 0.8 * self.impeller_diameter,
+            "the hub must be at least 2 mm and under 80 % of the impeller".into(),
+        )?;
         need((3..=99).contains(&self.blades), "a blower has 3 to 99 blades".into())?;
         let pitch = std::f64::consts::PI * self.hub_diameter / self.blades as f64;
         need(
             self.blade_thickness >= 0.1 && self.blade_thickness < 0.7 * pitch,
             format!("the blades leave no air between them at the hub: {:.2} mm apart, so at most {:.2} mm thick", pitch, 0.7 * pitch),
         )?;
-        need((15.0..=165.0).contains(&self.inlet_angle) && (15.0..=165.0).contains(&self.outlet_angle), "blade angles must be 15 to 165 degrees".into())?;
-        need(self.spacing_change <= 0.3 && (1..=12).contains(&self.spacing_waves), "blade spacing may change by at most 30 % of the pitch, in 1 to 12 waves".into())?;
+        need(
+            (15.0..=165.0).contains(&self.inlet_angle) && (15.0..=165.0).contains(&self.outlet_angle),
+            "blade angles must be 15 to 165 degrees".into(),
+        )?;
+        need(
+            self.spacing_change <= 0.3 && (1..=12).contains(&self.spacing_waves),
+            "blade spacing may change by at most 30 % of the pitch, in 1 to 12 waves".into(),
+        )?;
         let (low, high) = self.blade_z();
-        need(self.cover_thickness >= 0.2 && self.cover_gap >= 0.1 && high - low >= 1.0, "covers of 0.2 mm, gaps of 0.1 mm and blades of 1 mm height are the least".into())?;
+        need(
+            self.cover_thickness >= 0.2 && self.cover_gap >= 0.1 && high - low >= 1.0,
+            "covers of 0.2 mm, gaps of 0.1 mm and blades of 1 mm height are the least".into(),
+        )?;
         need(self.notch_depth <= 0.2 * self.radius() && self.notches <= 8, "notches may take a fifth of the radius, at most 8".into())?;
+        need(
+            (1..=8).contains(&self.channels) && self.channel_start <= 0.8,
+            "the blades take 1 to 8 channels that begin within 80 % of their length".into(),
+        )?;
+        need(self.blade_skew <= 20.0, "the blades may be skewed by 20 degrees at most".into())?;
         need(self.channel_depth <= self.blade_thickness, "the ribs may stand out by a blade's thickness at most".into())?;
-        need(self.tongue_gap >= 0.3 && self.tongue_gap < self.scroll_gap && self.scroll_start_gap >= 0.3 && self.scroll_start_gap < self.scroll_gap, "the gaps at the tongue and at the scroll's start must be at least 0.3 mm and less than at its end".into())?;
-        need((0.3..=5.0).contains(&self.tongue_radius) && (95.0..=170.0).contains(&self.tongue_angle), "the tongue's radius must be 0.3 to 5 mm, its angle 95 to 170 degrees".into())?;
-        need(self.wall_thickness >= 0.3 && self.dent_depth < self.wall_thickness - 0.2 && self.dent_pitch >= 0.4, "the wall needs 0.3 mm, 0.2 mm of it behind the dents".into())?;
-        need(self.outlet_y >= self.radius() + self.fin_length + 2.0, format!("the outlet must end at least {:.1} mm from the axis to clear impeller and fins", self.radius() + self.fin_length + 2.0))?;
+        need(
+            self.tongue_gap >= 0.3 && self.tongue_gap < self.scroll_gap && self.scroll_start_gap >= 0.3 && self.scroll_start_gap < self.scroll_gap,
+            "the gaps at the tongue and at the scroll's start must be at least 0.3 mm and less than at its end".into(),
+        )?;
+        need(
+            (0.3..=5.0).contains(&self.tongue_radius) && (95.0..=175.0).contains(&self.tongue_angle),
+            "the tongue's radius must be 0.3 to 5 mm, its angle 95 to 175 degrees".into(),
+        )?;
+        let slanted = self.leaning(1.0);
+        need(
+            self.tongue_slant == 0.0
+                || (self.tongue_slant <= 30.0
+                    && slanted.tongue_angle >= if self.corner_post > 0.0 { 135.0 } else { 95.0 }
+                    && slanted.scroll_start_gap >= 0.3),
+            "the tongue may stand back by 30 degrees at most, and no further than to 95 degrees (135 beside a second outlet)".into(),
+        )?;
+        need(
+            self.wall_thickness >= 0.3 && self.dent_depth < self.wall_thickness - 0.2 && self.dent_pitch >= 0.4,
+            "the wall needs 0.3 mm, 0.2 mm of it behind the dents".into(),
+        )?;
+        need(
+            self.outlet_y >= self.radius() + self.fin_length + 2.0,
+            format!("the outlet must end at least {:.1} mm from the axis to clear impeller and fins", self.radius() + self.fin_length + 2.0),
+        )?;
         let top = self.tongue_centre()[1] + self.tongue_radius;
         need(self.outlet_y > top + 1.0, "the outlet must end beyond the tongue".into())?;
+        let (low, high) = self.side_outlet_y();
+        need(
+            self.corner_post == 0.0 || (self.corner_post >= 0.5 && self.tongue_angle >= 135.0 && high - low >= 3.0),
+            "a second outlet needs a post of 0.5 mm, a tongue at 135 degrees or more and 3 mm between them".into(),
+        )?;
+        let (left, right) = self.outlet_x();
+        need(right - left >= 3.0, "the outlet must be 3 mm wide or more".into())?;
         need(
             self.inlet_diameter > self.hub_diameter && self.inlet_diameter + 2.0 * self.inlet_step < self.impeller_diameter + 2.0 * self.tongue_gap,
             "the inlet must be wider than the hub and narrower than the impeller".into(),
         )?;
         need(
-            self.lower_inlet_diameter == 0.0 || (self.lower_inlet_diameter > self.motor_plate_diameter && self.lower_inlet_diameter < self.impeller_diameter),
+            self.lower_inlet_diameter == 0.0
+                || (self.lower_inlet_diameter > self.motor_plate_diameter && self.lower_inlet_diameter < self.impeller_diameter),
             "the lower inlet must be wider than the motor's plate and narrower than the impeller (0 for none)".into(),
         )?;
         need(self.motor_plate_diameter >= 2.0 && self.struts <= 12, "the motor's plate needs 2 mm, and at most 12 struts".into())
@@ -405,6 +491,23 @@ impl BlowerDesign {
         out
     }
 
+    /// The design as it is at a share of the height: a slanted tongue stands further back there, and
+    /// the spiral stays where it was.
+    fn leaning(&self, share: f64) -> Self {
+        let mut d = self.clone();
+        if self.tongue_slant > 0.0 {
+            d.tongue_angle -= self.tongue_slant * share;
+            d.keep_spiral(self);
+        }
+        d
+    }
+
+    /// After the tongue moved along the wheel, start the spiral where that of `before` would be.
+    fn keep_spiral(&mut self, before: &Self) {
+        let share = (before.tongue_angle - self.tongue_angle) / (FULL - self.tongue_angle);
+        self.scroll_start_gap = (before.scroll_start_gap - before.scroll_gap * share) / (1.0 - share);
+    }
+
     fn blade(&self, start: f64, reach: f64, rib: f64) -> (Vec<[f64; 2]>, Vec<[f64; 2]>) {
         let line = self.camber(reach);
         let points: Vec<[f64; 2]> = line.iter().map(|(r, a)| polar(*r, start + a)).collect();
@@ -418,7 +521,7 @@ impl BlowerDesign {
             let n = [-d[1] / size, d[0] / size];
             // Going outward the left is ahead (pressure side), the right behind (suction side).
             let share = i as f64 / (points.len() - 1) as f64;
-            let back = half + rib * ((share - 0.45) / 0.15).clamp(0.0, 1.0);
+            let back = half + rib * ((share - self.channel_start) / 0.15).clamp(0.0, 1.0);
             left.push([p[0] + half * n[0], p[1] + half * n[1]]);
             right.push([p[0] - back * n[0], p[1] - back * n[1]]);
         }
@@ -433,9 +536,15 @@ impl BlowerDesign {
         // Notches and ribs alternate along the height, starting and ending with plain blade.
         let (notched, ribbed) = (self.notch_depth > 0.0 && self.notches > 0, self.channel_depth > 0.0);
         let count = match (notched, ribbed) {
-            (false, false) => 1,
+            (false, false) => {
+                if self.blade_skew > 0.0 {
+                    SLICES
+                } else {
+                    1
+                }
+            }
             (true, _) => 2 * self.notches + 1,
-            (false, true) => 7,
+            (false, true) => 2 * self.channels + 1,
         };
         for k in 0..count {
             let z = (low + height * k as f64 / count as f64, low + height * (k + 1) as f64 / count as f64);
@@ -443,7 +552,9 @@ impl BlowerDesign {
             let reach = self.radius() - if notched && odd { self.notch_depth } else { 0.0 };
             let rib = if ribbed && !odd { self.channel_depth } else { 0.0 };
             let name = if count == 1 { "Blades".to_owned() } else { format!("Blades, layer {}", k + 1) };
+            let ahead = self.blade_skew * ((k as f64 + 0.5) / count as f64 - 0.5);
             for start in self.blade_angles() {
+                let start = start + ahead;
                 let (left, right) = self.blade(start, reach, rib);
                 out.push(Prism { name: name.clone(), part: Part::Impeller, left, right, closed: false, smooth: true, z });
             }
@@ -464,7 +575,29 @@ impl BlowerDesign {
 
     /// The outlet's sides, x.
     pub fn outlet_x(&self) -> (f64, f64) {
-        (self.tongue_centre()[0] + self.tongue_radius, self.radius() + self.scroll_gap)
+        (self.duct_x() + self.corner_post, self.radius() + self.scroll_gap)
+    }
+
+    /// Where the wall beside the tongue stands, or the second outlet opens.
+    fn duct_x(&self) -> f64 {
+        self.tongue_centre()[0] + self.tongue_radius
+    }
+
+    /// Where the fins of a second outlet end.
+    pub fn side_end_x(&self) -> f64 {
+        self.duct_x() - self.fin_length
+    }
+
+    /// The second outlet's sides, y: from the tongue's wall to the post.
+    pub fn side_outlet_y(&self) -> (f64, f64) {
+        let out = self.wall_ray(self.side_end_x());
+        (out[1].max(self.wall_ray(self.duct_x())[1]) + self.wall_thickness, self.outlet_y - self.fin_length - self.corner_post)
+    }
+
+    /// The point at `x` of the line from the axis along which the tongue's wall runs outward.
+    fn wall_ray(&self, x: f64) -> [f64; 2] {
+        let a = (self.tongue_angle - 0.5).to_radians();
+        [x, x * a.det_sin() / a.det_cos()]
     }
 
     /// The housing's outline seen from above, counter-clockwise from the tongue.
@@ -482,7 +615,13 @@ impl BlowerDesign {
         out.push([right + w, 0.5 * self.outlet_y]);
         out.push([right + w, self.outlet_y]);
         out.push([0.0, self.outlet_y]);
-        out.push([left - w, self.outlet_y]);
+        if self.corner_post > 0.0 {
+            let end = self.side_end_x();
+            out.push([end, self.outlet_y]);
+            out.push(self.wall_ray(end));
+        } else {
+            out.push([left - w, self.outlet_y]);
+        }
         out
     }
 
@@ -516,7 +655,15 @@ impl BlowerDesign {
                 let a = 30.0 + FULL * k as f64 / self.struts as f64;
                 let (along, across) = (polar(1.0, a), polar(1.0, a + 90.0));
                 let side = |s: f64| [plate - 0.5, lower + 0.5].map(|r| [r * along[0] + s * across[0], r * along[1] + s * across[1]]).to_vec();
-                out.push(Prism { name: "Struts".into(), part: Part::Housing, left: side(1.0), right: side(-1.0), closed: false, smooth: false, z: (0.0, c) });
+                out.push(Prism {
+                    name: "Struts".into(),
+                    part: Part::Housing,
+                    left: side(1.0),
+                    right: side(-1.0),
+                    closed: false,
+                    smooth: false,
+                    z: (0.0, c),
+                });
             }
         } else {
             out.push(self.cover("Lower cover", 0.05, (0.0, c)));
@@ -524,26 +671,29 @@ impl BlowerDesign {
         // The walls reach a little into the covers, so that nothing leaks between them.
         let (low, high) = (0.5 * c, h - 0.5 * c);
         let dents = self.dent_depth > 0.0;
-        let rows = if dents { ((h - 2.0 * c) / (0.5 * self.dent_pitch)).round().max(3.0) as usize } else { 1 };
+        let least = if self.tongue_slant > 0.0 { SLICES } else { 1 };
+        let rows = if dents { ((h - 2.0 * c) / (0.5 * self.dent_pitch)).round().max(3.0) as usize } else { 1 }.max(least);
         for row in 0..rows {
+            let this = self.leaning((row as f64 + 0.5) / rows as f64);
             let z = (low + (high - low) * row as f64 / rows as f64, low + (high - low) * (row + 1) as f64 / rows as f64);
             let mut inner = Vec::new();
             let mut outer = Vec::new();
             let mut add = |angle: f64, deeper: f64| {
-                let r = self.scroll_radius(angle);
+                let r = this.scroll_radius(angle);
                 inner.push(polar(r + deeper, angle));
                 // A hair inside the covers' edge: two outlines that nearly coincide make a CAD
                 // kernel's joins fail.
                 outer.push(polar(r + self.wall_thickness - 0.02, angle));
             };
-            let turn = FULL - self.tongue_angle;
-            if dents && row % 2 == 1 {
+            let turn = FULL - this.tongue_angle;
+            let cut = dents && row % 2 == 1;
+            if cut && self.wall_texture == WallTexture::Dents {
                 // Dents half a pitch long, every other row shifted by half a pitch.
                 let count = (turn.to_radians() * self.scroll_radius(0.5 * (FULL + self.tongue_angle)) / self.dent_pitch).round().max(1.0);
                 let step = turn / count;
                 let shift = if row % 4 == 3 { 0.25 } else { 0.0 };
                 for i in 0..count as usize {
-                    let at = |share: f64| self.tongue_angle + (i as f64 + share + shift) * step;
+                    let at = |share: f64| this.tongue_angle + (i as f64 + share + shift) * step;
                     add(at(0.01), 0.0);
                     add(at(0.13), self.dent_depth);
                     add(at(0.5), self.dent_depth);
@@ -552,27 +702,56 @@ impl BlowerDesign {
                 add(FULL, 0.0);
             } else {
                 for i in 0..=120 {
-                    add(self.tongue_angle + turn * f64::from(i) / 120.0, 0.0);
+                    add(this.tongue_angle + turn * f64::from(i) / 120.0, if cut { self.dent_depth } else { 0.0 });
                 }
             }
             let name = if rows == 1 { "Scroll wall".to_owned() } else { format!("Scroll wall, layer {}", row + 1) };
-            out.push(Prism { name, part: Part::Housing, left: inner, right: outer, closed: false, smooth: !dents, z });
+            out.push(Prism { name, part: Part::Housing, left: inner, right: outer, closed: false, smooth: !cut, z });
         }
-        let (left, right) = self.outlet_x();
+        let (_, right) = self.outlet_x();
         let w = self.wall_thickness;
-        let tongue = self.tongue_centre();
-        out.push(Prism::disc("Tongue", Part::Housing, tongue, self.tongue_radius, (low, high)));
-        let wall = |name: &str, x: (f64, f64), from: f64| Prism {
-            name: name.into(),
+        let wall = |name: String, x: (f64, f64), from: f64, z: (f64, f64)| Prism {
+            name,
             part: Part::Housing,
             left: vec![[x.0, from], [x.0, self.outlet_y]],
             right: vec![[x.1, from], [x.1, self.outlet_y]],
             closed: false,
             smooth: false,
-            z: (low, high),
+            z,
         };
-        out.push(wall("Outlet wall, tongue side", (left - w.min(2.0 * self.tongue_radius), left), tongue[1]));
-        out.push(wall("Outlet wall, scroll side", (right, right + w), -0.01));
+        for slice in 0..least {
+            let this = self.leaning((slice as f64 + 0.5) / least as f64);
+            let z = (low + (high - low) * slice as f64 / least as f64, low + (high - low) * (slice + 1) as f64 / least as f64);
+            let named = |name: &str| if least == 1 { name.to_owned() } else { format!("{name}, layer {}", slice + 1) };
+            let tongue = this.tongue_centre();
+            out.push(Prism::disc(named("Tongue"), Part::Housing, tongue, self.tongue_radius, z));
+            if self.corner_post > 0.0 {
+                // The tongue's wall runs outward to the fins' end.
+                let (from, to) = (this.wall_ray(this.duct_x() - 0.5 * self.tongue_radius), this.wall_ray(self.side_end_x()));
+                let side = |up: f64| vec![[from[0], from[1] + up], [to[0], to[1] + up]];
+                out.push(Prism {
+                    name: named("Tongue wall"),
+                    part: Part::Housing,
+                    left: side(0.02),
+                    right: side(w),
+                    closed: false,
+                    smooth: false,
+                    z,
+                });
+            } else {
+                let left = this.outlet_x().0;
+                out.push(wall(named("Outlet wall, tongue side"), (left - w.min(2.0 * self.tongue_radius), left), tongue[1], z));
+            }
+        }
+        if self.corner_post > 0.0 {
+            out.push(wall(
+                "Post between the outlets".into(),
+                (self.side_end_x() + 0.02, self.outlet_x().0),
+                self.outlet_y - self.fin_length - self.corner_post,
+                (low, high),
+            ));
+        }
+        out.push(wall("Outlet wall, scroll side".into(), (right, right + w), -0.01, (low, high)));
         out
     }
 
@@ -612,7 +791,15 @@ impl BlowerDesign {
                             let steps = (span / 4.0).ceil().max(2.0) as usize;
                             let (from, to) = (middle - 0.5 * span, middle + 0.5 * span);
                             let inner = arc(inside.max(0.05), from, to, steps);
-                            out.push(Prism { name: name.into(), part: Part::Plate, left: inner, right: arc(outside, from, to, steps), closed: false, smooth: true, z });
+                            out.push(Prism {
+                                name: name.into(),
+                                part: Part::Plate,
+                                left: inner,
+                                right: arc(outside, from, to, steps),
+                                closed: false,
+                                smooth: true,
+                                z,
+                            });
                         }
                     }
                 }
@@ -620,21 +807,24 @@ impl BlowerDesign {
         }
         let share = blockage.outlet / 100.0;
         if share > 0.0 {
-            let (left, right) = self.outlet_x();
-            let wide = right - left;
-            let strips: Vec<(f64, f64)> = match blockage.pattern {
-                BlockPattern::Centred => vec![(left + 0.5 * wide * (1.0 - share), right - 0.5 * wide * (1.0 - share))],
-                BlockPattern::Asymmetric => vec![(right - share * wide, right)],
-                BlockPattern::Distributed => (0..SECTORS)
-                    .map(|k| {
-                        let cell = wide / SECTORS as f64;
-                        let middle = left + (k as f64 + 0.5) * cell;
-                        (middle - 0.5 * share * cell, middle + 0.5 * share * cell)
-                    })
-                    .collect(),
+            // Along the opening from `left` to `right`.
+            let strips = |left: f64, right: f64| -> Vec<(f64, f64)> {
+                let wide = right - left;
+                match blockage.pattern {
+                    BlockPattern::Centred => vec![(left + 0.5 * wide * (1.0 - share), right - 0.5 * wide * (1.0 - share))],
+                    BlockPattern::Asymmetric => vec![(right - share * wide, right)],
+                    BlockPattern::Distributed => (0..SECTORS)
+                        .map(|k| {
+                            let cell = wide / SECTORS as f64;
+                            let middle = left + (k as f64 + 0.5) * cell;
+                            (middle - 0.5 * share * cell, middle + 0.5 * share * cell)
+                        })
+                        .collect(),
+                }
             };
             let y = self.outlet_y;
-            for (a, b) in strips {
+            let (left, right) = self.outlet_x();
+            for (a, b) in strips(left, right) {
                 out.push(Prism {
                     name: "Outlet plate".into(),
                     part: Part::Plate,
@@ -645,11 +835,26 @@ impl BlowerDesign {
                     z: (0.0, self.housing_height),
                 });
             }
+            if self.corner_post > 0.0 {
+                let (low, high) = self.side_outlet_y();
+                let x = self.side_end_x();
+                for (a, b) in strips(low, high) {
+                    out.push(Prism {
+                        name: "Side outlet plate".into(),
+                        part: Part::Plate,
+                        left: vec![[x - PLATE, b], [x, b]],
+                        right: vec![[x - PLATE, a], [x, a]],
+                        closed: false,
+                        smooth: false,
+                        z: (0.0, self.housing_height),
+                    });
+                }
+            }
         }
         Ok(out)
     }
 
-    /// The open areas of the inlets together and of the outlet, unblocked, mm².
+    /// The open areas of the inlets together and of the outlets together, unblocked, mm².
     pub fn open_areas(&self) -> (f64, f64) {
         let disc = |d: f64| 0.25 * std::f64::consts::PI * d * d;
         let mut inlet = disc(self.inlet_diameter);
@@ -658,7 +863,9 @@ impl BlowerDesign {
             inlet += disc(self.lower_inlet_diameter) - disc(self.motor_plate_diameter) - 2.0 * across * self.struts as f64;
         }
         let (left, right) = self.outlet_x();
-        (inlet, (right - left) * (self.housing_height - 2.0 * self.cover_thickness))
+        let (low, high) = self.side_outlet_y();
+        let side = if self.corner_post > 0.0 { high - low } else { 0.0 };
+        (inlet, (right - left + side) * (self.housing_height - 2.0 * self.cover_thickness))
     }
 
     /// The outer size: along x, along y and high.
@@ -697,7 +904,7 @@ impl BlowerDesign {
         let pull = density * 1e3 * omega * omega * (b * b - a * a) / 2.0;
         let t = 1e-3 * self.blade_thickness;
         // Root moment of a cantilever under an even push, over the section's modulus.
-        let bending = pressure_pa * (b - a).powi(2) / 2.0 * 6.0 / (t * t);
+        let bending = pressure_pa * (b - a).det_powi(2) / 2.0 * 6.0 / (t * t);
         (pull + bending) * 1e-6
     }
 }
@@ -724,8 +931,8 @@ pub fn bounds(prisms: &[Prism]) -> ([f64; 3], [f64; 3]) {
 fn draw(p: &Prism, out: &mut Vec<Value>) {
     let mut add = |command: &str, params: Value| out.push(json!({"command": command, "params": params}));
     let round = |l: &[[f64; 2]], c: [f64; 2]| {
-        let r = l.first().map_or(0.0, |a| ((a[0] - c[0]).powi(2) + (a[1] - c[1]).powi(2)).sqrt());
-        l.iter().all(|a| (((a[0] - c[0]).powi(2) + (a[1] - c[1]).powi(2)).sqrt() - r).abs() < 1e-9).then_some(r)
+        let r = l.first().map_or(0.0, |a| ((a[0] - c[0]).det_powi(2) + (a[1] - c[1]).det_powi(2)).sqrt());
+        l.iter().all(|a| (((a[0] - c[0]).det_powi(2) + (a[1] - c[1]).det_powi(2)).sqrt() - r).abs() < 1e-9).then_some(r)
     };
     let polyline = |l: &[[f64; 2]]| {
         let mut points = l.to_vec();
@@ -772,8 +979,16 @@ pub fn design_script(design: &BlowerDesign, blockage: &Blockage) -> Result<Vec<V
         let height = (high - low) / (2 * design.notches + 1) as f64;
         for k in 0..design.notches {
             let z = low + height * (2 * k + 1) as f64;
-            let ring = Prism::ring("Notch", Part::Impeller, circle([0.0; 2], design.radius() - design.notch_depth, 72), circle([0.0; 2], design.radius() + 1.0, 72), (z, z + height));
-            out.push(json!({"command": "sketch.create", "params": {"plane": "XY", "name": format!("Notch {}", k + 1), "offset": format!("{z:.4} mm")}}));
+            let ring = Prism::ring(
+                "Notch",
+                Part::Impeller,
+                circle([0.0; 2], design.radius() - design.notch_depth, 72),
+                circle([0.0; 2], design.radius() + 1.0, 72),
+                (z, z + height),
+            );
+            out.push(
+                json!({"command": "sketch.create", "params": {"plane": "XY", "name": format!("Notch {}", k + 1), "offset": format!("{z:.4} mm")}}),
+            );
             draw(&ring, &mut out);
             out.push(json!({"command": "sketch.finish", "params": {}}));
             out.push(json!({"command": "solid.extrude", "params": {"distance": format!("{height:.4} mm"), "name": format!("Notch {}", k + 1), "operation": "cut", "targets": ["Impeller"]}}));
@@ -817,6 +1032,17 @@ pub struct Variant {
     pub design: BlowerDesign,
 }
 
+/// Beside a second outlet a tongue further out would make the housing wider than `base`'s: it moves
+/// along the wheel instead, as far as it must, and the spiral stays where it was.
+pub fn keep_width(base: &BlowerDesign, d: &mut BlowerDesign) {
+    if base.corner_post > 0.0 {
+        while d.side_end_x() < base.side_end_x() && d.tongue_angle > 136.0 {
+            d.tongue_angle -= 1.0;
+        }
+        d.keep_spiral(base);
+    }
+}
+
 /// The design, each quietening change on it alone, and all that keep to its outer size together.
 pub fn variants(base: &BlowerDesign) -> Vec<Variant> {
     let with = |id: &str, name: &str, basis: &str, change: &dyn Fn(&mut BlowerDesign)| {
@@ -824,22 +1050,72 @@ pub fn variants(base: &BlowerDesign) -> Vec<Variant> {
         change(&mut design);
         Variant { id: id.into(), name: name.into(), basis: basis.into(), design }
     };
+    let keep = |d: &mut BlowerDesign| keep_width(base, d);
     vec![
         with("baseline", "Original", "The fan as it is.", &|_| {}),
-        with("tongue_gap", "Wider tongue gap", "Measured on larger centrifugal fans: a cutoff further from the blades is quieter.", &|d| d.tongue_gap = 2.5 * d.tongue_gap),
-        with("tongue_radius", "Rounder tongue", "Named among the known remedies for centrifugal fans; no figure for a small blower was found.", &|d| d.tongue_radius = 3.0 * d.tongue_radius),
-        with("spacing", "Uneven blade spacing", "Measured on other fans: a lower blade tone, nearly the same overall level.", &|d| d.spacing_change = 0.18),
-        with("notches", "Notched blade edges", "After Noctua's vortex-control notches; 1 to 3 dB(A) measured with serrated edges on much larger fans.", &|d| d.notch_depth = 1.5),
-        with("channels", "Ribbed suction side", "After Noctua's flow acceleration channels, which are for axial fans; untested on blowers.", &|d| d.channel_depth = 0.3),
-        with("dents", "Dented scroll wall", "After Noctua's inner surface microstructures, which are for axial fans; untested on blowers.", &|d| d.dent_depth = 0.4),
+        with("tongue_gap", "Wider tongue gap", "Measured on larger centrifugal fans: a cutoff further from the blades is quieter.", &|d| {
+            d.tongue_gap *= 2.5;
+            keep(d);
+        }),
+        with(
+            "tongue_radius",
+            "Rounder tongue",
+            "Named among the known remedies for centrifugal fans; no figure for a small blower was found.",
+            &|d| {
+                d.tongue_radius *= 3.0;
+                keep(d);
+            },
+        ),
+        with("spacing", "Uneven blade spacing", "Measured on other fans: a lower blade tone, nearly the same overall level.", &|d| {
+            d.spacing_change = 0.18
+        }),
+        with(
+            "notches",
+            "Notched blade edges",
+            "After Noctua's vortex-control notches; 1 to 3 dB(A) measured with serrated edges on much larger fans.",
+            &|d| d.notch_depth = 1.5,
+        ),
+        with("channels", "Ribbed suction side", "After Noctua's flow acceleration channels, which are for axial fans; untested on blowers.", &|d| {
+            d.channel_depth = 0.3
+        }),
+        with("dents", "Dented scroll wall", "After Noctua's inner surface microstructures, which are for axial fans; untested on blowers.", &|d| {
+            d.dent_depth = 0.4
+        }),
+        with(
+            "grooves",
+            "Grooved scroll wall",
+            "Up to 1.5 dB less on an air conditioner's fan with a grooved volute, after a review; untested on small blowers.",
+            &|d| {
+                d.dent_depth = 0.4;
+                d.wall_texture = WallTexture::Grooves;
+            },
+        ),
+        with(
+            "tongue_slant",
+            "Slanted tongue",
+            "A slanted cutoff is among the known remedies for centrifugal fans; no figure for a small blower was found.",
+            &|d| d.tongue_slant = 10.0,
+        ),
+        with(
+            "blade_skew",
+            "Skewed blades",
+            "The same idea as a slanted tongue, in the blades: each wake meets the tongue bit by bit. Assumed for a blower.",
+            &|d| d.blade_skew = 360.0 / d.blades as f64,
+        ),
         with("inlet_step", "Stepped inlet", "After Noctua's stepped inlet, which is for axial fans; untested on blowers.", &|d| d.inlet_step = 1.0),
-        with("cover_gap", "Smaller cover gap", "Blade-tip clearance: strong on axial fans; for a blower the gap to the covers takes its place.", &|d| d.cover_gap = 0.6 * d.cover_gap),
+        with(
+            "cover_gap",
+            "Smaller cover gap",
+            "Blade-tip clearance: strong on axial fans; for a blower the gap to the covers takes its place.",
+            &|d| d.cover_gap *= 0.6,
+        ),
         with("combined", "Combined", "Wider and rounder tongue, uneven spacing, notches, smaller cover gap.", &|d| {
             d.tongue_gap *= 2.5;
             d.tongue_radius *= 3.0;
             d.spacing_change = 0.18;
             d.notch_depth = 1.5;
             d.cover_gap *= 0.6;
+            keep(d);
         }),
     ]
 }
@@ -864,26 +1140,67 @@ mod tests {
         volume
     }
 
+    fn two_outlets() -> BlowerDesign {
+        serde_json::from_str(include_str!("../examples/legion_y530_left.json")).unwrap()
+    }
+
+    #[test]
+    fn a_second_outlet_opens_beside_the_tongue() {
+        let d = two_outlets();
+        d.check().unwrap();
+        let (low, high) = d.side_outlet_y();
+        assert!(high - low > 20.0, "{low} {high}");
+        let one = BlowerDesign { corner_post: 0.0, ..d.clone() };
+        assert!(d.open_areas().1 > 1.2 * one.open_areas().1);
+        assert!(BlowerDesign { corner_post: 40.0, ..d.clone() }.check().is_err());
+        let names: Vec<String> = d.plates(&Blockage { outlet: 50.0, ..Default::default() }).unwrap().into_iter().map(|p| p.name).collect();
+        assert_eq!(names, ["Outlet plate", "Side outlet plate"]);
+    }
+
     #[test]
     fn every_variant_is_closed_solids_of_the_same_outer_size() {
-        let base = BlowerDesign::default();
-        let size = base.outer_size();
-        for v in variants(&base) {
-            v.design.check().unwrap();
-            let mut prisms = v.design.impeller();
-            prisms.extend(v.design.housing());
-            prisms.extend(v.design.plates(&Blockage { inlet: 50.0, outlet: 25.0, pattern: BlockPattern::Distributed }).unwrap());
-            for s in surfaces(&prisms) {
-                let expected: f64 = prisms.iter().filter(|p| p.name == s.name).map(Prism::volume).sum();
-                let volume = closed(&s);
-                assert!(volume > 0.0 && (volume / expected - 1.0).abs() < 1e-6, "{} {}: {volume} {expected}", v.id, s.name);
+        for base in [BlowerDesign::default(), two_outlets()] {
+            let size = base.outer_size();
+            for v in variants(&base) {
+                v.design.check().unwrap();
+                let mut prisms = v.design.impeller();
+                prisms.extend(v.design.housing());
+                prisms.extend(v.design.plates(&Blockage { inlet: 50.0, outlet: 25.0, pattern: BlockPattern::Distributed }).unwrap());
+                for s in surfaces(&prisms) {
+                    let expected: f64 = prisms.iter().filter(|p| p.name == s.name).map(Prism::volume).sum();
+                    let volume = closed(&s);
+                    assert!(volume > 0.0 && (volume / expected - 1.0).abs() < 1e-6, "{} {}: {volume} {expected}", v.id, s.name);
+                }
+                let own = v.design.outer_size();
+                assert!((0..3).all(|a| own[a] < size[a] + 1e-3), "{}: {own:?} against {size:?}", v.id);
+                // An impeller that does not turn through its housing.
+                let reach = v
+                    .design
+                    .impeller()
+                    .iter()
+                    .flat_map(|p| p.left.iter().chain(&p.right).copied().collect::<Vec<_>>())
+                    .map(|p| p[0].det_hypot(p[1]))
+                    .fold(0.0, f64::max);
+                assert!(reach < v.design.radius() + 0.05 + 0.5 * v.design.blade_thickness, "{}: reaches {reach}", v.id);
+                assert_eq!(stl(&prisms).len() % 50, 84 % 50);
             }
-            let own = v.design.outer_size();
-            assert!((0..3).all(|a| own[a] < size[a] + 1e-3), "{}: {own:?} against {size:?}", v.id);
-            // An impeller that does not turn through its housing.
-            let reach = v.design.impeller().iter().flat_map(|p| p.left.iter().chain(&p.right).copied().collect::<Vec<_>>()).map(|p| p[0].hypot(p[1])).fold(0.0, f64::max);
-            assert!(reach < v.design.radius() + 0.05, "{}: reaches {reach}", v.id);
-            assert_eq!(stl(&prisms).len() % 50, 84 % 50);
+        }
+    }
+
+    #[test]
+    fn a_slanted_tongue_and_skewed_blades_lean_over_the_height() {
+        for base in [BlowerDesign::default(), two_outlets()] {
+            let d = BlowerDesign { tongue_slant: 8.0, blade_skew: 6.0, ..base.clone() };
+            d.check().unwrap();
+            let centres: Vec<f64> =
+                d.housing().iter().filter(|p| p.name.starts_with("Tongue, layer")).map(|p| p.left[0][1].det_atan2(p.left[0][0]).to_degrees()).collect();
+            assert_eq!(centres.len(), SLICES);
+            assert!(centres.windows(2).all(|w| w[1] < w[0]) && (centres[0] - centres[7] - 7.0).abs() < 1e-9, "{centres:?}");
+            // The spiral a quarter of a turn on is the same at every height.
+            let far = |share: f64| d.leaning(share).scroll_radius(300.0);
+            assert!((far(0.0) - far(1.0)).abs() < 1e-9);
+            assert!((d.impeller()[1].volume() * SLICES as f64 / base.impeller()[1].volume() - 1.0).abs() < 1e-6);
+            assert!(BlowerDesign { tongue_slant: 60.0, ..base }.check().is_err());
         }
     }
 
