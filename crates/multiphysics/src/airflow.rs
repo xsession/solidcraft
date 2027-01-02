@@ -188,6 +188,8 @@ pub const XRAY_ANODE_HEAT: Requirement = Requirement { capability: "xray_anode_h
 pub const CONTACT_CORROSION: Requirement = Requirement { capability: "contact_corrosion_v1", versions: &["0.19.0"] };
 /// The natural frequencies of the model's bodies (`structural_modal3d`).
 pub const STRUCTURAL_MODAL3D: Requirement = Requirement { capability: "structural_modal3d_v1", versions: &["0.19.0"] };
+/// Stress in small mechanical parts: flat parts, springs, shafts and flanks ([`STRENGTH_SOLVERS`]).
+pub const PART_STRENGTH: Requirement = Requirement { capability: "part_strength_v1", versions: &["0.19.0"] };
 pub const GOALS_V2: Requirement = Requirement {
     capability: "goals_v2",
     versions: &["0.8.0", "0.9.0", "0.10.0", "0.11.0", "0.12.0", "0.13.0", "0.14.0", "0.15.0", "0.16.0", "0.17.0", "0.18.0", "0.19.0"],
@@ -208,6 +210,9 @@ pub const GOAL_KINDS_V2: &[&str] = &[
 
 /// Thermal-solid fields added with `thermal_devices_v1`.
 const SOLID_DEVICE_FIELDS: &[&str] = &["contact_resistance_m2_k_per_w", "junction_to_case_k_per_w", "heat_pipe"];
+
+/// Solvers of [`PART_STRENGTH`].
+pub const STRENGTH_SOLVERS: &[&str] = &["flat_part", "line_contact", "plane_spring", "stepped_shaft", "strip_bending"];
 
 /// Solvers whose case adapters first appear in producer 0.7.0.
 pub const DOMAIN_SOLVERS: &[&str] = &[
@@ -249,6 +254,10 @@ pub fn requirements(case: &Value) -> Vec<Requirement> {
     let mut out = vec![];
     if case.get("solver").and_then(Value::as_str).is_some_and(|solver| DOMAIN_SOLVERS.contains(&solver)) {
         out.push(DOMAIN_CASES);
+    }
+    if case.get("solver").and_then(Value::as_str).is_some_and(|solver| STRENGTH_SOLVERS.contains(&solver)) {
+        out.push(PART_STRENGTH);
+        return out;
     }
     if case["solver"] == crate::blower_study::SOLVER {
         out.push(FAN_AEROACOUSTIC3D);

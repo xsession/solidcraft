@@ -35,7 +35,7 @@ fn refresh_manifest(run: &mut RunEvidence) {
 #[test]
 fn all_templates_have_a_catalogue_profile_and_bounded_preflight() {
     let templates = templates().expect("templates");
-    assert_eq!(templates.len(), 66);
+    assert_eq!(templates.len(), 71);
     let profiles = catalog().expect("catalogue")["profiles"].as_array().expect("profiles").clone();
     assert_eq!(profiles.len(), 34);
     let mut solvers = BTreeSet::new();
@@ -49,7 +49,7 @@ fn all_templates_have_a_catalogue_profile_and_bounded_preflight() {
         assert!(preflight(&study).errors.is_empty());
         assert!(!preflight(&study).warnings.is_empty());
     }
-    assert_eq!(solvers.len(), 53);
+    assert_eq!(solvers.len(), 58);
     for solver in crate::airflow::DOMAIN_SOLVERS {
         assert!(solvers.contains(*solver), "{solver} has no template");
     }
@@ -1009,6 +1009,23 @@ mod enclosure_wizard {
             opening_size_mm[0] = 500.0
         }));
         assert!(refused(&|s| s.components[2].max_mm[0] = 200.0), "touches the filtered exhaust");
+    }
+}
+
+#[test]
+fn strength_cases_need_their_capability() {
+    let templates = templates().expect("templates");
+    for solver in airflow::STRENGTH_SOLVERS {
+        let template = templates.iter().find(|t| t.case["solver"] == *solver).unwrap_or_else(|| panic!("{solver} has no template"));
+        assert_eq!(airflow::requirements(&template.case), vec![airflow::PART_STRENGTH]);
+        let mut manifest = evidence(&study()).manifest;
+        manifest["solver"] = json!(solver);
+        manifest["case"] = template.case.clone();
+        manifest["rust_port_version"] = json!(SOLVER_VERSION);
+        manifest["capabilities"] = json!(["domain_cases_v1"]);
+        assert!(validate_producer(&manifest, &template.case).is_err(), "{solver} needs the capability");
+        manifest["capabilities"] = json!(["part_strength_v1"]);
+        validate_producer(&manifest, &template.case).unwrap_or_else(|e| panic!("{solver}: {e}"));
     }
 }
 

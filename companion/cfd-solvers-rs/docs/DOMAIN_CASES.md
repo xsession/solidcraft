@@ -38,6 +38,11 @@ but its feed reactance for a half-wave dipole is tens of kilo-ohms, so it is not
 | `bar_modes1d` | Fixed–free axial bar eigenmodes | `modes.csv`, `mode_shapes.csv` | 1262 Hz vs `c/4L` = 1261.8 Hz |
 | `j2_uniaxial` | J2 plasticity with linear hardening under cyclic uniaxial stress (Newton on lateral strain) | `stress_strain.csv` | Elastic to 250 MPa, hardening loops, lateral stress residual < 1e-7 Pa |
 | `phase_field_fracture1d` | AT2 phase-field damage in a notched bar under end displacement | `load_displacement.csv`, `damage_profile.csv` | Peak force 0.0711 N, then softening; with no notch the peak is the AT2 strength (3√3/16)·√(E·G_c/ℓ) |
+| `flat_part` | Quadratic plane stress and Kirchhoff plate triangles on an own mesh | `flat_part.json`, `flat_part.vtu` | Strip with a hole: Howland's factor within 2 %; held round plate within 2 % |
+| `plane_spring` | Shear-flexible beams at large turns (Newton), with the curvature the spring has at rest | `spring.json`, `spring.csv` | Hairspring of 13 coils at 300°: torque and side force within 0.1 % and 1 % of the exact bent line |
+| `strip_bending` | Elastic–plastic layers through the thickness under a history of curvature | `strip.json` | Limit moment 1.5 × the yield moment; springs back as the formula says |
+| `stepped_shaft` | Beams with shear, bending in two planes and twist; Peterson's notch factors | `shaft.json` | Deflection within 0.1 % of the closed form |
+| `line_contact` | Hertz's line contact | `contact.json` | Closed form |
 | `cosserat_cantilever` | Position-based Cosserat rod clamped over its first segment | `tip_history.csv`, `rod_shape.csv` | Bounded, damped sag; compliance is not calibrated to EI |
 | `dem_granular` | Hertz–Mindlin DEM spheres settling in a walled box | `particles_*.vtu`, `particles.pvd`, `settling.csv` | 125 spheres settle; none escape |
 

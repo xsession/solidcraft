@@ -1,0 +1,16 @@
+{
+ "solver": "strip_bending",
+ "strip": {
+  "width_m": 0.0013000000000000002,
+  "thickness_m": 0.00011,
+  "youngs_modulus_pa": 215000000000.0,
+  "yield_stress_pa": 2800000000.0,
+  "hardening_pa": 5000000000.0,
+  "curvature_per_m": [
+   766,
+   190,
+   766,
+   190
+  ]
+ }
+}

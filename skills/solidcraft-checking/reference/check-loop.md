@@ -81,3 +81,17 @@ Base grounded; J1 revolute about Z (±170°), J2 shoulder and J3 elbow revolute 
 ## Report
 
 List every check with its expected value, the measured one and pass or fail. When one still fails after you tried, say so first and say what you tried; never call the design done while a check fails.
+
+## Is it strong enough?
+
+`inspect.*` measures shapes, not loads. For a stress, `multiphysics.study.create` with one of these templates, put your numbers in with `multiphysics.study.update`, then `multiphysics.run.start` and read the run's JSON file and metrics. SI units: metres, newtons, pascals.
+
+| Part | Template | Read |
+|---|---|---|
+| cut from a plate: tooth, wheel arm, lever, bracket | `flat-part-tooth` | `max_von_mises_pa`, or a probe's `von_mises_pa` when the peak sits where the force presses |
+| shaft with steps on two bearings | `pivot-shaft` | the largest `von_mises_pa` of `stations`, `bearing_force_n` |
+| spiral or bent spring | `hairspring` | `torque_nm`, `max_stress_pa`, `least_gap_m` (0 or less: coils touch) |
+| strip bent past yield | `mainspring-strip` | `rest_curvature_per_m`: the bend it keeps |
+| two flanks or rollers | `flank-contact` | `peak_pressure_pa` |
+
+Work out the expected size by hand first (a beam: 6·F·L/(b·h²)). Halve `size_m` once; if the stress still moves by more than 5 %, the mesh is too coarse or the corner is sharp. Compare with the yield stress, and with the fatigue strength if the load comes again. Name where the material's numbers are from.

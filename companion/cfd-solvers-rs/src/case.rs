@@ -34,6 +34,7 @@ mod partial;
 mod poly;
 mod motion;
 mod porous;
+pub mod strength;
 pub mod raytrace3d;
 pub mod scintillator;
 pub mod modal3d;
@@ -49,6 +50,7 @@ pub use domains::{electrical::*, mechanics::*, physics::*};
 pub use fan::{FanCurvePoint, FanInlet, FanPressureConvention, FanSample};
 pub use poly::*;
 pub use porous::PorousBlock;
+pub use strength::*;
 fn one() -> f64 {
     1.0
 }
@@ -362,6 +364,11 @@ pub enum Case {
     J2Uniaxial(J2UniaxialCase),
     PhaseFieldFracture1d(PhaseFieldFracture1dCase),
     CosseratCantilever(CosseratCantileverCase),
+    FlatPart(FlatPartCase),
+    PlaneSpring(PlaneSpringCase),
+    StripBending(StripBendingCase),
+    SteppedShaft(SteppedShaftCase),
+    LineContact(LineContactCase),
     DemGranular(DemGranularCase),
     PicTwoStream1d(PicTwoStreamCase),
     ParticleTransportSlab(ParticleTransportCase),
@@ -535,6 +542,11 @@ impl Case {
             Self::J2Uniaxial(..) => "j2_uniaxial",
             Self::PhaseFieldFracture1d(..) => "phase_field_fracture1d",
             Self::CosseratCantilever(..) => "cosserat_cantilever",
+            Self::FlatPart(..) => "flat_part",
+            Self::PlaneSpring(..) => "plane_spring",
+            Self::StripBending(..) => "strip_bending",
+            Self::SteppedShaft(..) => "stepped_shaft",
+            Self::LineContact(..) => "line_contact",
             Self::DemGranular(..) => "dem_granular",
             Self::PicTwoStream1d(..) => "pic_two_stream1d",
             Self::ParticleTransportSlab(..) => "particle_transport_slab",
@@ -621,6 +633,7 @@ impl Case {
                 "xray_anode_heat_v1".into(),
                 "ionic_wind_v1".into(),
                 "antenna_fdtd3d_v1".into(),
+                "part_strength_v1".into(),
                 #[cfg(feature = "gpu")]
                 "gpu_lattice_flow_v1".into(),
                 #[cfg(feature = "gpu")]
@@ -680,6 +693,11 @@ impl Case {
             Self::J2Uniaxial(c) => c.run(out, &mut m)?,
             Self::PhaseFieldFracture1d(c) => c.run(out, &mut m)?,
             Self::CosseratCantilever(c) => c.run(out, &mut m)?,
+            Self::FlatPart(c) => c.run(out, &mut m)?,
+            Self::PlaneSpring(c) => c.run(out, &mut m)?,
+            Self::StripBending(c) => c.run(out, &mut m)?,
+            Self::SteppedShaft(c) => c.run(out, &mut m)?,
+            Self::LineContact(c) => c.run(out, &mut m)?,
             Self::DemGranular(c) => c.run(out, &mut m)?,
             Self::PicTwoStream1d(c) => c.run(out, &mut m)?,
             Self::ParticleTransportSlab(c) => c.run(out, &mut m)?,
@@ -1235,7 +1253,7 @@ pub(crate) fn write_field(
     m.files.push(file.into());
     Ok(())
 }
-pub const SOLVERS: [&str; 54] = [
+pub const SOLVERS: [&str; 59] = [
     "poly_scalar_transport3d",
     "collocated_flow3d",
     "solid_heat3d",
@@ -1267,6 +1285,11 @@ pub const SOLVERS: [&str; 54] = [
     "j2_uniaxial",
     "phase_field_fracture1d",
     "cosserat_cantilever",
+    "flat_part",
+    "plane_spring",
+    "strip_bending",
+    "stepped_shaft",
+    "line_contact",
     "dem_granular",
     "pic_two_stream1d",
     "particle_transport_slab",

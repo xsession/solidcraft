@@ -6,6 +6,7 @@ mod complex_sparse;
 mod dae_graph;
 mod devices;
 mod eigen;
+pub mod envelope;
 mod matrix_free;
 mod multigrid;
 mod nonlinear;

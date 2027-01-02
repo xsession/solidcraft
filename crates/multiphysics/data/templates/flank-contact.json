@@ -1,0 +1,15 @@
+{
+ "solver": "line_contact",
+ "contact": {
+  "force_n": 0.6,
+  "length_m": 0.0002,
+  "radius_m": [
+   0.0003,
+   0.0005
+  ],
+  "youngs_modulus_pa": [
+   100000000000.0,
+   210000000000.0
+  ]
+ }
+}

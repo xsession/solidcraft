@@ -1,8 +1,10 @@
 //! First-order finite elements, matching the upstream reference-element conventions.
 mod adaptivity;
 mod electromagnetics;
+mod flat_part;
 mod flow;
 mod materials;
+mod part_mesh;
 mod mesh;
 mod reference;
 mod scalar;
@@ -10,9 +12,11 @@ mod solid_em;
 mod structural;
 pub use adaptivity::*;
 pub use electromagnetics::*;
+pub use flat_part::*;
 pub use flow::*;
 pub use materials::*;
 pub use mesh::*;
+pub use part_mesh::*;
 pub use reference::*;
 pub use scalar::*;
 pub use solid_em::*;

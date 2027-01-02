@@ -93,6 +93,11 @@ const SOURCES: &[(&str, &str, &str)] = &[
     ("thmc-column", "Porous · coupled THMC column", include_str!("../data/templates/thmc-column.json")),
     ("transport-depth-dose", "Radiation · slab depth dose (condensed history)", include_str!("../data/templates/transport-depth-dose.json")),
     ("wire-dipole", "Antennas · half-wave dipole impedance sweep", include_str!("../data/templates/wire-dipole.json")),
+    ("flat-part-tooth", "Structures · stress in a flat part (gear tooth)", include_str!("../data/templates/flat-part-tooth.json")),
+    ("hairspring", "Structures · spiral spring turned far (hairspring)", include_str!("../data/templates/hairspring.json")),
+    ("mainspring-strip", "Structures · strip bent past its yield stress (mainspring)", include_str!("../data/templates/mainspring-strip.json")),
+    ("pivot-shaft", "Structures · stepped shaft on two bearings (pivots)", include_str!("../data/templates/pivot-shaft.json")),
+    ("flank-contact", "Structures · pressure between two flanks (Hertz)", include_str!("../data/templates/flank-contact.json")),
 ];
 
 pub fn templates() -> Result<Vec<Template>> {

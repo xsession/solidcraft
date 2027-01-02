@@ -103,7 +103,7 @@ Mesh exposes actual case discretization settings. Coupling explains the unavaila
 The structural check covers bounded inputs; the numerical companion checks its full case schema and prerequisites at execution.
 An empty structural error list is not numerical or physical qualification.
 
-The catalogue contains 34 design profiles. The 59 templates cover 48 bounded case types in the Rust port,
+The catalogue contains 34 design profiles. The 71 templates cover 58 bounded case types in the Rust port,
 for all 34 profiles. The Wizard filters templates by analysis type, and **Use template** in the
 template list opens the Wizard on its summary.
 Catalogue presence is separate from executable support. Cases use generated or explicit numerical representations.
@@ -1079,6 +1079,34 @@ A vibration study finds the frequencies at which the loaded model's bodies reson
 The study is linear: materials are isotropic, contacts do not rattle or slip, and preload from
 screws is not modelled. Damping is the same fraction of critical for every mode (2 % unless
 set); measure it on the real part when peak heights matter.
+
+## Strength of small parts: teeth, springs, shafts and flanks (cfd-solvers-rs 0.19.0)
+
+Five templates work out the stress in a part from its shape and load (`part_strength_v1`). They need
+no model: the case holds the shape, in metres, newtons and pascals.
+
+| Template | Solver | For |
+|---|---|---|
+| `flat-part-tooth` | `flat_part` | anything cut from a plate: a gear tooth, a wheel with arms, a lever, a bracket; pushed in its plane or across it |
+| `hairspring` | `plane_spring` | a thin spiral or bent strip whose inner end is turned, also by more than a full turn |
+| `mainspring-strip` | `strip_bending` | a strip bent further than it springs back from |
+| `pivot-shaft` | `stepped_shaft` | a shaft of several diameters on two bearings, with forces and torques |
+| `flank-contact` | `line_contact` | the pressure where two curved flanks touch |
+
+Make one with `multiphysics.study.create {"template":"pivot-shaft","name":"Arbor"}`, put your own case
+in with `multiphysics.study.update`, then `multiphysics.run.start`. Every field is in
+`companion/cfd-solvers-rs/CASE_FORMAT.md`.
+
+- **Mesh** (`flat_part`): halve `size_m`, or add a `refine` circle at the hollow where the stress
+  peaks, until the number stays. A perfectly sharp inner corner has no highest stress: round it.
+- **Where a force or support acts** the stress is as high as the patch is small. Put a `probe`
+  where the stress counts, such as the foot of the tooth, and read that one.
+- **Notches** (`stepped_shaft`): `fillet_m` is the rounding at each shoulder; 0 leaves the notch out.
+
+Parts are elastic (except `strip_bending`) and the same in all directions, and `flat_part` and
+`stepped_shaft` bend little compared with their size. The result is a stress, not a verdict: compare
+it with the yield stress of your material, and with its fatigue strength where the load comes again.
+Example: embeddyn's Watch workspace checks a whole mechanical watch this way.
 
 ## Antennas and emission
 

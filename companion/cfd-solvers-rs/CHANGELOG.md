@@ -2,6 +2,15 @@
 
 ## Unreleased
 
+- `part_strength_v1`: the stress in small mechanical parts, five cases (`tests/strength.rs`).
+  `flat_part`: a flat part from its outline and holes, pushed in its plane (quadratic plane
+  stress) and across it (Kirchhoff plate), with its own mesher that refines at corners and where
+  asked, rings of another thickness, acceleration and spin. Howland's strip with a hole, a
+  spinning ring and round plates agree with their formulas within 2 %. `plane_spring`: a
+  thin strip turned by its hub through large angles; a full circle and a spiral agree with the
+  exact bent line. `strip_bending`: a strip bent past its yield stress and let go, with what it
+  keeps. `stepped_shaft`: bending, shear and twist of a shaft on two bearings with Peterson's
+  notch factors at its shoulders. `line_contact`: Hertz's pressure between two flanks.
 - `fan_aeroacoustic3d_v1` (with the `gpu` feature): a `fan_aeroacoustic3d` case, a fan's air and
   its sound together. A large-eddy lattice Boltzmann flow (D3Q19, regularised, Smagorinsky) at the
   true speed of sound, with blades that turn through the lattice. A Ffowcs Williams-Hawkings
